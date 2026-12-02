@@ -1,0 +1,52 @@
+name: Test GitHub App
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    environment: agent-github
+    timeout-minutes: 5
+
+    steps:
+      - name: Generate GitHub App token
+        uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: mrmap-community
+          repositories: mrmap
+
+      - name: Check repository access
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          gh repo view mrmap-community/mrmap
+
+      - name: List approved issues
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          gh issue list \
+            --repo mrmap-community/mrmap \
+            --label "agent: approved" \
+            --state open
+
+      - name: List open pull requests
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          gh pr list \
+            --repo mrmap-community/mrmap \
+            --state open
+
+      - name: Check installation permissions
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          gh api installation/repositories \
+            --jq '.repositories[].full_name'
