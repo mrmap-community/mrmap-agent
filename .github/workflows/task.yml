@@ -75,13 +75,27 @@ jobs:
           # No GitHub token or app key is provided to OpenCode.
           : "${AGENT_MODEL:?Set AGENT_MODEL repository variable}"
           status=0
-          timeout --kill-after=20s 75m opencode run --standalone --auto --model "$AGENT_MODEL" "$prompt" >"$work/opencode.log" 2>&1 || status=$?
-          tail -n 100 "$work/opencode.log" | sed 's/^/agent: /'
-          test "$status" -eq 0
+          # Disable workflow command parsing while streaming untrusted agent output.
+          marker=$(cat /proc/sys/kernel/random/uuid)
+          echo "::stop-commands::$marker"
+          timeout --kill-after=20s 75m \
+            opencode run --standalone --auto --print-logs --log-level INFO \
+              --model "$AGENT_MODEL" "$prompt" 2>&1 \
+            | sed -u 's/^/agent: /' \
+            | tee "$work/opencode.log" || status=$?
+          echo "::$marker::"
+          echo "OpenCode exit code: $status"
+          if [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
           git add -A
+          echo "Checking staged patch"
           git diff --cached --check "$sha"
           git diff --cached --binary --full-index "$sha" > "$PATCH"
-          test -s "$PATCH"
+          if [ ! -s "$PATCH" ]; then
+            echo "OpenCode produced no changes" >&2
+            exit 1
+          fi
           test "$(stat -c %s "$PATCH")" -le 5000000
       - uses: actions/upload-artifact@v7
         with:
