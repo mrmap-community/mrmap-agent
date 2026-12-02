@@ -94,9 +94,87 @@ jobs:
         env:
           PATCH: ${{ runner.temp }}/mrmap-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}.patch
         run: rm -f -- "$PATCH"
-  publish:
+  preflight:
     needs: [prepare, work]
-    if: always() && !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.task != '' && needs.prepare.outputs.task != 'null' && needs.work.result != 'skipped'
+    if: needs.work.result == 'success'
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: patch-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
+          path: ${{ runner.temp }}/agent-patch
+
+      - name: Reconstruct proposed changes
+        shell: bash
+        env:
+          TASK: ${{ needs.prepare.outputs.task }}
+          PATCH: ${{ runner.temp }}/agent-patch/mrmap-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}.patch
+          GIT_LFS_SKIP_SMUDGE: '1'
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+
+          sha=$(jq -er '.sha' <<< "$TASK")
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+
+          git init -q mrmap
+          cd mrmap
+          git config core.hooksPath /dev/null
+          git remote add origin https://github.com/mrmap-community/mrmap.git
+          git fetch --depth=1 origin "$sha"
+          git checkout --detach FETCH_HEAD
+
+          git apply --index --binary "$PATCH"
+          git diff --cached --check "$sha"
+
+      - name: Backend pre-commit checks
+        working-directory: mrmap
+        run: |
+          docker compose \
+            -f docker-compose.yml \
+            -f docker-compose.dev.yml \
+            run --rm --build \
+            --user "$(id -u):$(id -g)" \
+            pre-commit-check
+
+      - name: Install frontend dependencies
+        working-directory: mrmap
+        run: |
+          docker compose \
+            -f docker-compose.yml \
+            -f docker-compose.dev.yml \
+            run --rm frontend-tests \
+            npm ci --no-audit --no-fund
+
+      - name: Frontend lint
+        working-directory: mrmap
+        run: |
+          docker compose \
+            -f docker-compose.yml \
+            -f docker-compose.dev.yml \
+            run --rm frontend-tests npm run lint
+
+      - name: Frontend type check
+        working-directory: mrmap
+        run: |
+          docker compose \
+            -f docker-compose.yml \
+            -f docker-compose.dev.yml \
+            run --rm frontend-tests npm run type-check
+  publish:
+    needs: [prepare, work, preflight]
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.task != '' &&
+      needs.prepare.outputs.task != 'null' &&
+      (
+        needs.preflight.result == 'success' ||
+        needs.work.result == 'failure'
+      )
     runs-on: ubuntu-latest
     environment: agent-github
     timeout-minutes: 10
@@ -105,7 +183,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v8
-        if: needs.work.result == 'success'
+        if: needs.preflight.result == 'success'
         with:
           name: patch-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
           path: ${{ runner.temp }}/agent-patch
