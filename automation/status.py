@@ -122,7 +122,7 @@ def discover_tasks():
                 continue
             if run['status'] == 'completed' and phase in ACTIVE:
                 phase, runner = 'cancelled' if run['conclusion'] == 'cancelled' else 'failed', ''
-            active = run['status'] != 'completed'
+            active = run['status'] != 'completed' and phase in ACTIVE
             previous = tasks.get(n)
             if previous and previous[3] and not active:
                 continue
@@ -213,7 +213,7 @@ def sync():
             phase, runner = 'paused', ''
         elif not active:
             pr = pr_phase(n)
-            phase = pr or ('failed' if phase == 'failed' else 'approved')
+            phase = 'failed' if phase == 'failed' else (pr or 'approved')
             runner = ''
         if APPROVED not in labels and phase not in ('done', 'paused'):
             # Remove our transient metadata, but never override a human's board state.
