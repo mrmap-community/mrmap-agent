@@ -1,0 +1,59 @@
+name: Test Agent Setup
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  runner:
+    name: Test ${{ matrix.runner }}
+    runs-on:
+      - self-hosted
+      - linux
+      - mrmap-agent
+      - opencode
+      - ${{ matrix.runner }}
+
+    timeout-minutes: 10
+
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        runner:
+          - runner01
+          - runner02
+          - runner03
+          - runner04
+          - runner05
+
+    steps:
+      - name: Check environment
+        run: |
+          whoami
+          echo "$HOME"
+          command -v opencode
+          opencode --version
+
+      - name: Test OpenCode and LLM
+        env:
+          AGENT_MODEL: ${{ vars.AGENT_MODEL }}
+        run: |
+          set -euo pipefail
+
+          tmp=$(mktemp -d "$RUNNER_TEMP/smoke.XXXXXXXX")
+          trap 'rm -rf -- "$tmp"' EXIT
+
+          cd "$tmp"
+          git init -q
+
+          opencode run \
+            --standalone \
+            --auto \
+            --model "$AGENT_MODEL" \
+            "Create a file named proof.txt containing exactly MRMAP_OK."
+
+          test "$(cat proof.txt)" = MRMAP_OK
+
+          echo "SUCCESS"
