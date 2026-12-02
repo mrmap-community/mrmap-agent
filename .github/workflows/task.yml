@@ -15,6 +15,10 @@ on:
         type: string
         required: true
         default: '1'
+      recovery_autofix:
+        description: Apply ESLint autofixes to changed frontend source files before validation
+        type: boolean
+        default: true
       recovery_task:
         description: Exact TASK JSON from the source work job
         type: string
@@ -214,6 +218,32 @@ jobs:
             run --rm frontend-tests \
             npm ci --no-audit --no-fund
 
+      - name: Repair changed frontend files with ESLint
+        if: inputs.recovery_run != '' && inputs.recovery_autofix
+        working-directory: mrmap
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=()
+          while IFS= read -r -d '' file; do
+            case "$file" in
+              frontend/src/*.ts|frontend/src/*.tsx|frontend/src/*.js|frontend/src/*.jsx)
+                [[ -f "$file" && ! -L "$file" ]] || continue
+                files+=("$file")
+                ;;
+            esac
+          done < <(git diff --cached --name-only --diff-filter=ACMRT -z)
+          if (("${#files[@]}" > 0)); then
+            docker compose -f docker-compose.yml -f docker-compose.dev.yml \
+              run --rm frontend-tests npx --no-install eslint --fix -- "${files[@]#frontend/}"
+            git add -- "${files[@]}"
+          fi
+          git diff --exit-code
+          git diff --cached --check
+          git diff --cached --binary --full-index HEAD > "$RUNNER_TEMP/validated.patch"
+          test -s "$RUNNER_TEMP/validated.patch"
+          test "$(stat -c %s "$RUNNER_TEMP/validated.patch")" -le 5000000
+
       - name: Frontend lint
         working-directory: mrmap
         run: |
@@ -229,6 +259,20 @@ jobs:
             -f docker-compose.yml \
             -f docker-compose.dev.yml \
             run --rm frontend-tests npm run type-check
+      - name: Verify repaired patch matches checked source
+        if: inputs.recovery_run != '' && inputs.recovery_autofix
+        working-directory: mrmap
+        run: |
+          set -euo pipefail
+          git diff --exit-code
+          git diff --cached --binary --full-index HEAD | cmp - "$RUNNER_TEMP/validated.patch"
+      - uses: actions/upload-artifact@v7
+        if: inputs.recovery_run != '' && inputs.recovery_autofix
+        with:
+          name: validated-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
+          path: ${{ runner.temp }}/validated.patch
+          if-no-files-found: error
+          retention-days: 1
   publish:
     needs: [prepare, work, preflight]
     if: >-
@@ -252,12 +296,17 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v8
-        if: needs.preflight.result == 'success'
+        if: needs.preflight.result == 'success' && !(inputs.recovery_run != '' && inputs.recovery_autofix)
         with:
           name: patch-${{ inputs.recovery_run || github.run_id }}-${{ inputs.recovery_attempt || github.run_attempt }}-${{ inputs.issue }}
           path: ${{ runner.temp }}/agent-patch
           run-id: ${{ inputs.recovery_run || github.run_id }}
           github-token: ${{ inputs.recovery_run != '' && github.token || '' }}
+      - uses: actions/download-artifact@v8
+        if: needs.preflight.result == 'success' && inputs.recovery_run != '' && inputs.recovery_autofix
+        with:
+          name: validated-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
+          path: ${{ runner.temp }}/agent-patch
       - uses: actions/create-github-app-token@v3
         id: app
         with:
@@ -274,7 +323,7 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           TASK: ${{ needs.prepare.outputs.task }}
           WORK_RESULT: ${{ needs.preflight.result == 'success' && 'success' || needs.work.result }}
-          PATCH: ${{ runner.temp }}/agent-patch/mrmap-${{ inputs.recovery_run || github.run_id }}-${{ inputs.recovery_attempt || github.run_attempt }}-${{ inputs.issue }}.patch
+          PATCH: ${{ format('{0}/agent-patch/{1}', runner.temp, (inputs.recovery_run != '' && inputs.recovery_autofix) && 'validated.patch' || format('mrmap-{0}-{1}-{2}.patch', inputs.recovery_run || github.run_id, inputs.recovery_attempt || github.run_attempt, inputs.issue)) }}
           AGENT_REVIEWERS: ${{ vars.AGENT_REVIEWERS }}
           AGENT_BOT_LOGIN: ${{ vars.AGENT_BOT_LOGIN }}
           AGENT_BASE_BRANCH: ${{ vars.AGENT_BASE_BRANCH }}
