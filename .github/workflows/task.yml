@@ -106,12 +106,31 @@ jobs:
           sha=$(jq -er '.sha' <<< "$TASK")
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           prompt=$(jq -er '.' <<< "$PROMPT_JSON")
-          git init -q "$work/repo"
+          # Each runner has its own Linux account and persistent Git object cache.
+          cache="$HOME/.cache/mrmap-agent/repository.git"
+          mkdir -p "$(dirname "$cache")"
+          if [[ ! -f "$cache/HEAD" ]]; then
+            git init --bare -q "$cache"
+          fi
+          git --git-dir="$cache" config core.hooksPath /dev/null
+          cleanup() {
+            cd "$RUNNER_TEMP"
+            git --git-dir="$cache" worktree remove --force "$work/repo" 2>/dev/null || true
+            rm -rf -- "$work"
+            git --git-dir="$cache" worktree prune
+          }
+          trap cleanup EXIT
+          git --git-dir="$cache" worktree prune
+          if git --git-dir="$cache" cat-file -e "$sha^{commit}" 2>/dev/null; then
+            echo "Git cache hit: $sha"
+          else
+            echo "Git cache miss: fetching $sha"
+            git --git-dir="$cache" fetch --no-tags --depth=1 https://github.com/mrmap-community/mrmap.git "$sha"
+          fi
+          git --git-dir="$cache" update-ref "refs/mrmap-cache/$sha" "$sha"
+          git --git-dir="$cache" worktree add --quiet --detach "$work/repo" "$sha"
           cd "$work/repo"
-          git config core.hooksPath /dev/null
-          git remote add origin https://github.com/mrmap-community/mrmap.git
-          git fetch --depth=1 origin "$sha"
-          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$sha"
           # No GitHub token or app key is provided to OpenCode.
           : "${AGENT_MODEL:?Set AGENT_MODEL repository variable}"
           status=0
@@ -341,12 +360,31 @@ jobs:
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           test -s "$INPUT_DIR/candidate.patch"
           test "$(stat -c %s "$INPUT_DIR/candidate.patch")" -le 5000000
-          git init -q "$work/repo"
+          # Each runner has its own Linux account and persistent Git object cache.
+          cache="$HOME/.cache/mrmap-agent/repository.git"
+          mkdir -p "$(dirname "$cache")"
+          if [[ ! -f "$cache/HEAD" ]]; then
+            git init --bare -q "$cache"
+          fi
+          git --git-dir="$cache" config core.hooksPath /dev/null
+          cleanup() {
+            cd "$RUNNER_TEMP"
+            git --git-dir="$cache" worktree remove --force "$work/repo" 2>/dev/null || true
+            rm -rf -- "$work"
+            git --git-dir="$cache" worktree prune
+          }
+          trap cleanup EXIT
+          git --git-dir="$cache" worktree prune
+          if git --git-dir="$cache" cat-file -e "$sha^{commit}" 2>/dev/null; then
+            echo "Git cache hit: $sha"
+          else
+            echo "Git cache miss: fetching $sha"
+            git --git-dir="$cache" fetch --no-tags --depth=1 https://github.com/mrmap-community/mrmap.git "$sha"
+          fi
+          git --git-dir="$cache" update-ref "refs/mrmap-cache/$sha" "$sha"
+          git --git-dir="$cache" worktree add --quiet --detach "$work/repo" "$sha"
           cd "$work/repo"
-          git config core.hooksPath /dev/null
-          git remote add origin https://github.com/mrmap-community/mrmap.git
-          git fetch --depth=1 origin "$sha"
-          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$sha"
           git apply --index --binary --whitespace=nowarn "$INPUT_DIR/candidate.patch"
           {
             jq -er '.' <<< "$PROMPT_JSON"
