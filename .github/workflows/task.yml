@@ -138,10 +138,9 @@ jobs:
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"
           timeout --kill-after=20s 75m \
-            opencode run --standalone --auto --print-logs --log-level info \
+            opencode run --standalone --auto --log-level warn \
               --model "$AGENT_MODEL" "$prompt" 2>&1 \
-            | sed -u 's/^/agent: /' \
-            | tee "$work/opencode.log" || status=$?
+            | sed -u 's/^/agent: /' || status=$?
           echo "::$marker::"
           echo "OpenCode exit code: $status"
           if [ "$status" -ne 0 ]; then
@@ -397,7 +396,7 @@ jobs:
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"
           timeout --kill-after=20s 30m \
-            opencode run --standalone --auto --print-logs --log-level info \
+            opencode run --standalone --auto --log-level warn \
               --model "$AGENT_MODEL" --file "$work/prompt.txt" -- \
               'Read the attached original task and preflight diagnostics, then repair the candidate as instructed.' 2>&1 \
             | sed -u 's/^/agent: /' || status=$?
