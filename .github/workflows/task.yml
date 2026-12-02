@@ -199,24 +199,24 @@ jobs:
           git apply --index --binary "$PATCH"
           git diff --cached --check "$sha"
 
+      - name: Resolve existing MrMap dependency images
+        working-directory: mrmap
+        shell: bash
+        run: |
+          set -euo pipefail
+          backend_fp=$(python3 scripts/dev_image_id.py --resolve --image backend --build)
+          frontend_fp=$(python3 scripts/dev_image_id.py --resolve --image frontend --build)
+          [[ "$backend_fp" =~ ^[0-9a-f]{12}$ && "$frontend_fp" =~ ^[0-9a-f]{12}$ ]]
+          {
+            echo "MRMAP_BACKEND_DEV_FP=$backend_fp"
+            echo "MRMAP_FRONTEND_IMAGE_FP=$frontend_fp"
+            echo "MRMAP_FRONTEND_DEV_IMAGE=ghcr.io/mrmap-community/mrmap-frontend-dev:$frontend_fp"
+            echo "COMPOSE_FILE=docker-compose.yml:docker-compose.dev.yml:docker-compose.prebuilt.yml:docker-compose.prebuilt-frontend.yml"
+          } >> "$GITHUB_ENV"
+
       - name: Backend pre-commit checks
         working-directory: mrmap
-        run: |
-          docker compose \
-            -f docker-compose.yml \
-            -f docker-compose.dev.yml \
-            run --rm --build \
-            --user "$(id -u):$(id -g)" \
-            pre-commit-check
-
-      - name: Install frontend dependencies
-        working-directory: mrmap
-        run: |
-          docker compose \
-            -f docker-compose.yml \
-            -f docker-compose.dev.yml \
-            run --rm frontend-tests \
-            npm ci --no-audit --no-fund
+        run: docker compose run --rm --no-build --user "$(id -u):$(id -g)" pre-commit-check
 
       - name: Repair changed frontend files with ESLint
         if: inputs.recovery_run != '' && inputs.recovery_autofix
@@ -234,8 +234,7 @@ jobs:
             esac
           done < <(git diff --cached --name-only --diff-filter=ACMRT -z)
           if (("${#files[@]}" > 0)); then
-            docker compose -f docker-compose.yml -f docker-compose.dev.yml \
-              run --rm frontend-tests npx --no-install eslint --fix -- "${files[@]#frontend/}"
+            docker compose run --rm --no-build frontend-tests npx --no-install eslint --fix -- "${files[@]#frontend/}"
             git add -- "${files[@]}"
           fi
           git diff --exit-code
@@ -246,19 +245,11 @@ jobs:
 
       - name: Frontend lint
         working-directory: mrmap
-        run: |
-          docker compose \
-            -f docker-compose.yml \
-            -f docker-compose.dev.yml \
-            run --rm frontend-tests npm run lint
+        run: docker compose run --rm --no-build frontend-tests npm run lint
 
       - name: Frontend type check
         working-directory: mrmap
-        run: |
-          docker compose \
-            -f docker-compose.yml \
-            -f docker-compose.dev.yml \
-            run --rm frontend-tests npm run type-check
+        run: docker compose run --rm --no-build frontend-tests npm run type-check
       - name: Verify repaired patch matches checked source
         if: inputs.recovery_run != '' && inputs.recovery_autofix
         working-directory: mrmap
