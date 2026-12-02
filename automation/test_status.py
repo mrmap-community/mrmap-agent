@@ -46,3 +46,22 @@ class StatusTests(unittest.TestCase):
         issue['labels'].append({'name': 'agent: ci failed'})
         self.assertIn('agent: ci failed', DISPLAY_LABELS)
         self.assertEqual(issue_revision(issue), before)
+
+    def test_read_retry(self):
+        from unittest.mock import patch
+        from subprocess import CompletedProcess
+        from status import run_api
+        with patch('status.subprocess.run', side_effect=[
+            CompletedProcess([], 1, '', 'gh: Server Error (HTTP 502)'),
+            CompletedProcess([], 0, '{}', '')]) as run, patch('status.time.sleep'):
+            self.assertEqual(run_api(['gh'], read_only=True).returncode, 0)
+            self.assertEqual(run.call_count, 2)
+
+    def test_no_retry_for_write_or_forbidden(self):
+        from unittest.mock import patch
+        from subprocess import CompletedProcess
+        from status import run_api
+        for read, code in [(False, 502), (True, 403)]:
+            with patch('status.subprocess.run', return_value=CompletedProcess([], 1, '', f'HTTP {code}')) as run:
+                self.assertEqual(run_api(['gh'], read_only=read).returncode, 1)
+                self.assertEqual(run.call_count, 1)

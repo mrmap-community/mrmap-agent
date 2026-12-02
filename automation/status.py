@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from urllib.parse import quote
 
 from agent import REPO, OWNER, BOT, APPROVED, PAUSED, DISPLAY_LABELS, RUNNER_LABELS
@@ -33,6 +34,18 @@ OPTIONS = {
 ACTIVE = {'queued', 'working', 'validating', 'repairing', 'awaiting CI'}
 
 
+def run_api(cmd, *, read_only=False, **kwargs):
+    """Retry transient server failures for reads only, never replay mutations."""
+    for attempt in range(3 if read_only else 1):
+        result = subprocess.run(cmd, text=True, capture_output=True, **kwargs)
+        if not result.returncode or not re.search(r'HTTP (502|503|504|500|429)\b', result.stderr):
+            return result
+        if attempt < 2 and read_only:
+            print(f'Temporary GitHub API failure; retry {attempt + 1}/2', flush=True)
+            time.sleep(2 ** (attempt + 1))
+    return result
+
+
 def gh(*args, controller=False, paginate=False):
     env = dict(os.environ)
     if controller:
@@ -40,16 +53,16 @@ def gh(*args, controller=False, paginate=False):
     cmd = ['gh', 'api', *args]
     if paginate:
         cmd += ['--paginate', '--slurp']
-    result = subprocess.run(cmd, env=env, text=True, capture_output=True, check=False)
+    result = run_api(cmd, env=env, read_only=len(args) == 1)
     if result.returncode:
         raise RuntimeError(f'GitHub API failed: {args[0]}: {result.stderr[:500]}')
     return json.loads(result.stdout) if result.stdout.strip() else None
 
 
 def gql(query, variables):
-    result = subprocess.run(['gh', 'api', 'graphql', '--input', '-'],
-                            input=json.dumps({'query': query, 'variables': variables}),
-                            text=True, capture_output=True)
+    result = run_api(['gh', 'api', 'graphql', '--input', '-'],
+                     input=json.dumps({'query': query, 'variables': variables}),
+                     read_only=query.lstrip().startswith('query'))
     if result.returncode:
         raise RuntimeError('Project GraphQL: ' + result.stderr[:500])
     result = json.loads(result.stdout)
@@ -236,18 +249,6 @@ def sync():
         for label in sorted(desired - labels):
             if not DRY:
                 gh(f'repos/{REPO}/issues/{n}/labels', '-f', 'labels[]=' + label)
-        # Assignment is best effort; GitHub App bots may not be assignable.
-        assignees = {a['login'] for a in issue['assignees']}
-        if phase in ACTIVE and not assignees:
-            if not DRY:
-                try:
-                    result = gh(f'repos/{REPO}/issues/{n}/assignees', '-f', 'assignees[]=' + BOT)
-                    if BOT not in {a['login'] for a in result['assignees']}:
-                        print('  App bot is not assignable; labels remain authoritative.')
-                except RuntimeError as exc:
-                    print('  Assignment unavailable:', exc)
-        elif phase not in ACTIVE and BOT in assignees and not DRY:
-            gh(f'repos/{REPO}/issues/{n}/assignees', '-X', 'DELETE', '-f', 'assignees[]=' + BOT)
         if not item:
             print('  Not in project; existing auto-add workflow must add it.')
             continue
