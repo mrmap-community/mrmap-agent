@@ -114,6 +114,22 @@ jobs:
     runs-on: ubuntu-latest
     permissions: {}
     timeout-minutes: 30
+    # Disposable values matching MrMap quality-assurance.yml; no deployment secrets.
+    env:
+      COMPOSE_PROJECT_NAME: mrmap-ci
+      EXTERNAL_BASE_URL: localhost
+      EXTERNAL_PORT: 8000
+      EXTERNAL_SCHEME: http
+      DB_USER: mrmap
+      DB_PASSWORD: mrmap-ci-password
+      DJANGO_ADMIN_USER: mrmap
+      DJANGO_ADMIN_PASSWORD: mrmap
+      DJANGO_SECRET_KEY: mrmap-ci-secret-key-for-disposable-test-containers
+      REDIS_PASSWORD: mrmap-ci-redis-password
+      GRAFANA_ADMIN_USER: admin
+      GRAFANA_ADMIN_PASSWORD: mrmap-ci-password
+      PGADMIN_USER: admin@example.com
+      PGADMIN_PASSWORD: mrmap-ci-password
     steps:
       - uses: actions/download-artifact@v8
         with:
