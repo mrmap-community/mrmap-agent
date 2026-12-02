@@ -49,7 +49,9 @@ jobs:
           AGENT_BASE_BRANCH: ${{ vars.AGENT_BASE_BRANCH }}
           AGENT_CI_REPAIR: ${{ vars.AGENT_CI_REPAIR }}
           AGENT_BATCH: ${{ vars.AGENT_BATCH }}
-        run: python3 automation/agent.py discover
+        run: |
+          python3 -m unittest discover -s automation -p 'test_*.py'
+          python3 automation/agent.py discover
   task:
     needs: discover
     if: needs.discover.outputs.issues != '' && needs.discover.outputs.issues != '[]'

@@ -47,6 +47,22 @@ class StatusTests(unittest.TestCase):
         self.assertIn('agent: ci failed', DISPLAY_LABELS)
         self.assertEqual(issue_revision(issue), before)
 
+    def test_adopted_pr_status_uses_existing_branch(self):
+        from unittest.mock import patch
+        from status import pr_phase
+        from agent import REPO
+        pr = {'state': 'open', 'number': 1876, 'user': {'login': 'mrmap-agent-bot'},
+              'head': {'sha': 'a' * 40, 'ref': 'agent/issue-1779-v2',
+                       'repo': {'full_name': REPO}}, 'base': {'ref': 'develop'}}
+        with patch('status.gh', side_effect=[[pr], []]) as gh, patch(
+                'status.pages', return_value=[{'id': 1, 'event': 'pull_request',
+                'workflow_id': 1, 'status': 'completed', 'conclusion': 'failure'}]):
+            self.assertEqual(pr_phase(1779), 'ci failed')
+            self.assertIn('issue-1779-v2', gh.call_args_list[0].args[0])
+        pr['user']['login'] = 'wrong'
+        with patch('status.gh', side_effect=[[pr], []]):
+            self.assertIsNone(pr_phase(1779))
+
     def test_read_retry(self):
         from unittest.mock import patch
         from subprocess import CompletedProcess

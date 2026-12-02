@@ -15,7 +15,8 @@ class TaskSelection(unittest.TestCase):
         if path == 'issues/7': return self.issue
         if path.endswith('/blocked_by'): return self.blockers
         if path.endswith('/sub_issues'): return self.children
-        if path == 'pulls': return self.prs
+        if path == 'pulls':
+            return self.prs
         if path == '/graphql': return {'data': {'repository': {'issue': {'closedByPullRequestsReferences': {'totalCount': self.linked}}}}}
         if path.startswith('branches/agent'): return self.orphan
         if path == 'branches/develop': return {'commit': {'sha': self.sha}}
@@ -112,6 +113,63 @@ class TaskSelection(unittest.TestCase):
         self.own_pr()
         self.commits = [{'commit': {'message': 'MrMap-CI: ' + x * 40}} for x in 'bcd']
         self.assertIsNone(self.candidate(ci=True))
+
+    def adopted_pr(self):
+        self.own_pr()
+        pr = self.prs[0]
+        pr['user']['login'] = 'old-bot'
+        pr['head']['ref'] = 'agent/issue-7-v2'
+        self.reviews = [self.cr()]
+        return pr
+
+    def adopted_candidate(self, ci=False, duplicate=False):
+        def api(path, *args, **kwargs):
+            if path.startswith('pulls?') and 'issue-7-v2' not in path:
+                return self.prs if duplicate else []
+            return self.api(path, *args, **kwargs)
+        with patch.object(agent, 'ADOPTED_PRS', {7: (8, 'agent/issue-7-v2', 'old-bot')}), patch.object(agent, 'api', side_effect=api), patch.object(agent, 'BASE', 'develop'), patch.object(agent, 'REVIEWERS', {'reviewer'}), patch.object(agent, 'CI', ci):
+            return agent.candidate(7)
+
+    def test_adopt_exact_legacy_pr(self):
+        self.adopted_pr()
+        task = self.adopted_candidate()
+        self.assertEqual((task['pr'], task['branch'], task['reviews']),
+                         (8, 'agent/issue-7-v2', [15]))
+
+    def test_adopted_identity_must_match(self):
+        pr = self.adopted_pr()
+        for key, wrong in [('number', 9), ('user', {'login': 'stranger'}),
+                           ('head', {'sha': self.sha, 'ref': 'wrong', 'repo': {'full_name': agent.REPO}}),
+                           ('head', {'sha': self.sha, 'ref': 'agent/issue-7-v2', 'repo': {'full_name': 'fork/mrmap'}}),
+                           ('base', {'ref': 'master'}), ('state', 'closed')]:
+            original = pr[key]
+            pr[key] = wrong
+            self.assertIsNone(self.adopted_candidate(), key)
+            pr[key] = original
+
+    def test_adopted_no_duplicate_or_new_pr(self):
+        self.adopted_pr()
+        self.assertIsNone(self.adopted_candidate(duplicate=True))
+        self.prs = []
+        self.assertIsNone(self.adopted_candidate())
+
+    def test_adoption_does_not_bypass_approval(self):
+        self.adopted_pr()
+        self.issue['labels'] = []
+        self.assertIsNone(self.adopted_candidate())
+        self.issue['labels'] = [{'name': agent.APPROVED}, {'name': agent.PAUSED}]
+        self.assertIsNone(self.adopted_candidate())
+
+    def test_other_legacy_author_still_denied(self):
+        self.adopted_pr()
+        self.assertIsNone(self.candidate())
+
+    def test_adopted_ci_repair_uses_existing_branch(self):
+        self.adopted_pr()
+        self.reviews = []
+        self.runs = [{'id': 42, 'workflow_id': 3, 'event': 'pull_request',
+                      'head_branch': 'agent/issue-7-v2', 'status': 'completed', 'conclusion': 'failure'}]
+        self.assertEqual(self.adopted_candidate(ci=True)['kind'], 'ci')
 
     def test_protected(self):
         for path in ['.github/workflows/test.yml', '.opencode/config.json', 'x/opencode.json', '.gitmodules']:

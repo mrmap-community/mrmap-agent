@@ -21,6 +21,30 @@ BASE = os.getenv('AGENT_BASE_BRANCH') or 'develop'
 CI = os.getenv('AGENT_CI_REPAIR') == 'true'
 APPROVED, PAUSED = 'agent: approved', 'agent: paused'
 
+# Maintainer-approved handover of these exact legacy PRs only.
+# Issue -> (PR number, existing branch, original author). No fallback to new work.
+ADOPTED_PRS = {
+    1690: (1867, 'agent/issue-1690', 'mrmap-agent-worker-2'),
+    1779: (1876, 'agent/issue-1779-v2', 'mrmap-agent-bot'),
+}
+
+
+def task_branch(n):
+    adopted = ADOPTED_PRS.get(n)
+    return adopted[1] if adopted else f'agent/issue-{n}'
+
+
+def permitted_pr(n, pr, base):
+    if (pr['state'] != 'open'
+            or (pr['head'].get('repo') or {}).get('full_name') != REPO
+            or pr['base']['ref'] != base):
+        return False
+    adopted = ADOPTED_PRS.get(n)
+    if adopted:
+        return (base == 'develop'
+                and (pr['number'], pr['head'].get('ref'), pr['user']['login']) == adopted)
+    return pr['user']['login'] == BOT
+
 
 def api(path, data=None, missing=False, pages=False):
     url = API + (path if path.startswith('/') else f'/repos/{REPO}/{path}')
@@ -124,12 +148,16 @@ def candidate(n, context=False):
         return None
     if api(query(f'issues/{n}/sub_issues'), pages=True):
         return None  # Do not implement parent epics.
-    branch = f'agent/issue-{n}'
+    branch = task_branch(n)
     base = target(issue)
     all_prs = api(query('pulls', state='all', head=f'{OWNER}:{branch}'), pages=True)
     open_prs = [p for p in all_prs if p['state'] == 'open']
+    if n in ADOPTED_PRS and branch != f'agent/issue-{n}':
+        # A second open PR on the usual branch needs human resolution.
+        if api(query('pulls', state='open', head=f'{OWNER}:agent/issue-{n}'), pages=True):
+            return None
     if not open_prs:
-        if all_prs or linked_prs(n) or api(f'branches/{quote(branch, safe="")}', missing=True):
+        if n in ADOPTED_PRS or all_prs or linked_prs(n) or api(f'branches/{quote(branch, safe="")}', missing=True):
             return None  # Existing or orphaned work requires human recovery, never create a second PR.
         start = api(f'branches/{quote(base, safe="")}')['commit']['sha']
         task = {'issue': n, 'kind': 'new', 'branch': branch, 'base': base, 'sha': start,
@@ -139,8 +167,7 @@ def candidate(n, context=False):
         if len(open_prs) != 1:
             return None
         pr = open_prs[0]
-        if (pr['user']['login'] != BOT or (pr['head'].get('repo') or {}).get('full_name') != REPO
-                or pr['base']['ref'] != base):
+        if not permitted_pr(n, pr, base):
             return None
         pn, sha = pr['number'], pr['head']['sha']
         commits = api(query(f'pulls/{pn}/commits'), pages=True)

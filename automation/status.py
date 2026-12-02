@@ -7,7 +7,8 @@ import subprocess
 import time
 from urllib.parse import quote
 
-from agent import REPO, OWNER, BOT, APPROVED, PAUSED, DISPLAY_LABELS, RUNNER_LABELS
+from agent import (REPO, OWNER, APPROVED, PAUSED, DISPLAY_LABELS, RUNNER_LABELS,
+                   ADOPTED_PRS, task_branch, permitted_pr)
 
 CONTROLLER = OWNER + '/mrmap-agent'
 DRY = os.environ.get('DRY_RUN', 'true') == 'true'
@@ -182,11 +183,14 @@ def mutate_field(project, item, name, value, old):
 
 
 def pr_phase(n):
-    prs = gh(f'repos/{REPO}/pulls?state=open&head={quote(OWNER + ":agent/issue-" + str(n))}')
-    own = [p for p in prs if p['user']['login'] == BOT]
-    if not own:
+    branch = task_branch(n)
+    prs = gh(f'repos/{REPO}/pulls?state=open&head={quote(OWNER + ":" + branch)}')
+    if n in ADOPTED_PRS and branch != f'agent/issue-{n}':
+        if gh(f'repos/{REPO}/pulls?state=open&head={quote(OWNER + ":agent/issue-" + str(n))}'):
+            return None
+    if len(prs) != 1 or not permitted_pr(n, prs[0], prs[0]['base']['ref']):
         return None
-    sha = own[0]['head']['sha']
+    sha = prs[0]['head']['sha']
     runs = pages(f'repos/{REPO}/actions/runs?head_sha={sha}&per_page=100', 'workflow_runs')
     latest = {}
     for run in sorted(runs, key=lambda r: r['id'], reverse=True):
