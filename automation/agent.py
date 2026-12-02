@@ -12,6 +12,8 @@ from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
+import merge_conflict
+
 REPO = 'mrmap-community/mrmap'
 OWNER = 'mrmap-community'
 API = 'https://api.github.com'
@@ -170,6 +172,31 @@ def candidate(n, context=False):
         if not permitted_pr(n, pr, base):
             return None
         pn, sha = pr['number'], pr['head']['sha']
+        # The list endpoint does not expose a reliable mergeability result.
+        full = api(f'pulls/{pn}')
+        if not permitted_pr(n, full, base) or full['head']['sha'] != sha:
+            return None
+        mergeable = full.get('mergeable')
+        if mergeable is None:
+            return None  # GitHub is still calculating it; retry next dispatch.
+        if mergeable is False:
+            base_sha = api(f'branches/{quote(base, safe="")}')['commit']['sha']
+            task = {'issue': n, 'kind': 'conflict', 'branch': branch, 'base': base,
+                    'sha': sha, 'base_sha': base_sha, 'issue_updated': issue_revision(issue),
+                    'reviews': [], 'pr': pn}
+            if not context:
+                return task
+            return task, (
+                'Resolve only the native Git text merge conflicts in the prepared working tree. '
+                'The temporary HEAD contains all clean merges from the pinned target and conflict markers '
+                'in the conflicting files; HEAD^1 is the PR head and HEAD^2 is the target commit. '
+                'Read AGENTS.md. Preserve both sides of the intended behavior. '
+                'Modify only the listed conflicting files; remove all conflict markers. '
+                'Do not delete files, edit protected paths, weaken tests, commit, push, or run Docker. '
+                'Leave the resolved files in the working tree for the controller to validate. '
+                'Do not implement pending reviews or unrelated CI fixes in this task. '
+                f'Issue #{n}, PR #{pn}, target {base} at {base_sha}.'
+            )
         commits = api(query(f'pulls/{pn}/commits'), pages=True)
         messages = '\n'.join(c['commit']['message'] for c in commits)
         reviews = api(query(f'pulls/{pn}/reviews'), pages=True)
@@ -242,7 +269,7 @@ def discover():
             print(f'Skipping #{n}: {exc}')
             if requested:
                 raise
-    priority = {'review': 0, 'ci': 1, 'new': 2}
+    priority = {'conflict': 0, 'review': 1, 'ci': 2, 'new': 3}
     tasks.sort(key=lambda t: priority[t['kind']])
     selected = [t['issue'] for t in tasks[:min(20, max(1, int(os.getenv('AGENT_BATCH') or '10')))]]
     print('Selected issue numbers:', selected)
@@ -293,38 +320,66 @@ def publish():
         pause(n, 'Missing, empty or oversized patch')
         return
     with tempfile.TemporaryDirectory() as work:
-        git('init', '-q', cwd=work)
-        git('remote', 'add', 'origin', f'https://github.com/{REPO}.git', cwd=work)
-        git('fetch', '--depth=1', 'origin', task['sha'], cwd=work)
-        git('checkout', '--detach', 'FETCH_HEAD', cwd=work)
         try:
+            if task['kind'] == 'conflict':
+                merge_conflict.checkout(work, task)
+            else:
+                git('init', '-q', cwd=work)
+                git('remote', 'add', 'origin', f'https://github.com/{REPO}.git', cwd=work)
+                git('fetch', '--depth=1', 'origin', task['sha'], cwd=work)
+                git('checkout', '--detach', 'FETCH_HEAD', cwd=work)
             git('apply', '--index', '--binary', str(patch), cwd=work)
             files = git('diff', '--cached', '--name-only', '--no-renames', '-z', cwd=work, capture=True).decode().split('\0')
             if not any(files) or any(forbidden(f) for f in files if f):
                 pause(n, 'Empty patch or protected file changed')
                 return
             git('diff', '--cached', '--check', cwd=work)
-        except subprocess.CalledProcessError:
-            pause(n, 'Patch validation failed')
+            if task['kind'] == 'conflict':
+                tree = merge_conflict.validate(work, task)
+                if tree != os.getenv('VALIDATED_TREE'):
+                    raise ValueError('Resolved tree differs from the preflight-tested tree')
+        except (subprocess.CalledProcessError, ValueError) as exc:
+            pause(n, f'Patch or merge validation failed: {exc}')
             return
         git('config', 'user.name', 'MrMap OpenCode', cwd=work)
         git('config', 'user.email', 'mrmap-opencode@users.noreply.github.com', cwd=work)
         body = f'MrMap-Issue: {n}\n' + '\n'.join(f'MrMap-Review: {i}' for i in task['reviews'])
         if task['kind'] == 'ci':
             body += '\nMrMap-CI: ' + task['sha']
-        git('commit', '-m', f'fix: address #{n} ({task["kind"]})', '-m', body, cwd=work)
+        if task['kind'] == 'conflict':
+            # Real two-parent merge, not a cherry-pick or an ordinary patch commit.
+            if api(f'branches/{quote(task["base"], safe="")}')['commit']['sha'] != task['base_sha']:
+                print(f'#{n} target moved during publication; discarding stale resolution.')
+                return
+            commit = git('commit-tree', tree, '-p', task['sha'], '-p', task['base_sha'],
+                         '-m', f'merge: resolve #{n} against {task["base"]}', '-m', body,
+                         cwd=work, capture=True).decode().strip()
+        else:
+            git('commit', '-m', f'fix: address #{n} ({task["kind"]})', '-m', body, cwd=work)
+            commit = 'HEAD'
         # Never rewrite a branch. For new branches, the empty lease requires nonexistence.
         ref = 'refs/heads/' + task['branch']
         args = ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', 'push']
         if task['kind'] == 'new':
             args += ['--force-with-lease=' + ref + ':']
-        git(*args, 'origin', 'HEAD:' + ref, cwd=work)
+        try:
+            git(*args, 'origin', commit + ':' + ref, cwd=work)
+        except subprocess.CalledProcessError:
+            if task['kind'] != 'conflict':
+                raise
+            if candidate(n) == task:
+                pause(n, 'Conflict merge push rejected')
+            else:
+                print(f'#{n} changed during push; discarding stale resolution.')
+            raise
     if task['kind'] == 'new':
         issue = api(f'issues/{n}')
         pr = api('pulls', {'title': f'#{n}: {issue["title"]}'[:240], 'head': task['branch'],
                            'base': task['base'], 'draft': False,
                            'body': f'Closes #{n}\n\nAutomated implementation using OpenCode. Full tests run in GitHub CI. Human review and merge required.'})
         print('Created PR:', pr['html_url'])
+    elif task['kind'] == 'conflict':
+        print(f'Resolved merge conflicts on PR #{task["pr"]}; pending reviews remain unhandled.')
     else:
         print(f'Updated existing PR #{task["pr"]}; review markers are recorded in the commit.')
 

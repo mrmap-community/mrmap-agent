@@ -9,6 +9,7 @@ class TaskSelection(unittest.TestCase):
         self.blockers, self.children, self.prs, self.commits, self.reviews, self.runs = [], [], [], [], [], []
         self.linked, self.orphan = 0, None
         self.sha = 'a' * 40
+        self.base_sha = 'b' * 40
 
     def api(self, path, *args, **kwargs):
         path = path.split('?')[0]
@@ -19,7 +20,8 @@ class TaskSelection(unittest.TestCase):
             return self.prs
         if path == '/graphql': return {'data': {'repository': {'issue': {'closedByPullRequestsReferences': {'totalCount': self.linked}}}}}
         if path.startswith('branches/agent'): return self.orphan
-        if path == 'branches/develop': return {'commit': {'sha': self.sha}}
+        if path == 'branches/develop': return {'commit': {'sha': self.base_sha}}
+        if path == 'pulls/8': return self.prs[0]
         if path == 'pulls/8/commits': return self.commits
         if path == 'pulls/8/reviews': return self.reviews
         if path == 'actions/runs': return self.runs
@@ -30,7 +32,7 @@ class TaskSelection(unittest.TestCase):
             return agent.candidate(7)
 
     def own_pr(self):
-        self.prs = [{'state': 'open', 'number': 8, 'user': {'login': agent.BOT}, 'head': {'sha': self.sha, 'repo': {'full_name': agent.REPO}}, 'base': {'ref': 'develop'}}]
+        self.prs = [{'state': 'open', 'number': 8, 'mergeable': True, 'user': {'login': agent.BOT}, 'head': {'sha': self.sha, 'repo': {'full_name': agent.REPO}}, 'base': {'ref': 'develop'}}]
 
     def cr(self, rid=15, login='reviewer', state='CHANGES_REQUESTED'):
         return {'id': rid, 'state': state, 'user': {'login': login}, 'submitted_at': f'2026-12-01T10:{rid:02d}:00Z'}
@@ -99,6 +101,25 @@ class TaskSelection(unittest.TestCase):
     def test_superseded(self):
         self.own_pr()
         self.reviews = [self.cr(), self.cr(16, state='APPROVED')]
+        self.assertIsNone(self.candidate())
+
+    def test_conflict_precedes_review_and_ci(self):
+        self.own_pr()
+        self.prs[0]['mergeable'] = False
+        self.reviews = [self.cr()]
+        task = self.candidate(ci=True)
+        self.assertEqual(task['kind'], 'conflict')
+        self.assertEqual(task['base_sha'], self.base_sha)
+        self.base_sha = 'c' * 40
+        self.assertNotEqual(self.candidate(ci=True), task)
+        self.assertEqual(task['reviews'], [])
+        self.issue['labels'].append({'name': agent.PAUSED})
+        self.assertIsNone(self.candidate(ci=True))
+
+    def test_unknown_mergeability_waits(self):
+        self.own_pr()
+        self.prs[0]['mergeable'] = None
+        self.reviews = [self.cr()]
         self.assertIsNone(self.candidate())
 
     def test_ci(self):
