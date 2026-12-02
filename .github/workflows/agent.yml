@@ -57,5 +57,6 @@ jobs:
       matrix:
         issue: ${{ fromJSON(needs.discover.outputs.issues) }}
     uses: ./.github/workflows/task.yml
+    secrets: inherit
     with:
       issue: ${{ matrix.issue }}
