@@ -34,6 +34,20 @@ class TaskSelection(unittest.TestCase):
     def cr(self, rid=15, login='reviewer', state='CHANGES_REQUESTED'):
         return {'id': rid, 'state': state, 'user': {'login': login}, 'submitted_at': f'2026-12-01T10:{rid:02d}:00Z'}
 
+    def test_display_updates_do_not_invalidate_task(self):
+        before = self.candidate()
+        self.issue['updated_at'] = 'later'
+        self.issue['labels'] += [{'name': 'agent: working'}, {'name': 'runner: 04'}]
+        self.issue['assignees'] = [{'login': agent.BOT}]
+        self.assertEqual(self.candidate(), before)
+        self.issue['body'] = 'Human changed requirements'
+        self.assertNotEqual(self.candidate(), before)
+
+    def test_human_label_invalidates_task(self):
+        before = self.candidate()
+        self.issue['labels'].append({'name': 'human decision'})
+        self.assertNotEqual(self.candidate(), before)
+
     def test_new(self):
         self.assertEqual(self.candidate()['kind'], 'new')
         self.assertEqual(self.candidate()['branch'], 'agent/issue-7')

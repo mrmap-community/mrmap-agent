@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stateless GitHub task discovery, validation and publishing. Runs on cloud only."""
 import json
+import hashlib
 import os
 import re
 import subprocess
@@ -96,6 +97,24 @@ def review_ids(reviews, messages):
                   if r['state'] == 'CHANGES_REQUESTED' and str(r['id']) not in done)
 
 
+# Only controller-owned presentation labels are excluded from task identity.
+DISPLAY_LABELS = {'agent: queued', 'agent: working', 'agent: validating',
+                  'agent: repairing', 'agent: awaiting CI', 'agent: failed'}
+RUNNER_LABELS = {f'runner: {n:02d}' for n in range(1, 6)}
+
+
+def issue_revision(issue):
+    snapshot = {
+        'title': issue['title'], 'body': issue.get('body'),
+        'state': issue['state'],
+        'labels': sorted(labels(issue) - DISPLAY_LABELS - RUNNER_LABELS),
+        'assignees': sorted(a['login'] for a in issue.get('assignees') or []
+                            if a['login'] != BOT),
+        'milestone': (issue.get('milestone') or {}).get('number'),
+    }
+    return hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
+
+
 def candidate(n, context=False):
     issue = api(f'issues/{n}')
     if not valid_issue(issue):
@@ -114,7 +133,7 @@ def candidate(n, context=False):
             return None  # Existing or orphaned work requires human recovery, never create a second PR.
         start = api(f'branches/{quote(base, safe="")}')['commit']['sha']
         task = {'issue': n, 'kind': 'new', 'branch': branch, 'base': base, 'sha': start,
-                'issue_updated': issue['updated_at'], 'reviews': [], 'pr': None}
+                'issue_updated': issue_revision(issue), 'reviews': [], 'pr': None}
         detail = ''
     else:
         if len(open_prs) != 1:
@@ -129,7 +148,7 @@ def candidate(n, context=False):
         reviews = api(query(f'pulls/{pn}/reviews'), pages=True)
         ids = review_ids(reviews, messages)
         task = {'issue': n, 'kind': 'review', 'branch': branch, 'base': base, 'sha': sha,
-                'issue_updated': issue['updated_at'], 'reviews': ids, 'pr': pn}
+                'issue_updated': issue_revision(issue), 'reviews': ids, 'pr': pn}
         detail = ''
         if ids:
             if context:

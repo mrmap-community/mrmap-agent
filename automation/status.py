@@ -1,0 +1,259 @@
+"""Read controller jobs and reconcile GitHub issue labels / Project 3. No agent execution."""
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+from urllib.parse import quote
+
+from agent import REPO, OWNER, BOT, APPROVED, PAUSED, DISPLAY_LABELS, RUNNER_LABELS
+
+CONTROLLER = OWNER + '/mrmap-agent'
+DRY = os.environ.get('DRY_RUN', 'true') == 'true'
+FIELDS = {
+    'Status': 'PVTSSF_lADOBLiEJM4Br1btzhqGPrs',
+    'Development Phase': 'PVTSSF_lADOBLiEJM4Br1btzhqGPxc',
+    'Agent Status': 'PVTSSF_lADOBLiEJM4Br1btzhqGPy0',
+    'Agent Runner': 'PVTF_lADOBLiEJM4Br1btzhsWkzc',
+    'Agent Run': 'PVTF_lADOBLiEJM4Br1btzhsWk0s',
+}
+OPTIONS = {
+    'queued': ('f75ad846', 'fa979413', '56069303'),
+    'working': ('47fc9ee4', '25859316', '258d17e2'),
+    'validating': ('47fc9ee4', '25859316', '258d17e2'),
+    'repairing': ('47fc9ee4', '25859316', '258d17e2'),
+    'awaiting CI': ('ec548c39', '7438f164', '258d17e2'),
+    'review': ('ec548c39', '7438f164', 'fb53d840'),
+    'failed': ('4bc65d71', 'a05f98f9', 'eab3d339'),
+    'paused': ('4bc65d71', 'a05f98f9', 'eab3d339'),
+    'approved': ('f75ad846', 'fa979413', '56069303'),
+    'done': ('98236657', 'b53497f1', 'fb53d840'),
+}
+ACTIVE = {'queued', 'working', 'validating', 'repairing', 'awaiting CI'}
+
+
+def gh(*args, controller=False, paginate=False):
+    env = dict(os.environ)
+    if controller:
+        env['GH_TOKEN'] = env['CONTROLLER_TOKEN']
+    cmd = ['gh', 'api', *args]
+    if paginate:
+        cmd += ['--paginate', '--slurp']
+    result = subprocess.run(cmd, env=env, text=True, capture_output=True, check=False)
+    if result.returncode:
+        raise RuntimeError(f'GitHub API failed: {args[0]}: {result.stderr[:500]}')
+    return json.loads(result.stdout) if result.stdout.strip() else None
+
+
+def gql(query, variables):
+    result = subprocess.run(['gh', 'api', 'graphql', '--input', '-'],
+                            input=json.dumps({'query': query, 'variables': variables}),
+                            text=True, capture_output=True)
+    if result.returncode:
+        raise RuntimeError('Project GraphQL: ' + result.stderr[:500])
+    result = json.loads(result.stdout)
+    if result.get('errors'):
+        raise RuntimeError(str(result['errors'])[:500])
+    return result['data']
+
+
+def pages(path, key, controller=False):
+    return [item for page in gh(path, controller=controller, paginate=True)
+            for item in page[key]]
+
+
+def task_groups(run, jobs):
+    groups = {}
+    direct = re.fullmatch(r'Process issue #(\d+)', run.get('display_title', ''))
+    for job in jobs:
+        match = re.fullmatch(r'task \((\d+)\) / (.+)', job['name'])
+        if match:
+            n, phase = int(match[1]), match[2]
+        elif direct:
+            n, phase = int(direct[1]), job['name']
+        else:
+            continue
+        groups.setdefault(n, {})[phase] = job
+    return groups
+
+
+def phase_of(jobs):
+    """Use actual job state; skipped candidates are not assignments."""
+    for name, phase in [('repair', 'repairing'), ('recheck', 'validating'),
+                        ('preflight', 'validating'), ('work', 'working'),
+                        ('publish', 'validating')]:
+        job = jobs.get(name, {})
+        if job.get('status') == 'in_progress':
+            runner = job.get('runner_name') or ''
+            return phase, runner if re.fullmatch(r'mrmap-runner-0[1-5]', runner) else ''
+    if any(j.get('status') in {'queued', 'waiting', 'pending', 'requested'}
+           for j in jobs.values()):
+        return 'queued', ''
+    if jobs.get('publish', {}).get('conclusion') == 'success':
+        return 'published', ''
+    if any(j.get('conclusion') in {'failure', 'timed_out', 'action_required'}
+           for j in jobs.values()):
+        return 'failed', ''
+    if any(j.get('conclusion') == 'cancelled' for j in jobs.values()):
+        return 'cancelled', ''
+    if jobs.get('work', {}).get('conclusion') == 'success':
+        return 'validating', ''
+    if jobs.get('prepare', {}).get('status') in {'in_progress', 'queued'}:
+        return 'queued', ''
+    return None, ''
+
+
+def discover_tasks():
+    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=2)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    runs = {}
+    for workflow in ('agent.yml', 'task.yml'):
+        endpoint = f'repos/{CONTROLLER}/actions/workflows/{workflow}/runs?per_page=100'
+        for suffix in ('&created=' + quote('>=' + since), '&status=in_progress',
+                       '&status=queued', '&status=pending', '&status=waiting'):
+            for run in pages(endpoint + suffix, 'workflow_runs', controller=True):
+                runs[run['id']] = run
+    tasks = {}
+    for run in sorted(runs.values(), key=lambda r: r['id']):
+        jobs = pages(f'repos/{CONTROLLER}/actions/runs/{run["id"]}/jobs?per_page=100',
+                     'jobs', controller=True)
+        for n, group in task_groups(run, jobs).items():
+            phase, runner = phase_of(group)
+            if not phase:
+                continue
+            if run['status'] == 'completed' and phase in ACTIVE:
+                phase, runner = 'cancelled' if run['conclusion'] == 'cancelled' else 'failed', ''
+            active = run['status'] != 'completed'
+            previous = tasks.get(n)
+            if previous and previous[3] and not active:
+                continue
+            tasks[n] = (phase, runner, run['html_url'], active)
+    return tasks
+
+
+def project_items():
+    query = '''query($cursor:String){organization(login:"mrmap-community"){
+      projectV2(number:3){id items(first:100,after:$cursor){pageInfo{hasNextPage endCursor}
+        nodes{id content{... on Issue{number repository{nameWithOwner}}}
+        status:fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{optionId}}
+        development:fieldValueByName(name:"Development Phase"){... on ProjectV2ItemFieldSingleSelectValue{optionId}}
+        agent:fieldValueByName(name:"Agent Status"){... on ProjectV2ItemFieldSingleSelectValue{optionId}}
+        runner:fieldValueByName(name:"Agent Runner"){... on ProjectV2ItemFieldTextValue{text}}
+        run:fieldValueByName(name:"Agent Run"){... on ProjectV2ItemFieldTextValue{text}}
+        }}}}}'''
+    items, cursor = {}, None
+    while True:
+        project = gql(query, {'cursor': cursor})['organization']['projectV2']
+        for item in project['items']['nodes']:
+            content = item.get('content') or {}
+            if (content.get('repository') or {}).get('nameWithOwner') == REPO:
+                items[content['number']] = item
+        page = project['items']['pageInfo']
+        if not page['hasNextPage']:
+            return project['id'], items
+        cursor = page['endCursor']
+
+
+def mutate_field(project, item, name, value, old):
+    if old == value:
+        return
+    print(f'  {name}: {old!r} -> {value!r}')
+    if DRY:
+        return
+    variables = {'p': project, 'i': item, 'f': FIELDS[name]}
+    if value is None:
+        gql('mutation($p:ID!,$i:ID!,$f:ID!){clearProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f}){projectV2Item{id}}}', variables)
+    else:
+        variables['v'] = {'text': value} if name in ('Agent Runner', 'Agent Run') else {'singleSelectOptionId': value}
+        gql('mutation($p:ID!,$i:ID!,$f:ID!,$v:ProjectV2FieldValue!){updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:$v}){projectV2Item{id}}}', variables)
+
+
+def pr_phase(n):
+    prs = gh(f'repos/{REPO}/pulls?state=open&head={quote(OWNER + ":agent/issue-" + str(n))}')
+    own = [p for p in prs if p['user']['login'] == BOT]
+    if not own:
+        return None
+    sha = own[0]['head']['sha']
+    runs = pages(f'repos/{REPO}/actions/runs?head_sha={sha}&per_page=100', 'workflow_runs')
+    latest = {}
+    for run in sorted(runs, key=lambda r: r['id'], reverse=True):
+        if run.get('event') in ('push', 'pull_request'):
+            latest.setdefault((run['workflow_id'], run['event']), run)
+    if not latest or any(r['status'] != 'completed' for r in latest.values()):
+        return 'awaiting CI'
+    if any(r['conclusion'] in ('failure', 'timed_out', 'action_required') for r in latest.values()):
+        return 'failed'
+    return 'review'
+
+
+def sync():
+    tasks = discover_tasks()
+    project, items = project_items()
+    # Existing run links keep old tasks discoverable beyond the recent run window.
+    numbers = set(tasks) | {n for n, i in items.items() if (i.get('run') or {}).get('text')}
+    # Also recover orphaned display labels even if the project update failed.
+    for label in sorted(DISPLAY_LABELS | RUNNER_LABELS):
+        for page in gh(f'repos/{REPO}/issues?state=all&per_page=100&labels={quote(label)}', paginate=True):
+            numbers.update(i['number'] for i in page if 'pull_request' not in i)
+    existing = {l['name'] for page in gh(f'repos/{REPO}/labels?per_page=100', paginate=True) for l in page}
+    for label in sorted((DISPLAY_LABELS | RUNNER_LABELS) - existing):
+        print('Ensure label:', label)
+        if not DRY:
+            gh(f'repos/{REPO}/labels', '-f', 'name=' + label, '-f', 'color=' + ('5319E7' if label.startswith('runner:') else '1D76DB'))
+    for n in sorted(numbers):
+        issue = gh(f'repos/{REPO}/issues/{n}')
+        if 'pull_request' in issue:
+            continue
+        labels = {l['name'] for l in issue['labels']}
+        item = items.get(n)
+        old_link = ((item or {}).get('run') or {}).get('text')
+        phase, runner, link, active = tasks.get(n, ('approved', '', old_link, False))
+        if issue['state'] == 'closed':
+            phase, runner = 'done', ''
+        elif PAUSED in labels:
+            phase, runner = 'paused', ''
+        elif not active:
+            pr = pr_phase(n)
+            phase = pr or ('failed' if phase == 'failed' else 'approved')
+            runner = ''
+        if APPROVED not in labels and phase not in ('done', 'paused'):
+            # Remove our transient metadata, but never override a human's board state.
+            phase, runner = 'unapproved', ''
+        desired = set()
+        if 'agent: ' + phase in DISPLAY_LABELS:
+            desired.add('agent: ' + phase)
+        if runner:
+            desired.add('runner: ' + runner[-2:])
+        print(f'#{n}: {phase}, runner={runner or "-"}')
+        for label in sorted((labels & (DISPLAY_LABELS | RUNNER_LABELS)) - desired):
+            if not DRY:
+                gh(f'repos/{REPO}/issues/{n}/labels/{quote(label, safe="")}', '-X', 'DELETE')
+        for label in sorted(desired - labels):
+            if not DRY:
+                gh(f'repos/{REPO}/issues/{n}/labels', '-f', 'labels[]=' + label)
+        # Assignment is best effort; GitHub App bots may not be assignable.
+        assignees = {a['login'] for a in issue['assignees']}
+        if phase in ACTIVE and not assignees:
+            if not DRY:
+                try:
+                    result = gh(f'repos/{REPO}/issues/{n}/assignees', '-f', 'assignees[]=' + BOT)
+                    if BOT not in {a['login'] for a in result['assignees']}:
+                        print('  App bot is not assignable; labels remain authoritative.')
+                except RuntimeError as exc:
+                    print('  Assignment unavailable:', exc)
+        elif phase not in ACTIVE and BOT in assignees and not DRY:
+            gh(f'repos/{REPO}/issues/{n}/assignees', '-X', 'DELETE', '-f', 'assignees[]=' + BOT)
+        if not item:
+            print('  Not in project; existing auto-add workflow must add it.')
+            continue
+        mutate_field(project, item['id'], 'Agent Runner', runner or None, (item.get('runner') or {}).get('text'))
+        mutate_field(project, item['id'], 'Agent Run', link or old_link, old_link)
+        if phase == 'unapproved':
+            mutate_field(project, item['id'], 'Agent Status', 'e40e87b5', (item.get('agent') or {}).get('optionId'))
+            continue
+        for name, key, value in zip(('Status', 'Development Phase', 'Agent Status'),
+                                    ('status', 'development', 'agent'), OPTIONS[phase]):
+            mutate_field(project, item['id'], name, value, (item.get(key) or {}).get('optionId'))
+
+
+if __name__ == '__main__':
+    sync()

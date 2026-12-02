@@ -1,4 +1,5 @@
 name: Process one issue
+run-name: Process issue #${{ inputs.issue }}
 on:
   workflow_dispatch:
     inputs:
