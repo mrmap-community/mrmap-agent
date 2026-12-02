@@ -24,6 +24,7 @@ OPTIONS = {
     'repairing': ('47fc9ee4', '25859316', '258d17e2'),
     'awaiting CI': ('ec548c39', '7438f164', '258d17e2'),
     'review': ('ec548c39', '7438f164', 'fb53d840'),
+    'ci failed': ('ec548c39', '7438f164', '56069303'),
     'failed': ('4bc65d71', 'a05f98f9', 'eab3d339'),
     'paused': ('4bc65d71', 'a05f98f9', 'eab3d339'),
     'approved': ('f75ad846', 'fa979413', '56069303'),
@@ -178,10 +179,15 @@ def pr_phase(n):
     for run in sorted(runs, key=lambda r: r['id'], reverse=True):
         if run.get('event') in ('push', 'pull_request'):
             latest.setdefault((run['workflow_id'], run['event']), run)
-    if not latest or any(r['status'] != 'completed' for r in latest.values()):
+    return ci_phase(latest.values())
+
+
+def ci_phase(runs):
+    runs = list(runs)
+    if not runs or any(r['status'] != 'completed' for r in runs):
         return 'awaiting CI'
-    if any(r['conclusion'] in ('failure', 'timed_out', 'action_required') for r in latest.values()):
-        return 'failed'
+    if any(r['conclusion'] not in ('success', 'neutral', 'skipped') for r in runs):
+        return 'ci failed'
     return 'review'
 
 

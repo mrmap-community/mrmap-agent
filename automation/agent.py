@@ -99,7 +99,7 @@ def review_ids(reviews, messages):
 
 # Only controller-owned presentation labels are excluded from task identity.
 DISPLAY_LABELS = {'agent: queued', 'agent: working', 'agent: validating',
-                  'agent: repairing', 'agent: awaiting CI', 'agent: failed'}
+                  'agent: repairing', 'agent: awaiting CI', 'agent: failed', 'agent: ci failed'}
 RUNNER_LABELS = {f'runner: {n:02d}' for n in range(1, 6)}
 
 
