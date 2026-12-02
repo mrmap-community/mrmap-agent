@@ -1,0 +1,135 @@
+name: Process one issue
+on:
+  workflow_call:
+    inputs:
+      issue:
+        type: number
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: mrmap-issue-${{ inputs.issue }}
+  cancel-in-progress: false
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    environment: agent-github
+    timeout-minutes: 10
+    outputs:
+      task: ${{ steps.prepare.outputs.task }}
+      prompt: ${{ steps.prepare.outputs.prompt }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/create-github-app-token@v3
+        id: app
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: mrmap-community
+          repositories: mrmap
+          permission-contents: read
+          permission-issues: read
+          permission-pull-requests: read
+          permission-actions: read
+      - id: prepare
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ISSUE: ${{ inputs.issue }}
+          AGENT_REVIEWERS: ${{ vars.AGENT_REVIEWERS }}
+          AGENT_BOT_LOGIN: ${{ vars.AGENT_BOT_LOGIN }}
+          AGENT_BASE_BRANCH: ${{ vars.AGENT_BASE_BRANCH }}
+          AGENT_CI_REPAIR: ${{ vars.AGENT_CI_REPAIR }}
+        run: python3 automation/agent.py prepare "$ISSUE"
+  work:
+    needs: prepare
+    if: needs.prepare.outputs.task != '' && needs.prepare.outputs.task != 'null' && needs.prepare.outputs.prompt != ''
+    runs-on: [self-hosted, linux, mrmap-agent, opencode]
+    permissions: {}
+    timeout-minutes: 90
+    steps:
+      - name: Run OpenCode against local LLM
+        shell: bash
+        env:
+          TASK: ${{ needs.prepare.outputs.task }}
+          PROMPT_JSON: ${{ needs.prepare.outputs.prompt }}
+          PATCH: ${{ runner.temp }}/mrmap-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}.patch
+          AGENT_MODEL: ${{ vars.AGENT_MODEL }}
+          OPENCODE_DISABLE_FREE_MODELS: '1'
+          GIT_LFS_SKIP_SMUDGE: '1'
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/mrmap.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          sha=$(jq -er '.sha' <<< "$TASK")
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          prompt=$(jq -er '.' <<< "$PROMPT_JSON")
+          git init -q "$work/repo"
+          cd "$work/repo"
+          git config core.hooksPath /dev/null
+          git remote add origin https://github.com/mrmap-community/mrmap.git
+          git fetch --depth=1 origin "$sha"
+          git checkout --detach FETCH_HEAD
+          # No GitHub token or app key is provided to OpenCode.
+          : "${AGENT_MODEL:?Set AGENT_MODEL repository variable}"
+          status=0
+          timeout --kill-after=20s 75m opencode run --standalone --auto --model "$AGENT_MODEL" "$prompt" >"$work/opencode.log" 2>&1 || status=$?
+          tail -n 100 "$work/opencode.log" | sed 's/^/agent: /'
+          test "$status" -eq 0
+          git add -A
+          git diff --cached --check "$sha"
+          git diff --cached --binary --full-index "$sha" > "$PATCH"
+          test -s "$PATCH"
+          test "$(stat -c %s "$PATCH")" -le 5000000
+      - uses: actions/upload-artifact@v7
+        with:
+          name: patch-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
+          path: ${{ runner.temp }}/mrmap-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}.patch
+          if-no-files-found: error
+          retention-days: 1
+      - name: Remove temporary patch
+        if: always()
+        env:
+          PATCH: ${{ runner.temp }}/mrmap-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}.patch
+        run: rm -f -- "$PATCH"
+  publish:
+    needs: [prepare, work]
+    if: always() && !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.task != '' && needs.prepare.outputs.task != 'null' && needs.work.result != 'skipped'
+    runs-on: ubuntu-latest
+    environment: agent-github
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        if: needs.work.result == 'success'
+        with:
+          name: patch-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
+          path: ${{ runner.temp }}/agent-patch
+      - uses: actions/create-github-app-token@v3
+        id: app
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: mrmap-community
+          repositories: mrmap
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+          permission-actions: read
+      - name: Validate and publish patch (never execute agent code here)
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          TASK: ${{ needs.prepare.outputs.task }}
+          WORK_RESULT: ${{ needs.work.result }}
+          PATCH: ${{ runner.temp }}/agent-patch/mrmap-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}.patch
+          AGENT_REVIEWERS: ${{ vars.AGENT_REVIEWERS }}
+          AGENT_BOT_LOGIN: ${{ vars.AGENT_BOT_LOGIN }}
+          AGENT_BASE_BRANCH: ${{ vars.AGENT_BASE_BRANCH }}
+          AGENT_CI_REPAIR: ${{ vars.AGENT_CI_REPAIR }}
+          GIT_LFS_SKIP_SMUDGE: '1'
+          GIT_TERMINAL_PROMPT: '0'
+        run: python3 automation/agent.py publish

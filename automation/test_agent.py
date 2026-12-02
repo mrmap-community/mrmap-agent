@@ -1,0 +1,115 @@
+import unittest
+from unittest.mock import patch
+import agent
+
+
+class TaskSelection(unittest.TestCase):
+    def setUp(self):
+        self.issue = {'state': 'open', 'labels': [{'name': agent.APPROVED}], 'updated_at': 'time', 'title': 'Example', 'body': 'Test'}
+        self.blockers, self.children, self.prs, self.commits, self.reviews, self.runs = [], [], [], [], [], []
+        self.linked, self.orphan = 0, None
+        self.sha = 'a' * 40
+
+    def api(self, path, *args, **kwargs):
+        path = path.split('?')[0]
+        if path == 'issues/7': return self.issue
+        if path.endswith('/blocked_by'): return self.blockers
+        if path.endswith('/sub_issues'): return self.children
+        if path == 'pulls': return self.prs
+        if path == '/graphql': return {'data': {'repository': {'issue': {'closedByPullRequestsReferences': {'totalCount': self.linked}}}}}
+        if path.startswith('branches/agent'): return self.orphan
+        if path == 'branches/develop': return {'commit': {'sha': self.sha}}
+        if path == 'pulls/8/commits': return self.commits
+        if path == 'pulls/8/reviews': return self.reviews
+        if path == 'actions/runs': return self.runs
+        raise AssertionError(path)
+
+    def candidate(self, ci=False):
+        with patch.object(agent, 'api', side_effect=self.api), patch.object(agent, 'BASE', 'develop'), patch.object(agent, 'REVIEWERS', {'reviewer'}), patch.object(agent, 'CI', ci):
+            return agent.candidate(7)
+
+    def own_pr(self):
+        self.prs = [{'state': 'open', 'number': 8, 'user': {'login': agent.BOT}, 'head': {'sha': self.sha, 'repo': {'full_name': agent.REPO}}, 'base': {'ref': 'develop'}}]
+
+    def cr(self, rid=15, login='reviewer', state='CHANGES_REQUESTED'):
+        return {'id': rid, 'state': state, 'user': {'login': login}, 'submitted_at': f'2026-12-01T10:{rid:02d}:00Z'}
+
+    def test_new(self):
+        self.assertEqual(self.candidate()['kind'], 'new')
+        self.assertEqual(self.candidate()['branch'], 'agent/issue-7')
+
+    def test_paused(self):
+        self.issue['labels'].append({'name': agent.PAUSED})
+        self.assertIsNone(self.candidate())
+
+    def test_blocker(self):
+        self.blockers = [{'state': 'open'}]
+        self.assertIsNone(self.candidate())
+
+    def test_parent(self):
+        self.children = [{'number': 9}]
+        self.assertIsNone(self.candidate())
+
+    def test_linked_manual_pr(self):
+        self.linked = 1
+        self.assertIsNone(self.candidate())
+
+    def test_orphan(self):
+        self.orphan = {'commit': {'sha': self.sha}}
+        self.assertIsNone(self.candidate())
+
+    def test_closed_pr(self):
+        self.own_pr()
+        self.prs[0]['state'] = 'closed'
+        self.assertIsNone(self.candidate())
+
+    def test_review(self):
+        self.own_pr()
+        self.reviews = [self.cr()]
+        self.assertEqual(self.candidate()['reviews'], [15])
+
+    def test_review_handled(self):
+        self.own_pr()
+        self.reviews = [self.cr()]
+        self.commits = [{'commit': {'message': 'Fix\n\nMrMap-Review: 15'}}]
+        self.assertIsNone(self.candidate())
+        self.reviews.append(self.cr(16))
+        self.assertEqual(self.candidate()['reviews'], [16])
+
+    def test_unauthorized(self):
+        self.own_pr()
+        self.reviews = [self.cr(login='stranger')]
+        self.assertIsNone(self.candidate())
+
+    def test_superseded(self):
+        self.own_pr()
+        self.reviews = [self.cr(), self.cr(16, state='APPROVED')]
+        self.assertIsNone(self.candidate())
+
+    def test_ci(self):
+        self.own_pr()
+        self.runs = [{'id': 42, 'workflow_id': 3, 'event': 'pull_request', 'head_branch': 'agent/issue-7', 'status': 'completed', 'conclusion': 'failure'}]
+        self.assertIsNone(self.candidate())
+        self.assertEqual(self.candidate(ci=True)['kind'], 'ci')
+        self.runs[0]['status'] = 'in_progress'
+        self.assertIsNone(self.candidate(ci=True))
+
+    def test_ci_cap(self):
+        self.own_pr()
+        self.commits = [{'commit': {'message': 'MrMap-CI: ' + x * 40}} for x in 'bcd']
+        self.assertIsNone(self.candidate(ci=True))
+
+    def test_protected(self):
+        for path in ['.github/workflows/test.yml', '.opencode/config.json', 'x/opencode.json', '.gitmodules']:
+            self.assertTrue(agent.forbidden(path))
+        self.assertFalse(agent.forbidden('mrmap/tests.py'))
+
+    def test_stale(self):
+        import os, json
+        with patch.dict(os.environ, {'TASK': json.dumps({'issue': 7, 'sha': 'old'})}), patch.object(agent, 'candidate', return_value={'issue': 7, 'sha': 'new'}), patch.object(agent, 'git') as git:
+            agent.publish()
+            git.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()
