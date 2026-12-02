@@ -80,12 +80,16 @@ jobs:
           jq -e -n --argjson original "$ORIGINAL" --argjson current "$CURRENT" '$original != null and $original == $current' >/dev/null
   work:
     needs: prepare
-    if: inputs.recovery_run == '' && needs.prepare.outputs.task != '' && needs.prepare.outputs.task != 'null' && needs.prepare.outputs.prompt != ''
-    runs-on: [self-hosted, linux, mrmap-agent, opencode]
+    if: needs.prepare.outputs.task != '' && needs.prepare.outputs.task != 'null' && needs.prepare.outputs.prompt != ''
+    runs-on: ${{ fromJSON(inputs.recovery_run != '' && '["ubuntu-latest"]' || '["self-hosted","linux","mrmap-agent","opencode"]') }}
     permissions: {}
     timeout-minutes: 90
     steps:
+      - name: Reuse existing patch without running OpenCode
+        if: inputs.recovery_run != ''
+        run: echo 'Recovery requested; no local agent execution.'
       - name: Run OpenCode against local LLM
+        if: inputs.recovery_run == ''
         shell: bash
         env:
           TASK: ${{ needs.prepare.outputs.task }}
@@ -133,13 +137,14 @@ jobs:
           fi
           test "$(stat -c %s "$PATCH")" -le 5000000
       - uses: actions/upload-artifact@v7
+        if: inputs.recovery_run == ''
         with:
           name: patch-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
           path: ${{ runner.temp }}/mrmap-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}.patch
           if-no-files-found: error
           retention-days: 3
       - name: Remove temporary patch
-        if: always()
+        if: always() && inputs.recovery_run == ''
         env:
           PATCH: ${{ runner.temp }}/mrmap-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}.patch
         run: rm -f -- "$PATCH"
@@ -147,7 +152,7 @@ jobs:
     needs: [prepare, work]
     if: >-
       always() && !cancelled() && needs.prepare.result == 'success' &&
-      (needs.work.result == 'success' || (inputs.recovery_run != '' && needs.work.result == 'skipped'))
+      needs.work.result == 'success'
     uses: ./.github/workflows/preflight.yml
     permissions:
       actions: read
@@ -266,7 +271,7 @@ jobs:
     needs: [prepare, work, preflight, preflight_1, preflight_2, preflight_3]
     if: >-
       always() && !cancelled() && needs.prepare.result == 'success' &&
-      (needs.work.result == 'success' || (inputs.recovery_run != '' && needs.work.result == 'skipped')) &&
+      needs.work.result == 'success' &&
       !(
         (needs.preflight.result == 'success' && needs.preflight.outputs.passed == 'true') ||
         (needs.preflight_1.result == 'success' && needs.preflight_1.outputs.passed == 'true') ||
