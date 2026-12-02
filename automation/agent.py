@@ -283,7 +283,10 @@ def publish():
         print(f'#{n} changed since preparation; discarding stale work.')
         return
     if os.getenv('WORK_RESULT') != 'success':
-        pause(n, 'OpenCode or artifact job failed')
+        reason = ('Preflight or its single repair failed; no validated patch'
+                  if os.getenv('WORK_RESULT') == 'preflight_failed'
+                  else 'OpenCode or artifact job failed')
+        pause(n, reason)
         return
     patch = Path(os.environ['PATCH']).resolve()
     if not patch.is_file() or not 0 < patch.stat().st_size <= 5_000_000:

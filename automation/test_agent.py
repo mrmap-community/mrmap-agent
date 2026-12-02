@@ -176,6 +176,14 @@ class TaskSelection(unittest.TestCase):
             self.assertTrue(agent.forbidden(path))
         self.assertFalse(agent.forbidden('mrmap/tests.py'))
 
+    def test_failed_preflight_pauses_without_pushing(self):
+        import os, json
+        task = {'issue': 7, 'sha': self.sha}
+        with patch.dict(os.environ, {'TASK': json.dumps(task), 'WORK_RESULT': 'preflight_failed'}), patch.object(agent, 'candidate', return_value=task), patch.object(agent, 'pause') as pause, patch.object(agent, 'git') as git:
+            agent.publish()
+            pause.assert_called_once_with(7, 'Preflight or its single repair failed; no validated patch')
+            git.assert_not_called()
+
     def test_stale(self):
         import os, json
         with patch.dict(os.environ, {'TASK': json.dumps({'issue': 7, 'sha': 'old'})}), patch.object(agent, 'candidate', return_value={'issue': 7, 'sha': 'new'}), patch.object(agent, 'git') as git:

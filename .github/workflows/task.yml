@@ -595,7 +595,8 @@ jobs:
       (
         (needs.preflight.result == 'success' && needs.preflight.outputs.passed == 'true') ||
         (needs.recheck.result == 'success' && needs.recheck.outputs.passed == 'true') ||
-        needs.work.result == 'failure'
+        needs.work.result == 'failure' ||
+        needs.work.result == 'success'
       )
     runs-on: ubuntu-latest
     environment: agent-github
@@ -608,7 +609,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v8
-        if: needs.work.result != 'failure'
+        if: >-
+          (needs.preflight.result == 'success' && needs.preflight.outputs.passed == 'true') ||
+          (needs.recheck.result == 'success' && needs.recheck.outputs.passed == 'true')
         with:
           name: candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-${{ (needs.preflight.result == 'success' && needs.preflight.outputs.passed == 'true') && '0' || '1' }}
           path: ${{ runner.temp }}/agent-patch
@@ -627,7 +630,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           TASK: ${{ needs.prepare.outputs.task }}
-          WORK_RESULT: ${{ needs.work.result == 'failure' && 'failure' || 'success' }}
+          WORK_RESULT: ${{ ((needs.preflight.result == 'success' && needs.preflight.outputs.passed == 'true') || (needs.recheck.result == 'success' && needs.recheck.outputs.passed == 'true')) && 'success' || (needs.work.result == 'success' && 'preflight_failed' || 'failure') }}
           PATCH: ${{ runner.temp }}/agent-patch/candidate.patch
           AGENT_REVIEWERS: ${{ vars.AGENT_REVIEWERS }}
           AGENT_BOT_LOGIN: ${{ vars.AGENT_BOT_LOGIN }}
