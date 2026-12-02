@@ -1,5 +1,24 @@
 name: Process one issue
 on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Approved issue number
+        type: number
+        required: true
+      recovery_run:
+        description: Source workflow run ID containing the patch
+        type: string
+        required: true
+      recovery_attempt:
+        description: Source run attempt
+        type: string
+        required: true
+        default: '1'
+      recovery_task:
+        description: Exact TASK JSON from the source work job
+        type: string
+        required: true
   workflow_call:
     inputs:
       issue:
@@ -12,6 +31,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   prepare:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     environment: agent-github
     timeout-minutes: 10
@@ -42,9 +62,20 @@ jobs:
           AGENT_BASE_BRANCH: ${{ vars.AGENT_BASE_BRANCH }}
           AGENT_CI_REPAIR: ${{ vars.AGENT_CI_REPAIR }}
         run: python3 automation/agent.py prepare "$ISSUE"
+      - name: Verify recovery task matches current candidate
+        if: inputs.recovery_run != ''
+        env:
+          ORIGINAL: ${{ inputs.recovery_task }}
+          CURRENT: ${{ steps.prepare.outputs.task }}
+          SOURCE_RUN: ${{ inputs.recovery_run }}
+          SOURCE_ATTEMPT: ${{ inputs.recovery_attempt }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ && "$SOURCE_ATTEMPT" =~ ^[0-9]+$ ]]
+          jq -e -n --argjson original "$ORIGINAL" --argjson current "$CURRENT" '$original != null and $original == $current' >/dev/null
   work:
     needs: prepare
-    if: needs.prepare.outputs.task != '' && needs.prepare.outputs.task != 'null' && needs.prepare.outputs.prompt != ''
+    if: inputs.recovery_run == '' && needs.prepare.outputs.task != '' && needs.prepare.outputs.task != 'null' && needs.prepare.outputs.prompt != ''
     runs-on: [self-hosted, linux, mrmap-agent, opencode]
     permissions: {}
     timeout-minutes: 90
@@ -110,9 +141,12 @@ jobs:
         run: rm -f -- "$PATCH"
   preflight:
     needs: [prepare, work]
-    if: needs.work.result == 'success'
+    if: >-
+      always() && !cancelled() && needs.prepare.result == 'success' &&
+      (needs.work.result == 'success' || (inputs.recovery_run != '' && needs.work.result == 'skipped'))
     runs-on: ubuntu-latest
-    permissions: {}
+    permissions:
+      actions: read
     timeout-minutes: 30
     # Disposable values matching MrMap quality-assurance.yml; no deployment secrets.
     env:
@@ -133,14 +167,16 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: patch-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
+          name: patch-${{ inputs.recovery_run || github.run_id }}-${{ inputs.recovery_attempt || github.run_attempt }}-${{ inputs.issue }}
           path: ${{ runner.temp }}/agent-patch
+          run-id: ${{ inputs.recovery_run || github.run_id }}
+          github-token: ${{ inputs.recovery_run != '' && github.token || '' }}
 
       - name: Reconstruct proposed changes
         shell: bash
         env:
           TASK: ${{ needs.prepare.outputs.task }}
-          PATCH: ${{ runner.temp }}/agent-patch/mrmap-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}.patch
+          PATCH: ${{ runner.temp }}/agent-patch/mrmap-${{ inputs.recovery_run || github.run_id }}-${{ inputs.recovery_attempt || github.run_attempt }}-${{ inputs.issue }}.patch
           GIT_LFS_SKIP_SMUDGE: '1'
           GIT_TERMINAL_PROMPT: '0'
         run: |
@@ -207,6 +243,9 @@ jobs:
       )
     runs-on: ubuntu-latest
     environment: agent-github
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
@@ -215,8 +254,10 @@ jobs:
       - uses: actions/download-artifact@v8
         if: needs.preflight.result == 'success'
         with:
-          name: patch-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
+          name: patch-${{ inputs.recovery_run || github.run_id }}-${{ inputs.recovery_attempt || github.run_attempt }}-${{ inputs.issue }}
           path: ${{ runner.temp }}/agent-patch
+          run-id: ${{ inputs.recovery_run || github.run_id }}
+          github-token: ${{ inputs.recovery_run != '' && github.token || '' }}
       - uses: actions/create-github-app-token@v3
         id: app
         with:
@@ -232,8 +273,8 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           TASK: ${{ needs.prepare.outputs.task }}
-          WORK_RESULT: ${{ needs.work.result }}
-          PATCH: ${{ runner.temp }}/agent-patch/mrmap-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}.patch
+          WORK_RESULT: ${{ needs.preflight.result == 'success' && 'success' || needs.work.result }}
+          PATCH: ${{ runner.temp }}/agent-patch/mrmap-${{ inputs.recovery_run || github.run_id }}-${{ inputs.recovery_attempt || github.run_attempt }}-${{ inputs.issue }}.patch
           AGENT_REVIEWERS: ${{ vars.AGENT_REVIEWERS }}
           AGENT_BOT_LOGIN: ${{ vars.AGENT_BOT_LOGIN }}
           AGENT_BASE_BRANCH: ${{ vars.AGENT_BASE_BRANCH }}
