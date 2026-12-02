@@ -262,7 +262,7 @@ jobs:
               esac
             done < <(git diff --cached --name-only --diff-filter=ACMRT -z)
             if (( ${#files[@]} > 0 )); then
-              check eslint-autofix docker compose run --rm --no-build --no-deps frontend-tests npx --no-install eslint --fix -- "${files[@]#frontend/}"
+              check eslint-autofix docker compose run --rm --no-deps frontend-tests npx --no-install eslint --fix -- "${files[@]#frontend/}"
               git add -- "${files[@]}"
             fi
           fi
@@ -272,9 +272,9 @@ jobs:
           test -s "$out/candidate.patch"
           test "$(stat -c %s "$out/candidate.patch")" -le 5000000
           check whitespace git diff --cached --check HEAD
-          check backend docker compose run --rm --no-build --no-deps --user "$(id -u):$(id -g)" pre-commit-check
-          check frontend-lint docker compose run --rm --no-build --no-deps frontend-tests npm run lint
-          check frontend-types docker compose run --rm --no-build --no-deps frontend-tests npm run type-check
+          check backend docker compose run --rm --no-deps --user "$(id -u):$(id -g)" pre-commit-check
+          check frontend-lint docker compose run --rm --no-deps frontend-tests npm run lint
+          check frontend-types docker compose run --rm --no-deps frontend-tests npm run type-check
           git diff --exit-code
           git diff --cached --binary --full-index HEAD | cmp - "$out/candidate.patch"
           # Preserve the candidate and a bounded excerpt from every check.
@@ -502,7 +502,7 @@ jobs:
               esac
             done < <(git diff --cached --name-only --diff-filter=ACMRT -z)
             if (( ${#files[@]} > 0 )); then
-              check eslint-autofix docker compose run --rm --no-build --no-deps frontend-tests npx --no-install eslint --fix -- "${files[@]#frontend/}"
+              check eslint-autofix docker compose run --rm --no-deps frontend-tests npx --no-install eslint --fix -- "${files[@]#frontend/}"
               git add -- "${files[@]}"
             fi
           fi
@@ -512,9 +512,9 @@ jobs:
           test -s "$out/candidate.patch"
           test "$(stat -c %s "$out/candidate.patch")" -le 5000000
           check whitespace git diff --cached --check HEAD
-          check backend docker compose run --rm --no-build --no-deps --user "$(id -u):$(id -g)" pre-commit-check
-          check frontend-lint docker compose run --rm --no-build --no-deps frontend-tests npm run lint
-          check frontend-types docker compose run --rm --no-build --no-deps frontend-tests npm run type-check
+          check backend docker compose run --rm --no-deps --user "$(id -u):$(id -g)" pre-commit-check
+          check frontend-lint docker compose run --rm --no-deps frontend-tests npm run lint
+          check frontend-types docker compose run --rm --no-deps frontend-tests npm run type-check
           git diff --exit-code
           git diff --cached --binary --full-index HEAD | cmp - "$out/candidate.patch"
           # Preserve the candidate and a bounded excerpt from every check.
