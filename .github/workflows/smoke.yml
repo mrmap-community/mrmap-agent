@@ -3,6 +3,10 @@ name: Test Agent Setup
 on:
   workflow_dispatch:
     inputs:
+      ab_test:
+        description: Run issue 745 comparison
+        type: boolean
+        default: false
       mcp_pilot:
         description: Test documentation MCPs on runner01 only
         type: boolean
@@ -12,7 +16,7 @@ permissions: {}
 
 jobs:
   runner:
-    if: ${{ !inputs.mcp_pilot }}
+    if: ${{ !inputs.mcp_pilot && !inputs.ab_test }}
     name: Test ${{ matrix.runner }}
     runs-on:
       - self-hosted
@@ -65,7 +69,7 @@ jobs:
           echo "SUCCESS"
 
   mcp-pilot:
-    if: ${{ inputs.mcp_pilot }}
+    if: ${{ inputs.mcp_pilot && !inputs.ab_test }}
     runs-on: [self-hosted, linux, mrmap-agent, opencode, runner01]
     timeout-minutes: 15
     steps:
@@ -94,3 +98,86 @@ jobs:
           opencode run --standalone --auto --model "$AGENT_MODEL" "Do not edit files, run shell commands or use memory tools. Use Context7 to retrieve Django 6.0 documentation for select_related (not 6.1), and the MUI MCP to retrieve Button documentation. Load the react-admin skill. Report actual calls and failures. Print MCP_PILOT_OK only if all three succeeded and Django version matches." 2>&1 | tee "$tmp/pilot.log"
           grep -Eq "^MCP_PILOT_OK[[:space:]]*$" "$tmp/pilot.log"
           echo 'Review actual tool calls in the job log; exit status alone is not proof of MCP success.' >> "$GITHUB_STEP_SUMMARY"
+
+  ab-test:
+    if: ${{ inputs.ab_test }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: runner01
+            arm: control
+          - runner: runner02
+            arm: treatment
+    runs-on: [self-hosted, linux, mrmap-agent, opencode, "${{ matrix.runner }}"]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Prepare and run experiment
+        env:
+          AGENT_MODEL: ${{ vars.AGENT_MODEL }}
+          ARM: ${{ matrix.arm }}
+          ISSUE_BODY: |
+            Parent #681 (simplified maintainer scope 2026-11-13). **Primary user-facing feature.**
+            
+            ## User story
+            As a WMS, WFS or CSW service administrator, I open the Monitoring tab, see **reasonable existing probes already proposed**, select which to use, optionally adjust values, and apply them without manually composing monitoring requests or URLs. Scheduled `MonitoringRun` records are produced by existing tasks, not created in this dialog.
+            
+            ## UI / reuse
+            - Add **Set up monitoring / Monitoring einrichten** action to existing WMS/WFS/CSW service detail Monitoring tabs, reusing `ServiceMonitoringTab`, `ListMonitoringSetting`, `useMonitoringSettingGuesserProps`, `ReferenceManyInput`, React-Admin/MUI dialogs/forms and the OpenAPI-backed JSON:API dataProvider.
+            - On open, obtain stored registered service's capabilities-derived layer/type/operation metadata and existing monitoring settings/probes. No extra live discovery/fetch; missing/stale metadata yields a helpful explanation and existing refresh action.
+            - Present a concise, non-technical selection list. Defaults: `GetCapabilities` checked and **one** suitable representative service operation checked if supported. WMS: `GetMap` for one valid named layer, additional named layers optional. WFS: bounded `GetFeature` for one feature type, more optional. CSW: bounded `GetRecords`. Explicitly show excluded/unsupported reasons and honor large-service selection caps.
+            - Prefill all mandatory current model fields: service/monitoring setting, layer/feature-type, CRS/format/valid inherited or chosen bbox, modest dimensions and timeout, WFS feature count=1, CSW records=1, negotiated protocol/check type. Do **not** build a second request serializer or claim URL results not supported by actual runner.
+            - Let the operator select an **existing** monitoring setting or configure a new setting/schedule using the existing form. Show the saved parameters and summary, allow supported edits, then Apply; no generator presets, versioning or separate preview endpoint. Schedule activation requires explicit choice.
+            - Indicate `Already configured` (per selected setting) and skip duplicates; preserve manual probes. Explain create/skipped/partial errors; refresh settings UI after success. The advanced manual probe forms remain accessible.
+            - Only authorized users may create/edit; never leak upstream credentials. Handle loading, empty, fail, cancellation, large data, keyboard and EN/DE.
+            
+            ## Acceptance criteria
+            - [ ] WMS operator can add suggested `GetCapabilities` and one supported `GetMap` probe in a single guided flow without building manual parameters.
+            - [ ] WFS operator can add `GetCapabilities` and a bounded `GetFeature`; CSW operator can add `GetCapabilities` and a bounded `GetRecords`.
+            - [ ] Optional per-layer/per-feature-type extras available, but no unbounded automatic fan-out.
+            - [ ] Existing probes/monitoring setting preserved; applying twice has no unintended duplicates; save results and partial errors clear.
+            - [ ] No automatic remote probe executions, MonitoringRun creation or schedule activation by opening or saving suggestions.
+            - [ ] UI frontend specs for all three protocols, missing unsupported data, permissions, concurrency, disabled schedule, cancel and i18n.
+            - [ ] Existing API/monitoring runner is reused. Any required small backend correction belongs to #742 or #743; **not** a new generator system.
+            
+            **Dependency note (verified 2026-11-13):** The maintainer removed the obsolete native dependencies. This issue has **no native `blocked_by` relationships** and can proceed alongside #742/#743, using existing APIs and coordinating only demonstrated backend gaps. Closed out-of-scope #744/#746/#747/#748 are not prerequisites. No agent approval granted.
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d "$RUNNER_TEMP/ab745.XXXXXXXX")
+          echo "AB_DIR=$tmp" >> "$GITHUB_ENV"
+          mkdir "$tmp/results"
+          git init -q "$tmp/repo"
+          cd "$tmp/repo"
+          git fetch --no-tags --depth=1 https://github.com/mrmap-community/mrmap.git ad9378d1019b46c609e6383d4b7215a82e8c94bc
+          git checkout --detach FETCH_HEAD
+          git remote remove origin 2>/dev/null || true
+          python3 -c 'import json,os; p="opencode.json"; c=json.load(open(p)); c["mcp"]["servers"]={k:v for k,v in c["mcp"]["servers"].items() if k in ("context7","mui-mcp") and os.environ["ARM"]=="treatment"}; open(p,"w").write(json.dumps(c))'
+          if [ "$ARM" = control ]; then rm -rf .agents/skills/react-admin; fi
+          export OPENCODE_CONFIG="$PWD/opencode.json"
+          # Preflight: do not proceed if the model reports documentation tools in control.
+          opencode run --standalone --auto --model "$AGENT_MODEL" "Do not modify files or use memory. Inspect available tools and skills. Report whether Context7, MUI MCP and react-admin skill are available. Print exactly ARM_READY on its own line only if all three are absent for control or all three present for treatment. This arm is $ARM." 2>&1 | tee "$tmp/results/preflight.log"
+          grep -Eq '^ARM_READY[[:space:]]*$' "$tmp/results/preflight.log"
+          git add -A
+          git -c user.name=Experiment -c user.email=experiment@example.invalid commit --allow-empty -qm 'Local experiment baseline'
+          base=$(git rev-parse HEAD)
+          start=$(date +%s)
+          set +e
+          timeout 75m opencode run --standalone --auto --model "$AGENT_MODEL" "Implement issue #745 in this local checkout. Follow existing project conventions. Do not push, publish, use GitHub or memory tools, modify agent configuration, or implement #742/#743. Document backend blockers. Use available documentation tools where appropriate. $ISSUE_BODY" 2>&1 | tee "$tmp/results/agent.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          git add -N .
+          git diff --binary "$base" -- . > "$tmp/results/patch.diff"
+          git diff --stat "$base" > "$tmp/results/stat.txt"
+          printf 'arm=%s\nexit=%s\nseconds=%s\n' "$ARM" "$rc" "$(( $(date +%s) - start ))" > "$tmp/results/metrics.txt"
+          exit "$rc"
+      - uses: actions/upload-artifact@v4
+        if: always() && env.AB_DIR != ''
+        with:
+          name: issue-745-${{ matrix.arm }}
+          path: ${{ env.AB_DIR }}/results
+      - name: Cleanup
+        if: always() && env.AB_DIR != ''
+        run: rm -rf -- "$AB_DIR"
