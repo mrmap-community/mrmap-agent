@@ -157,8 +157,9 @@ jobs:
           python3 -c 'import json,os; p="opencode.json"; c=json.load(open(p)); c["mcp"]["servers"]={k:v for k,v in c["mcp"]["servers"].items() if k in ("context7","mui-mcp") and os.environ["ARM"]=="treatment"}; open(p,"w").write(json.dumps(c))'
           if [ "$ARM" = control ]; then rm -rf .agents/skills/react-admin; fi
           export OPENCODE_CONFIG="$PWD/opencode.json"
-          # Preflight: do not proceed if the model reports documentation tools in control.
-          opencode run --standalone --auto --model "$AGENT_MODEL" "Do not modify files or use memory. Inspect available tools and skills. Report whether Context7, MUI MCP and react-admin skill are available. Print exactly ARM_READY on its own line only if all three are absent for control or all three present for treatment. This arm is $ARM." 2>&1 | tee "$tmp/results/preflight.log"
+          # Probe actual calls; resource listings do not enumerate all tools.
+          npm view @mui/mcp@0.1.11 version
+          opencode run --standalone --auto --model "$AGENT_MODEL" "Do not modify files or use memory. Actually attempt tools.context7 resolve-library-id for Django and tools[\"mui-mcp\"].useMuiDocs for @mui/material via execute, even if list_mcp_resources does not list them. Attempt to load the exact skill react-admin (not mrmap-react-admin, which is intentionally retained in both arms). Report actual results or errors. Print exactly ARM_READY on its own line only if both MCP tools and the exact new skill are unavailable for control, or all three calls succeed for treatment. This arm is $ARM." 2>&1 | tee "$tmp/results/preflight.log"
           grep -Eq '^ARM_READY[[:space:]]*$' "$tmp/results/preflight.log"
           git add -A
           git -c user.name=Experiment -c user.email=experiment@example.invalid commit --allow-empty -qm 'Local experiment baseline'
