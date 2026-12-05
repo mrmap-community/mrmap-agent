@@ -83,6 +83,10 @@ jobs:
           # Only enable documentation tools in this disposable checkout.
           python3 -c 'import json; p="opencode.json"; c=json.load(open(p)); c["mcp"]["servers"]={k:v for k,v in c["mcp"]["servers"].items() if k in ("context7","mui-mcp")}; open(p,"w").write(json.dumps(c))'
           opencode --version
-          opencode mcp list
-          opencode run --standalone --auto --model "$AGENT_MODEL" "Do not edit files or run shell commands. Use Context7 to retrieve Django documentation for select_related and the MUI MCP to retrieve Button documentation. Load the react-admin skill using the skill tool. Report actual tool calls, results and any failures; do not claim success if a tool was unavailable."
+          node --version
+          npm view @mui/mcp@0.1.11 version
+          export OPENCODE_CONFIG="$tmp/opencode.json"
+          opencode mcp list 2>&1 | tee "$tmp/mcp-list.log"
+          opencode run --standalone --auto --model "$AGENT_MODEL" "Do not edit files, run shell commands or use memory tools. Use Context7 to retrieve Django 6.0 documentation for select_related (not 6.1), and the MUI MCP to retrieve Button documentation. Load the react-admin skill. Report actual calls and failures. Print MCP_PILOT_OK only if all three succeeded and Django version matches." 2>&1 | tee "$tmp/pilot.log"
+          grep -Eq "^MCP_PILOT_OK[[:space:]]*$" "$tmp/pilot.log"
           echo 'Review actual tool calls in the job log; exit status alone is not proof of MCP success.' >> "$GITHUB_STEP_SUMMARY"
