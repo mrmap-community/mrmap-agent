@@ -69,6 +69,10 @@ jobs:
     runs-on: [self-hosted, linux, mrmap-agent, opencode, runner01]
     timeout-minutes: 15
     steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - name: Probe documentation tools
         env:
           AGENT_MODEL: ${{ vars.AGENT_MODEL }}
