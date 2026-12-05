@@ -2,11 +2,17 @@ name: Test Agent Setup
 
 on:
   workflow_dispatch:
+    inputs:
+      mcp_pilot:
+        description: Test documentation MCPs on runner01 only
+        type: boolean
+        default: false
 
 permissions: {}
 
 jobs:
   runner:
+    if: ${{ !inputs.mcp_pilot }}
     name: Test ${{ matrix.runner }}
     runs-on:
       - self-hosted
@@ -57,3 +63,26 @@ jobs:
           test "$(cat proof.txt)" = MRMAP_OK
 
           echo "SUCCESS"
+
+  mcp-pilot:
+    if: ${{ inputs.mcp_pilot }}
+    runs-on: [self-hosted, linux, mrmap-agent, opencode, runner01]
+    timeout-minutes: 15
+    steps:
+      - name: Probe documentation tools
+        env:
+          AGENT_MODEL: ${{ vars.AGENT_MODEL }}
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d "$RUNNER_TEMP/mcp-pilot.XXXXXXXX")
+          trap 'rm -rf -- "$tmp"' EXIT
+          git init -q "$tmp"
+          cd "$tmp"
+          git fetch --no-tags --depth=1 https://github.com/mrmap-community/mrmap.git ad9378d1019b46c609e6383d4b7215a82e8c94bc
+          git checkout --detach FETCH_HEAD
+          # Only enable documentation tools in this disposable checkout.
+          python3 -c 'import json; p="opencode.json"; c=json.load(open(p)); c["mcp"]["servers"]={k:v for k,v in c["mcp"]["servers"].items() if k in ("context7","mui-mcp")}; open(p,"w").write(json.dumps(c))'
+          opencode --version
+          opencode mcp list
+          opencode run --standalone --auto --model "$AGENT_MODEL" "Do not edit files or run shell commands. Use Context7 to retrieve Django documentation for select_related and the MUI MCP to retrieve Button documentation. Load the react-admin skill using the skill tool. Report actual tool calls, results and any failures; do not claim success if a tool was unavailable."
+          echo 'Review actual tool calls in the job log; exit status alone is not proof of MCP success.' >> "$GITHUB_STEP_SUMMARY"
