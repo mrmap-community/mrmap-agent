@@ -101,6 +101,11 @@ jobs:
         with:
           name: merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
           path: ${{ runner.temp }}/merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
+      - uses: actions/setup-node@v6
+        if: inputs.recovery_run == ''
+        with:
+          node-version: '24'
+          package-manager-cache: false
       - name: Run OpenCode against local LLM
         if: inputs.recovery_run == ''
         shell: bash
@@ -157,6 +162,16 @@ jobs:
           Resolve these files only: $conflicts"
           fi
           # No GitHub token or app key is provided to OpenCode.
+          # Delegated accounts must not have a usable GitHub CLI login.
+          if gh auth token >/dev/null 2>&1; then
+            echo "Refusing delegated execution with an authenticated GitHub CLI." >&2
+            exit 1
+          fi
+          # Exclude credential-bearing project MCPs from delegated sessions.
+          if [[ -f opencode.json ]]; then
+            jq 'del(.mcp.servers.github, .mcp.servers.postgres, .mcp.servers.sonarqube)' opencode.json > "$work/opencode.json"
+            export OPENCODE_CONFIG="$work/opencode.json"
+          fi
           : "${AGENT_MODEL:?Set AGENT_MODEL repository variable}"
           status=0
           # Disable workflow command parsing while streaming untrusted agent output.
@@ -392,6 +407,10 @@ jobs:
         with:
           name: merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
           path: ${{ runner.temp }}/merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
       - name: Repair reported source failures with OpenCode
         shell: bash
         env:
@@ -454,6 +473,16 @@ jobs:
             printf 'Complete per-check logs are available in %s. Read any truncated failing log before making changes; fix every reported source-code error.\n\n' "$INPUT_DIR"
             cat "$INPUT_DIR/diagnostics.txt"
           } > "$work/prompt.txt"
+          # Delegated accounts must not have a usable GitHub CLI login.
+          if gh auth token >/dev/null 2>&1; then
+            echo "Refusing delegated execution with an authenticated GitHub CLI." >&2
+            exit 1
+          fi
+          # Exclude credential-bearing project MCPs from delegated sessions.
+          if [[ -f opencode.json ]]; then
+            jq 'del(.mcp.servers.github, .mcp.servers.postgres, .mcp.servers.sonarqube)' opencode.json > "$work/opencode.json"
+            export OPENCODE_CONFIG="$work/opencode.json"
+          fi
           : "${AGENT_MODEL:?Set AGENT_MODEL repository variable}"
           status=0
           marker=$(cat /proc/sys/kernel/random/uuid)
