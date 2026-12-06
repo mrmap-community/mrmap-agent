@@ -2,6 +2,11 @@ name: Test Agent Setup
 
 on:
   workflow_dispatch:
+    inputs:
+      mcp_rollout:
+        description: Test documentation MCP rollout on all runners
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -15,7 +20,7 @@ jobs:
       - opencode
       - ${{ matrix.runner }}
 
-    timeout-minutes: 10
+    timeout-minutes: 20
 
     strategy:
       fail-fast: false
@@ -37,6 +42,7 @@ jobs:
           opencode --version
 
       - name: Test OpenCode and LLM
+        if: ${{ !inputs.mcp_rollout }}
         env:
           AGENT_MODEL: ${{ vars.AGENT_MODEL }}
         run: |
@@ -57,3 +63,35 @@ jobs:
           test "$(cat proof.txt)" = MRMAP_OK
 
           echo "SUCCESS"
+
+      - uses: actions/setup-node@v6
+        if: inputs.mcp_rollout
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Test delegated MCP session
+        if: inputs.mcp_rollout
+        env:
+          AGENT_MODEL: ${{ vars.AGENT_MODEL }}
+        run: |
+          set -euo pipefail
+          node --version
+          npm --version
+          npm view @mui/mcp@0.1.11 version
+          if gh auth token >/dev/null 2>&1; then
+            echo "Refusing delegated execution with an authenticated GitHub CLI." >&2
+            exit 1
+          fi
+          work=$(mktemp -d "$RUNNER_TEMP/mcp-rollout.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          git init -q "$work/repo"
+          cd "$work/repo"
+          git fetch --no-tags --depth=1 https://github.com/mrmap-community/mrmap.git 01b71b8704cf518dce75a26a74648a6b12d2b1bf
+          git checkout --detach FETCH_HEAD
+          jq 'del(.mcp.servers.github, .mcp.servers.postgres, .mcp.servers.sonarqube)' opencode.json > "$work/opencode.json"
+          export OPENCODE_CONFIG="$work/opencode.json"
+          marker=$(cat /proc/sys/kernel/random/uuid)
+          echo "::stop-commands::$marker"
+          opencode run --standalone --auto --model "$AGENT_MODEL" 'Do not edit files, run shell commands, use memory, or call credential-bearing tools. Inspect the available tool catalog for GitHub, postgres and sonarqube MCP tools; report any present without invoking them. Actually call Context7 resolve-library-id and query-docs for Django 6.0 select_related, and mui-mcp useMuiDocs and fetchDocs for Button. Retry documentation calls once if needed. Load the exact react-admin skill. Report actual results, documentation versions and catalog limitations. Print MCP_ROLLOUT_OK on its own line only if all three documentation checks succeed and no credential-bearing MCP tools are visible. If the catalog cannot be inspected, report that limitation instead of claiming isolation.' 2>&1 | tee "$work/smoke.log"
+          echo "::$marker::"
+          grep -Eq '^MCP_ROLLOUT_OK[[:space:]]*$' "$work/smoke.log"
