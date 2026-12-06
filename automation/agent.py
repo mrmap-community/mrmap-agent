@@ -26,6 +26,7 @@ APPROVED, PAUSED = 'agent: approved', 'agent: paused'
 # Maintainer-approved handover of these exact legacy PRs only.
 # Issue -> (PR number, existing branch, original author). No fallback to new work.
 ADOPTED_PRS = {
+    1800: (1870, 'agent/issue-1800', 'mrmap-agent-bot'),
     1690: (1867, 'agent/issue-1690', 'mrmap-agent-worker-2'),
     1779: (1876, 'agent/issue-1779-v2', 'mrmap-agent-bot'),
 }
