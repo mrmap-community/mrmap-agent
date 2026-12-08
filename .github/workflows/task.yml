@@ -114,7 +114,7 @@ jobs:
           MERGE_HELPER: ${{ runner.temp }}/merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}/merge_conflict.py
           PROMPT_JSON: ${{ needs.prepare.outputs.prompt }}
           PATCH: ${{ runner.temp }}/mrmap-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}.patch
-          AGENT_MODEL: ${{ vars.AGENT_MODEL }}
+          AGENT_MODEL: ${{ (fromJSON(needs.prepare.outputs.task).kind == 'ci' || fromJSON(needs.prepare.outputs.task).kind == 'conflict') && (vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL) || (vars.AGENT_BUILD_MODEL || vars.AGENT_MODEL) }}
           OPENCODE_DISABLE_FREE_MODELS: '1'
           GIT_LFS_SKIP_SMUDGE: '1'
           GIT_TERMINAL_PROMPT: '0'
@@ -419,7 +419,7 @@ jobs:
           PROMPT_JSON: ${{ needs.prepare.outputs.prompt }}
           INPUT_DIR: ${{ runner.temp }}/repair-input-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-0
           PATCH: ${{ runner.temp }}/repair-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-0.patch
-          AGENT_MODEL: ${{ vars.AGENT_MODEL }}
+          AGENT_MODEL: ${{ vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL }}
           OPENCODE_DISABLE_FREE_MODELS: '1'
           GIT_LFS_SKIP_SMUDGE: '1'
           GIT_TERMINAL_PROMPT: '0'
