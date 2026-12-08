@@ -87,6 +87,30 @@ def labels(issue):
     return {item['name'] for item in issue['labels']}
 
 
+def pr_title(issue):
+    """Keep the release classification explicit; never guess from issue prose."""
+    title = issue['title'].strip()
+    if not title or any(ord(c) < 32 or ord(c) == 127 for c in title):
+        raise ValueError('PR title must be a non-empty single line')
+    types = 'feat|fix|perf|refactor|revert|build|chore|ci|docs|style|test'
+    scope = r'[a-z0-9][a-z0-9._/+-]*(?: [a-z0-9][a-z0-9._/+-]*)*'
+    if not re.fullmatch(rf'(?:{types})(?:\({scope}\))?!?: \S.*', title):
+        if (re.match(rf'^(?:{types})(?=[:(!])', title, re.I)
+                or re.match(r'^[A-Za-z][A-Za-z0-9_-]*(?:\([^)]*\))?!:', title)):
+            raise ValueError('Correct the malformed or breaking-change issue title')
+        # Only unambiguous, maintainer-assigned issue types supply a fallback.
+        # Story/deprecation and untyped issues require an explicit title.
+        mapping = {'type: bug': 'fix', 'type: feature': 'feat',
+                   'type: documentation': 'docs', 'type: housekeeping': 'chore'}
+        issue_types = {label for label in labels(issue) if label.startswith('type: ')}
+        if len(issue_types) != 1 or not issue_types <= mapping.keys():
+            raise ValueError('Use a Conventional Commits issue title or one supported type label')
+        title = f'{mapping[next(iter(issue_types))]}: {title}'
+    if len(title) > 240:
+        raise ValueError('Shorten the issue title to at most 240 characters including the class')
+    return title
+
+
 def valid_issue(issue):
     return (issue['state'] == 'open' and 'pull_request' not in issue
             and APPROVED in labels(issue) and PAUSED not in labels(issue))
@@ -316,6 +340,16 @@ def publish():
                   else 'OpenCode or artifact job failed')
         pause(n, reason)
         return
+    if task['kind'] == 'new':
+        issue = api(f'issues/{n}')
+        if issue_revision(issue) != task['issue_updated']:
+            print(f'#{n} changed since preparation; discarding stale work.')
+            return
+        try:
+            title = pr_title(issue)
+        except ValueError as exc:
+            pause(n, str(exc))
+            return
     patch = Path(os.environ['PATCH']).resolve()
     if not patch.is_file() or not 0 < patch.stat().st_size <= 5_000_000:
         pause(n, 'Missing, empty or oversized patch')
@@ -374,8 +408,7 @@ def publish():
                 print(f'#{n} changed during push; discarding stale resolution.')
             raise
     if task['kind'] == 'new':
-        issue = api(f'issues/{n}')
-        pr = api('pulls', {'title': f'#{n}: {issue["title"]}'[:240], 'head': task['branch'],
+        pr = api('pulls', {'title': title, 'head': task['branch'],
                            'base': task['base'], 'draft': False,
                            'body': f'Closes #{n}\n\nAutomated implementation using OpenCode. Full tests run in GitHub CI. Human review and merge required.'})
         print('Created PR:', pr['html_url'])

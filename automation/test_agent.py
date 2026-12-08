@@ -212,5 +212,83 @@ class TaskSelection(unittest.TestCase):
             git.assert_not_called()
 
 
+class PullRequestTitle(unittest.TestCase):
+    def issue(self, title, *types):
+        return {'title': title, 'labels': [{'name': label} for label in types]}
+
+    def test_preserves_class_scope_and_breaking_marker(self):
+        for title in (
+            'fix(release): defer planning until the current version is published and synchronized',
+            'feat(api)!: remove a legacy endpoint',
+            'perf: reduce queries',
+            'build(deps): update dependency',
+            'docs: document installation',
+        ):
+            with self.subTest(title=title):
+                self.assertEqual(agent.pr_title(self.issue(title, 'type: bug')), title)
+
+    def test_uses_explicit_issue_type_for_unclassified_titles(self):
+        for label, kind in (
+            ('type: bug', 'fix'), ('type: feature', 'feat'),
+            ('type: documentation', 'docs'), ('type: housekeeping', 'chore'),
+        ):
+            with self.subTest(label=label):
+                self.assertEqual(agent.pr_title(self.issue('Improve the release process', label)),
+                                 f'{kind}: Improve the release process')
+
+    def test_refuses_ambiguous_or_malformed_titles(self):
+        for issue in (
+            self.issue('Example'),
+            self.issue('Example', 'type: bug', 'type: feature'),
+            self.issue('Example', 'type: story'),
+            self.issue('Example', 'type: bug', 'type: deprecation'),
+            self.issue('fix:missing space', 'type: bug'),
+            self.issue('FIX: uppercase', 'type: bug'),
+            self.issue('unknown!: breaking change', 'type: bug'),
+            self.issue('fix: ', 'type: bug'),
+            self.issue('fix: first\nsecond'),
+            self.issue('fix: ' + 'x' * 240),
+        ):
+            with self.subTest(issue=issue):
+                with self.assertRaises(ValueError):
+                    agent.pr_title(issue)
+
+    def test_invalid_title_pauses_before_any_branch_push(self):
+        import json
+        import os
+        issue = {'state': 'open', **self.issue('Unclassified', agent.APPROVED)}
+        task = {'issue': 7, 'kind': 'new', 'issue_updated': agent.issue_revision(issue)}
+        with patch.dict(os.environ, {'TASK': json.dumps(task), 'WORK_RESULT': 'success'}), \
+                patch.object(agent, 'candidate', return_value=task), \
+                patch.object(agent, 'api', return_value=issue), \
+                patch.object(agent, 'pause') as pause, patch.object(agent, 'git') as git:
+            agent.publish()
+            pause.assert_called_once()
+            git.assert_not_called()
+
+    def test_publication_uses_title_and_keeps_issue_link_in_body(self):
+        import json
+        import os
+        import tempfile
+        from pathlib import Path
+        title = 'fix(release): defer planning'
+        issue = {'state': 'open', **self.issue(title, agent.APPROVED)}
+        task = {'issue': 7, 'kind': 'new', 'issue_updated': agent.issue_revision(issue),
+                'branch': 'agent/issue-7', 'base': 'develop', 'sha': 'a' * 40, 'reviews': []}
+        with tempfile.TemporaryDirectory() as work:
+            patch_file = Path(work) / 'candidate.patch'
+            patch_file.write_text('test patch')
+            with patch.dict(os.environ, {'TASK': json.dumps(task), 'WORK_RESULT': 'success',
+                                        'PATCH': str(patch_file)}), \
+                    patch.object(agent, 'candidate', return_value=task), \
+                    patch.object(agent, 'api', side_effect=[issue, {'html_url': 'https://example.test/pr'}]) as api, \
+                    patch.object(agent, 'git', return_value=b'backend/example.py\0'):
+                agent.publish()
+            path, data = api.call_args.args
+            self.assertEqual(path, 'pulls')
+            self.assertEqual(data['title'], title)
+            self.assertTrue(data['body'].startswith('Closes #7\n'))
+
+
 if __name__ == '__main__':
     unittest.main()
