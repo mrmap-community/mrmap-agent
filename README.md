@@ -23,7 +23,7 @@ unchanged. A batch that is already running can delay the next scan.
    repository permissions beyond mandatory metadata read. Repository dispatch
    requires Contents: write. Do not grant the relay App branch protection bypass.
 2. Merge the controller change to main, then the relay change to MrMap develop.
-3. Enable AGENT_EVENT_DISPATCH_ENABLED in the MrMap agent-dispatch environment.
+3. Enable the MrMap repository variable AGENT_EVENT_DISPATCH_ENABLED.
    Run the relay manually from develop to verify receipt, then verify an
    approved issue / CI completion triggers discovery and status without a cron.
 4. Keep AGENT_ENABLED, AGENT_CI_REPAIR and AGENT_STATUS_SYNC configured as before.
