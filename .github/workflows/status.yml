@@ -6,8 +6,11 @@ on:
         description: Preview changes without writing
         type: boolean
         default: true
+  repository_dispatch:
+    types: [mrmap-agent-wakeup]
+  # Recovery only: CI/review/issue events and agent completion update status.
   schedule:
-    - cron: '4-59/5 * * * *'
+    - cron: '23 * * * *'
   workflow_run:
     workflows: [MrMap Agent, Process one issue]
     types: [completed]

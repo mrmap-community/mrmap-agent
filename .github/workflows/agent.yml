@@ -7,8 +7,11 @@ on:
         type: string
         required: false
         default: ''
+  repository_dispatch:
+    types: [mrmap-agent-wakeup]
+  # Recovery only: normal dispatch comes from MrMap events.
   schedule:
-    - cron: '3-58/5 * * * *'
+    - cron: '17 * * * *'
 permissions:
   contents: read
   actions: read
