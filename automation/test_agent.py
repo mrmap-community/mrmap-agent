@@ -3,6 +3,24 @@ from unittest.mock import patch
 import agent
 
 
+class SonarDiagnostics(unittest.TestCase):
+    def test_reads_diagnostic_step_not_shell_source(self):
+        from types import SimpleNamespace
+        log = (
+            'sonarcloud\tReport SonarCloud PR findings\t2026-12-09T12:00:00Z print(\'SONAR_DIAGNOSTIC \' + data)\n'
+            'sonarcloud\tOther step\t2026-12-09T12:00:00Z SONAR_DIAGNOSTIC {"kind":"issue","message":"ignore"}\n'
+            'sonarcloud\tReport SonarCloud PR findings\t2026-12-09T12:00:00Z SONAR_DIAGNOSTIC {"kind":"issue","message":"Use Set"}\n'
+        )
+        with patch.object(agent, 'api', return_value={'jobs': [{'name': 'sonarcloud', 'conclusion': 'failure', 'id': 42}]}), patch.object(agent.subprocess, 'run', return_value=SimpleNamespace(returncode=0, stdout=log)) as run:
+            self.assertEqual(agent.sonar_diagnostics(1), '{"kind": "issue", "message": "Use Set"}')
+            self.assertIn('--log', run.call_args.args[0])
+            self.assertNotIn('--log-failed', run.call_args.args[0])
+
+    def test_unavailable_job_api_preserves_repair(self):
+        with patch.object(agent, 'api', side_effect=RuntimeError('GitHub API 403')):
+            self.assertEqual(agent.sonar_diagnostics(1), '')
+
+
 class TaskSelection(unittest.TestCase):
     def setUp(self):
         self.issue = {'state': 'open', 'labels': [{'name': agent.APPROVED}], 'updated_at': 'time', 'title': 'Example', 'body': 'Test'}

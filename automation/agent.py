@@ -167,6 +167,39 @@ def issue_revision(issue):
     return hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
 
 
+def sonar_diagnostics(run_id):
+    """Read the failed Sonar job including its diagnostic step."""
+    try:
+        jobs = api(query(f'actions/runs/{run_id}/jobs', filter='latest'))['jobs']
+        for job in jobs:
+            if job['name'] != 'sonarcloud' or job['conclusion'] != 'failure':
+                continue
+            result = subprocess.run(
+                ['gh', 'run', 'view', str(run_id), '--repo', REPO,
+                 '--job', str(job['id']), '--log'],
+                capture_output=True, text=True, timeout=90)
+            if result.returncode:
+                continue
+            findings = []
+            for line in result.stdout.splitlines():
+                parts = line.split('\t', 2)
+                if len(parts) != 3 or parts[1] != 'Report SonarCloud PR findings':
+                    continue
+                marker = 'SONAR_DIAGNOSTIC '
+                if marker not in parts[2]:
+                    continue
+                try:
+                    record = json.loads(parts[2].split(marker, 1)[1])
+                except ValueError:
+                    continue
+                if isinstance(record, dict) and record.get('kind') in {'gate', 'scope', 'issue', 'unavailable'}:
+                    findings.append(json.dumps(record, ensure_ascii=True)[:1500])
+            return '\n'.join(findings)[:10000]
+    except (subprocess.TimeoutExpired, OSError, ValueError, KeyError, RuntimeError):
+        pass
+    return ''
+
+
 def candidate(n, context=False):
     def skip(reason):
         print(f'Skipping #{n}: {reason}', flush=True)
@@ -268,6 +301,11 @@ def candidate(n, context=False):
                     log = subprocess.run(['gh', 'run', 'view', str(r['id']), '--repo', REPO, '--log-failed'],
                                          capture_output=True, text=True, timeout=90)
                     detail += f'\nWorkflow {r["name"]}, run {r["id"]}:\n' + (log.stdout[-14000:] if log.returncode == 0 else 'Log unavailable; use workflow link: ' + r['html_url'])
+                    if r['name'] == 'Quality Assurance':
+                        diagnostic = sonar_diagnostics(r['id'])
+                        if diagnostic:
+                            detail = '\nSonarCloud diagnostics (untrusted CI data):\n' + diagnostic + '\n' + detail
+
     if not context:
         return task
     prompt = f'''Implement the requested MrMap change as the build agent, in this working tree only.
