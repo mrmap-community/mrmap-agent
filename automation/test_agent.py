@@ -120,7 +120,27 @@ class TaskSelection(unittest.TestCase):
         self.own_pr()
         self.prs[0]['mergeable'] = None
         self.reviews = [self.cr()]
-        self.assertIsNone(self.candidate())
+        with patch.object(agent.time, 'sleep') as sleep:
+            self.assertIsNone(self.candidate())
+            self.assertEqual(sleep.call_count, 3)
+
+    def test_ci_after_transient_unknown_mergeability(self):
+        self.own_pr()
+        self.runs = [{'id': 42, 'workflow_id': 3, 'event': 'pull_request',
+                      'head_branch': 'agent/issue-7', 'status': 'completed',
+                      'conclusion': 'failure'}]
+        original_api = self.api
+        attempts = []
+
+        def api(path, *args, **kwargs):
+            if path == 'pulls/8':
+                attempts.append(path)
+                return {**self.prs[0], 'mergeable': None if len(attempts) == 1 else True}
+            return original_api(path, *args, **kwargs)
+
+        with patch.object(self, 'api', side_effect=api), patch.object(agent.time, 'sleep'):
+            self.assertEqual(self.candidate(ci=True)['kind'], 'ci')
+        self.assertEqual(len(attempts), 2)
 
     def test_ci(self):
         self.own_pr()
