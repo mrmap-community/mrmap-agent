@@ -1,9 +1,8 @@
 """Read-only controller snapshot; only the designated dashboard issue is edited."""
 import datetime as dt
-import html
 from urllib.parse import quote
 
-from agent import APPROVED, PAUSED, REPO, RUNNER_LABELS
+from agent import APPROVED, REPO, RUNNER_LABELS
 from status import CONTROLLER, gh, pages, task_groups, phase_of
 
 DASHBOARD = 10
@@ -17,8 +16,7 @@ BASE = 'https://github.com/'
 def cell(value):
     """Render external issue/job strings as text, never Markdown or mentions."""
     value = ' '.join(str(value or '').split())[:180]
-    value = html.escape(value, quote=True)
-    return ''.join(f'&#{ord(c)};' if c in '\\|[]()*_' + chr(96) + '@!#~' else c
+    return ''.join(f'&#{ord(c)};' if c in '\\|[]()*_' + chr(96) + '@!#~<>&' else c
                    for c in value)
 
 
