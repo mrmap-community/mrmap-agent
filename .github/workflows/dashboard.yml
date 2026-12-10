@@ -1,0 +1,51 @@
+name: Agent Control Center
+on:
+  workflow_dispatch:
+  repository_dispatch:
+    types: [mrmap-agent-wakeup]
+  workflow_run:
+    workflows: [MrMap Agent, Process one issue]
+    types: [requested, in_progress, completed]
+  push:
+    branches: [main]
+    paths:
+      - automation/dashboard.py
+      - .github/workflows/dashboard.yml
+  schedule:
+    - cron: '3,18,33,48 * * * *'
+permissions:
+  contents: read
+  actions: read
+  issues: write
+concurrency:
+  group: mrmap-agent-dashboard
+  cancel-in-progress: false
+jobs:
+  dashboard:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    environment: agent-github
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/create-github-app-token@v3
+        id: app
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: mrmap-community
+          repositories: mrmap
+          permission-issues: read
+      - name: Refresh dashboard from current GitHub Actions state
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          CONTROLLER_TOKEN: ${{ github.token }}
+        run: python3 automation/dashboard.py
+      - name: Pin dashboard (best effort)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh issue pin 10 --repo mrmap-community/mrmap-agent

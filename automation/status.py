@@ -118,6 +118,15 @@ def phase_of(jobs):
     return None, ''
 
 
+def current_job_link(run, jobs):
+    """Prefer the actual active job to the enclosing matrix run."""
+    for name in ('repair', 'recheck', 'preflight', 'work', 'publish', 'prepare'):
+        job = jobs.get(name, {})
+        if job.get('status') == 'in_progress' and job.get('html_url'):
+            return job['html_url']
+    return run['html_url']
+
+
 def discover_tasks():
     since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=2)).strftime('%Y-%m-%dT%H:%M:%SZ')
     runs = {}
@@ -141,7 +150,7 @@ def discover_tasks():
             previous = tasks.get(n)
             if previous and previous[3] and not active:
                 continue
-            tasks[n] = (phase, runner, run['html_url'], active)
+            tasks[n] = (phase, runner, current_job_link(run, group), active)
     return tasks
 
 
