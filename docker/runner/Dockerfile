@@ -55,6 +55,8 @@ RUN chown -R root:root /home/runner/bin /home/runner/externals /home/runner/.ven
       /home/runner/config.sh /home/runner/run.sh /home/runner/run-helper.sh.template /home/runner/env.sh /home/runner/safe_sleep.sh \
  && chmod -R go-w /home/runner/bin /home/runner/externals /home/runner/.venvs \
       /home/runner/config.sh /home/runner/run.sh /home/runner/run-helper.sh.template /home/runner/env.sh /home/runner/safe_sleep.sh
+RUN install -d -o root -g root -m 0755 /opt/mrmap-runner
 COPY --chown=0:0 --chmod=0644 fleet.py /opt/mrmap-runner/fleet.py
+RUN chmod 0755 /opt /opt/mrmap-runner && chmod 0644 /opt/mrmap-runner/fleet.py
 WORKDIR /home/runner
 ENTRYPOINT ["/usr/bin/python3", "-I", "/opt/mrmap-runner/fleet.py", "runner"]
