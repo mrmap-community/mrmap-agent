@@ -235,9 +235,41 @@ jobs:
         env:
           PATCH: ${{ runner.temp }}/mrmap-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}.patch
         run: rm -f -- "$PATCH"
-  preflight:
+  refresh:
     needs: [prepare, work]
     if: needs.prepare.result == 'success' && needs.work.result == 'success'
+    runs-on: ubuntu-latest
+    environment: agent-github
+    timeout-minutes: 10
+    outputs:
+      task: ${{ steps.refresh.outputs.task }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/create-github-app-token@v3
+        id: app
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: mrmap-community
+          repositories: mrmap
+          permission-contents: read
+          permission-issues: read
+          permission-pull-requests: read
+          permission-actions: read
+      - id: refresh
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          TASK: ${{ needs.prepare.outputs.task }}
+          AGENT_REVIEWERS: ${{ vars.AGENT_REVIEWERS }}
+          AGENT_BOT_LOGIN: ${{ vars.AGENT_BOT_LOGIN }}
+          AGENT_BASE_BRANCH: ${{ vars.AGENT_BASE_BRANCH }}
+          AGENT_CI_REPAIR: ${{ vars.AGENT_CI_REPAIR }}
+        run: python3 automation/agent.py refresh
+  preflight:
+    needs: [prepare, refresh, work]
+    if: needs.refresh.result == 'success' && needs.work.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -271,14 +303,14 @@ jobs:
           run-id: ${{ inputs.recovery_run || github.run_id }}
           github-token: ${{ inputs.recovery_run != '' && github.token || '' }}
       - uses: actions/download-artifact@v8
-        if: fromJSON(needs.prepare.outputs.task).kind == 'conflict'
+        if: fromJSON(needs.refresh.outputs.task).kind == 'conflict'
         with:
           name: merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
           path: ${{ runner.temp }}/merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
       - name: Reconstruct proposed changes
         shell: bash
         env:
-          TASK: ${{ needs.prepare.outputs.task }}
+          TASK: ${{ needs.refresh.outputs.task }}
           MERGE_HELPER: ${{ runner.temp }}/merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}/merge_conflict.py
           PATCH: ${{ runner.temp }}/agent-patch/${{ format('mrmap-{0}-{1}-{2}.patch', inputs.recovery_run || github.run_id, inputs.recovery_attempt || github.run_attempt, inputs.issue) }}
         run: |
@@ -413,7 +445,7 @@ jobs:
         working-directory: mrmap
         run: docker compose down -v
   repair:
-    needs: [prepare, preflight]
+    needs: [prepare, refresh, preflight]
     if: needs.preflight.result == 'success' && needs.preflight.outputs.passed == 'false' && needs.preflight.outputs.repairable == 'true'
     runs-on: [self-hosted, linux, mrmap-agent, opencode]
     permissions: {}
@@ -426,7 +458,7 @@ jobs:
           name: candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-0
           path: ${{ runner.temp }}/repair-input-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-0
       - uses: actions/download-artifact@v8
-        if: fromJSON(needs.prepare.outputs.task).kind == 'conflict'
+        if: fromJSON(needs.refresh.outputs.task).kind == 'conflict'
         with:
           name: merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
           path: ${{ runner.temp }}/merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
@@ -437,7 +469,7 @@ jobs:
       - name: Repair reported source failures with OpenCode
         shell: bash
         env:
-          TASK: ${{ needs.prepare.outputs.task }}
+          TASK: ${{ needs.refresh.outputs.task }}
           MERGE_HELPER: ${{ runner.temp }}/merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}/merge_conflict.py
           PROMPT_JSON: ${{ needs.prepare.outputs.prompt }}
           INPUT_DIR: ${{ runner.temp }}/repair-input-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-0
@@ -565,7 +597,7 @@ jobs:
           PATCH: ${{ runner.temp }}/repair-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-0.patch
         run: rm -rf -- "$INPUT_DIR" "$PATCH"
   recheck:
-    needs: [prepare, repair]
+    needs: [prepare, refresh, repair]
     if: needs.repair.result == 'success'
     runs-on: ubuntu-latest
     permissions:
@@ -600,14 +632,14 @@ jobs:
           run-id: ${{ github.run_id }}
           github-token: ${{ '' }}
       - uses: actions/download-artifact@v8
-        if: fromJSON(needs.prepare.outputs.task).kind == 'conflict'
+        if: fromJSON(needs.refresh.outputs.task).kind == 'conflict'
         with:
           name: merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
           path: ${{ runner.temp }}/merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
       - name: Reconstruct proposed changes
         shell: bash
         env:
-          TASK: ${{ needs.prepare.outputs.task }}
+          TASK: ${{ needs.refresh.outputs.task }}
           MERGE_HELPER: ${{ runner.temp }}/merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}/merge_conflict.py
           PATCH: ${{ runner.temp }}/agent-patch/${{ format('repair-{0}-{1}-{2}-0.patch', github.run_id, github.run_attempt, inputs.issue) }}
         run: |
@@ -742,7 +774,7 @@ jobs:
         working-directory: mrmap
         run: docker compose down -v
   publish:
-    needs: [prepare, work, preflight, repair, recheck]
+    needs: [prepare, refresh, work, preflight, repair, recheck]
     if: >-
       always() && !cancelled() && needs.prepare.result == 'success' &&
       needs.prepare.outputs.task != '' && needs.prepare.outputs.task != 'null' &&
@@ -783,7 +815,7 @@ jobs:
       - name: Validate and publish patch (never execute agent code here)
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          TASK: ${{ needs.prepare.outputs.task }}
+          TASK: ${{ needs.refresh.outputs.task || needs.prepare.outputs.task }}
           VALIDATED_TREE: ${{ needs.preflight.outputs.passed == 'true' && needs.preflight.outputs.tree || needs.recheck.outputs.tree }}
           WORK_RESULT: ${{ ((needs.preflight.result == 'success' && needs.preflight.outputs.passed == 'true') || (needs.recheck.result == 'success' && needs.recheck.outputs.passed == 'true')) && 'success' || (needs.work.result == 'success' && 'preflight_failed' || 'failure') }}
           PATCH: ${{ runner.temp }}/agent-patch/candidate.patch
@@ -795,7 +827,7 @@ jobs:
           GIT_TERMINAL_PROMPT: '0'
         run: python3 automation/agent.py publish
   preflight_failed:
-    needs: [prepare, work, preflight, repair, recheck]
+    needs: [prepare, refresh, work, preflight, repair, recheck]
     if: >-
       always() && !cancelled() && needs.prepare.result == 'success' &&
       needs.work.result == 'success' &&
