@@ -49,6 +49,12 @@ RUN python3 -m venv /home/runner/.venvs/orm-lens \
 COPY --from=github-runner /home/runner/bin /home/runner/bin
 COPY --from=github-runner /home/runner/externals /home/runner/externals
 COPY --from=github-runner /home/runner/config.sh /home/runner/run.sh /home/runner/run-helper.sh.template /home/runner/env.sh /home/runner/safe_sleep.sh /home/runner/
-COPY fleet.py /opt/mrmap-runner/fleet.py
+# COPY preserves donor permissions. Explicitly protect runner binaries and
+# launcher scripts against modification by the job user.
+RUN chown -R root:root /home/runner/bin /home/runner/externals /home/runner/.venvs \
+      /home/runner/config.sh /home/runner/run.sh /home/runner/run-helper.sh.template /home/runner/env.sh /home/runner/safe_sleep.sh \
+ && chmod -R go-w /home/runner/bin /home/runner/externals /home/runner/.venvs \
+      /home/runner/config.sh /home/runner/run.sh /home/runner/run-helper.sh.template /home/runner/env.sh /home/runner/safe_sleep.sh
+COPY --chown=0:0 --chmod=0644 fleet.py /opt/mrmap-runner/fleet.py
 WORKDIR /home/runner
 ENTRYPOINT ["/usr/bin/python3", "-I", "/opt/mrmap-runner/fleet.py", "runner"]

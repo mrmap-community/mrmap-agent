@@ -53,7 +53,7 @@ jobs:
       - name: Check image and Compose
         run: |
           set -eux
-          docker run --rm --user runner --entrypoint /bin/bash mrmap-runner:test -c 'opencode --version; git --version; gh --version; node --version; npm --version; jq --version; python3 --version; test ! -w /home/runner/config.sh'
+          docker run --rm --user runner --entrypoint /bin/bash mrmap-runner:test -ec 'opencode --version; git --version; gh --version; node --version; npm --version; jq --version; python3 --version; id; stat -c "%a %U:%G %n" /home/runner /home/runner/config.sh /home/runner/bin /home/runner/externals; for path in /home/runner/config.sh /home/runner/run.sh /home/runner/env.sh /home/runner/bin /home/runner/externals /opt/mrmap-runner/fleet.py; do if test -w "$path"; then echo "Unexpected writable runner code: $path" >&2; exit 1; fi; done'
           mkdir -p runtime/opencode
           touch runtime/runner.env runtime/registrar.pem runtime/opencode-user.json
           cp .env.example .env

@@ -15,7 +15,10 @@ publishing/administration credentials. GitHub-hosted jobs still validate patches
   No contents, PR or organization write permission. Do not reuse the existing
   controller or publishing app. Administration is powerful; protect the key.
 - Generate a private key, record App client ID and installation ID. Keep the key
-  in runtime/registrar.pem (0600, registrar only). The host is trusted.
+  in runtime/registrar.pem (root-owned 0400 on a conventional rootful Docker
+  host, registrar only). The registrar drops all capabilities, so its mapped
+  UID must own and be able to read the key; check UID mapping on rootless or
+  user-namespace-remapped hosts. The host is trusted.
 - Copy .env.example to .env, set IDs and the tested published image digest.
   Do not put secret values in Git. For a private GHCR image authenticate the
   Docker host with a packages-read credential; do not mount it into runners.
