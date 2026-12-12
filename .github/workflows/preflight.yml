@@ -240,7 +240,9 @@ jobs:
             printf 'Complete per-check logs are available in %s. Read any truncated failing log before making changes; fix every reported source-code error.\n\n' "$INPUT_DIR"
             cat "$INPUT_DIR/diagnostics.txt"
           } > "$work/prompt.txt"
-          : "${AGENT_MODEL:?Set AGENT_MODEL repository variable}"
+          AGENT_MODEL="${MRMAP_RUNNER_REPAIR_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
+          : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
+          printf 'Runner profile: %s; selected model: %s\n' "${RUNNER_PROFILE:-legacy}" "$AGENT_MODEL"
           status=0
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"

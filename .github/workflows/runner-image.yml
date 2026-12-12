@@ -58,6 +58,15 @@ jobs:
           touch runtime/runner.env runtime/registrar.pem runtime/opencode-user.json
           cp .env.example .env
           docker compose config --quiet
+          mkdir -p runtime/kks/opencode runtime/other/opencode
+          for profile in kks other; do
+            cp docker/runner/profile/opencode-user.json.example "runtime/$profile/opencode-user.json"
+            cp docker/runner/profile/runner.env.example "runtime/$profile/runner.env"
+            RUNNER_PROFILE="$profile" RUNNER_CONFIG_DIR="./runtime/$profile" docker compose -p "mrmap-$profile" config --format json > "/tmp/mrmap-$profile.json"
+            jq -e --arg p "$profile" '.services.runner.environment.RUNNER_PROFILE == $p and (.services.runner.volumes | any(.source | strings | endswith("/runtime/"+$p+"/opencode-user.json")))' "/tmp/mrmap-$profile.json"
+          done
+          # A legacy workflow default must not override a pool-specific model.
+          python3 -m unittest discover -s docker/runner -p 'test_model_selection.py'
           export RUNNER_IMAGE=mrmap-runner:test
           export REGISTRAR_APP_CLIENT_ID=Iv1.test REGISTRAR_INSTALLATION_ID=123
           trap 'docker compose down -v' EXIT

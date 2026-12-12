@@ -191,11 +191,21 @@ def runner_name():
     return name
 
 
-def runner():
-    pool = os.environ.get("RUNNER_POOL", "mrmap-agent-pilot")
+def runner_labels(pool, profile, name):
     if pool not in POOLS:
         raise ValueError("Invalid runner pool")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", profile):
+        raise ValueError("Invalid runner profile")
+    if not NAME.fullmatch(name):
+        raise ValueError("Invalid runner name")
+    return (pool, "opencode", name, "mrmap-profile-" + profile)
+
+
+def runner():
+    pool = os.environ.get("RUNNER_POOL", "mrmap-agent-pilot")
+    profile = os.environ.get("RUNNER_PROFILE", "default")
     name = runner_name()
+    labels = runner_labels(pool, profile, name)
     account = pwd.getpwnam("runner")
     child = None
     stopping = False
@@ -255,13 +265,13 @@ def runner():
         code = run_as_runner(
             [HOME + "/config.sh", "--url", "https://github.com/" + REPO,
              "--unattended", "--replace", "--disableupdate", "--name", name,
-             "--labels", ",".join((pool, "opencode", name)), "--work", "_work"],
+             "--labels", ",".join(labels), "--work", "_work"],
             config_env,
         )
         del config_env, token
         if code != 0 or stopping:
             return code
-        print("Registered", name, "pool", pool, flush=True)
+        print("Registered", name, "pool", pool, "profile", profile, flush=True)
         return run_as_runner([HOME + "/run.sh"])
     finally:
         if registration_attempted:

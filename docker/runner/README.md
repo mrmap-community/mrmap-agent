@@ -157,3 +157,57 @@ Keep the MCP version pins synchronized with MrMap's opencode.json and validate
 the actual effective OTA tool inventory/config before cutover. CI tests
 command availability, Python venv and package imports, ORM Lens installation,
 the Playwright MCP CLI and launching a real headless browser as runner.
+
+
+## Multiple independent model profiles
+
+No rebuild and no additional Compose YAML is required. Each pool uses its own
+Compose project, configuration directory, private registrar socket and
+anonymous runner volumes. A registrar instance per project intentionally
+keeps lifecycle operations independent; the same dedicated App key may be
+mounted into each registrar, never the workers.
+
+For each profile copy the three example files from docker/runner/profile/
+into runtime/<profile>/ (remove the .example suffix), and create its
+opencode/ system config directory containing the reviewed common instructions
+and security settings. Set the profile name, config directory, image digest
+and registrar IDs in compose.env; set LLM_BASE_URL, exact served model ID,
+scoped LLM_API_KEY and model selectors in runner.env. The example uses native
+OpenCode {env:...} string substitution and a stable local/coder catalog ID.
+Use your actual model limits in opencode-user.json (numeric context/output
+fields are not string substitutions). For an unauthenticated endpoint omit
+apiKey in JSON. Advanced provider/model/agent/compaction configuration remains
+fully customizable through the per-profile JSON or system configuration.
+Review system config precedence; do not retain conflicting managed provider
+or model definitions. Never put secrets into Git or the registrar env file.
+
+Start e.g. five KKS and three other runners (pilot by default):
+
+~~~sh
+docker compose -p mrmap-kks --env-file runtime/kks/compose.env up -d --scale runner=5
+docker compose -p mrmap-other --env-file runtime/other/compose.env up -d --scale runner=3
+~~~
+
+For each project use the same -p and --env-file on every command, including
+logs, ps, updates and shutdown. Drain before scaling down or changing config.
+No fixed number of profiles or replicas is required. Keep secrets in
+host-only runner.env files; env values are visible to the agent processes
+and Docker administrators. Restrict inference credentials and network access.
+
+All production pools have the normal routing labels and GitHub assigns
+available workers; the controller does not implement weighted or guaranteed
+model routing. The label mrmap-profile-<name> permits targeting a profile
+in smoke tests (use runner_labels ["mrmap-profile-kks"] for one runner).
+A separate pilot pool cannot take production jobs. Smoke role selection tests
+build and repair individually. Model selection precedence per workflow:
+MRMAP_RUNNER_BUILD_MODEL or MRMAP_RUNNER_REPAIR_MODEL, then MRMAP_RUNNER_MODEL,
+then legacy repository defaults. Logs print profile and selected catalog ID,
+not credentials. Agent submodels, compaction and variants remain controlled
+by the profile's OpenCode config. GitHub's AGENT_PARALLEL/AGENT_BATCH still
+limit aggregate dispatch. Separate model-aware scheduling and model
+benchmarks are not implemented by this change.
+
+Before enabling each profile, validate the actual endpoint /v1/models,
+tools capability, selected model and limits in OpenCode, and run a real
+isolated LLM/MCP smoke. The template is not proof every endpoint supports
+tool calls or the configured context length.

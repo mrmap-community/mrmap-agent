@@ -12,6 +12,11 @@ on:
         type: choice
         options: [mrmap-agent, mrmap-agent-pilot]
         default: mrmap-agent
+      model_role:
+        description: Model to exercise from the selected runner profile
+        type: choice
+        options: [build, repair]
+        default: build
       runner_labels:
         description: 'JSON list of unique runner labels; ["opencode"] tests one available runner'
         type: string
@@ -48,9 +53,20 @@ jobs:
       - name: Test OpenCode and LLM
         if: ${{ !inputs.mcp_rollout }}
         env:
-          AGENT_MODEL: ${{ vars.AGENT_MODEL }}
+          AGENT_MODEL: ${{ inputs.model_role == 'repair' && (vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL) || (vars.AGENT_BUILD_MODEL || vars.AGENT_MODEL) }}
+          MODEL_ROLE: ${{ inputs.model_role }}
         run: |
           set -euo pipefail
+          # Runner-local profile overrides repository defaults; legacy runners keep defaults.
+          if [[ "$MODEL_ROLE" == repair ]]; then
+            AGENT_MODEL="${MRMAP_RUNNER_REPAIR_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
+            : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
+            printf 'Runner profile: %s; selected model: %s\n' "${RUNNER_PROFILE:-legacy}" "$AGENT_MODEL"
+          else
+            AGENT_MODEL="${MRMAP_RUNNER_BUILD_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
+            : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
+            printf 'Runner profile: %s; selected model: %s\n' "${RUNNER_PROFILE:-legacy}" "$AGENT_MODEL"
+          fi
 
           tmp=$(mktemp -d "$RUNNER_TEMP/smoke.XXXXXXXX")
           trap 'rm -rf -- "$tmp"' EXIT
@@ -76,9 +92,20 @@ jobs:
       - name: Test delegated MCP session
         if: inputs.mcp_rollout
         env:
-          AGENT_MODEL: ${{ vars.AGENT_MODEL }}
+          AGENT_MODEL: ${{ inputs.model_role == 'repair' && (vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL) || (vars.AGENT_BUILD_MODEL || vars.AGENT_MODEL) }}
+          MODEL_ROLE: ${{ inputs.model_role }}
         run: |
           set -euo pipefail
+          # Runner-local profile overrides repository defaults; legacy runners keep defaults.
+          if [[ "$MODEL_ROLE" == repair ]]; then
+            AGENT_MODEL="${MRMAP_RUNNER_REPAIR_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
+            : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
+            printf 'Runner profile: %s; selected model: %s\n' "${RUNNER_PROFILE:-legacy}" "$AGENT_MODEL"
+          else
+            AGENT_MODEL="${MRMAP_RUNNER_BUILD_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
+            : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
+            printf 'Runner profile: %s; selected model: %s\n' "${RUNNER_PROFILE:-legacy}" "$AGENT_MODEL"
+          fi
           node --version
           npm --version
           npm view @mui/mcp@0.1.11 version

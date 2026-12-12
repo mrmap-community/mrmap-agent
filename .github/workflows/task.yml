@@ -172,7 +172,16 @@ jobs:
             jq 'del(.mcp.servers.github, .mcp.servers.postgres, .mcp.servers.sonarqube)' opencode.json > "$work/opencode.json"
             export OPENCODE_CONFIG="$work/opencode.json"
           fi
-          : "${AGENT_MODEL:?Set AGENT_MODEL repository variable}"
+          # Runner-local profile overrides repository defaults; legacy runners keep defaults.
+          if [[ "$(jq -er '.kind' <<< "$TASK")" == ci || "$(jq -er '.kind' <<< "$TASK")" == conflict ]]; then
+            AGENT_MODEL="${MRMAP_RUNNER_REPAIR_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
+            : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
+            printf 'Runner profile: %s; selected model: %s\n' "${RUNNER_PROFILE:-legacy}" "$AGENT_MODEL"
+          else
+            AGENT_MODEL="${MRMAP_RUNNER_BUILD_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
+            : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
+            printf 'Runner profile: %s; selected model: %s\n' "${RUNNER_PROFILE:-legacy}" "$AGENT_MODEL"
+          fi
           status=0
           # Disable workflow command parsing while streaming untrusted agent output.
           marker=$(cat /proc/sys/kernel/random/uuid)
@@ -483,7 +492,9 @@ jobs:
             jq 'del(.mcp.servers.github, .mcp.servers.postgres, .mcp.servers.sonarqube)' opencode.json > "$work/opencode.json"
             export OPENCODE_CONFIG="$work/opencode.json"
           fi
-          : "${AGENT_MODEL:?Set AGENT_MODEL repository variable}"
+          AGENT_MODEL="${MRMAP_RUNNER_REPAIR_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
+          : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
+          printf 'Runner profile: %s; selected model: %s\n' "${RUNNER_PROFILE:-legacy}" "$AGENT_MODEL"
           status=0
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"

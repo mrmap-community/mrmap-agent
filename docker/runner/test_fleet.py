@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from fleet import GitHub, jwt, runner_name, validate
+from fleet import GitHub, jwt, runner_name, runner_labels, validate
 
 
 class FleetTests(unittest.TestCase):
@@ -24,6 +24,15 @@ class FleetTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate({"action": "remove", "name": bad})
         self.assertEqual(validate({"action": "ping"}), ("ping", None))
+
+    def test_profile_labels(self):
+        name = "mrmap-runner-docker-0123456789ab"
+        self.assertEqual(runner_labels("mrmap-agent", "kks", name),
+                         ("mrmap-agent", "opencode", name, "mrmap-profile-kks"))
+        self.assertNotIn("mrmap-agent", runner_labels("mrmap-agent-pilot", "other", name))
+        for bad in ["", "KKS", "a,b", "a/b", "a" * 41]:
+            with self.assertRaises(ValueError):
+                runner_labels("mrmap-agent", bad, name)
 
     def test_app_token_scope_and_cache(self):
         github = GitHub("Iv1.test", "123")

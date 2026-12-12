@@ -37,19 +37,20 @@ services:
     security_opt: ["no-new-privileges:true"]
     environment:
       RUNNER_POOL: ${RUNNER_POOL:-mrmap-agent-pilot}
+      RUNNER_PROFILE: ${RUNNER_PROFILE:-default}
       OPENCODE_DISABLE_FREE_MODELS: "1"
     env_file:
-      - ./runtime/runner.env
+      - ${RUNNER_CONFIG_DIR:-./runtime}/runner.env
     volumes:
       - registrar_socket:/run/mrmap-registrar:ro
       - type: bind
-        source: ./runtime/opencode
+        source: ${RUNNER_CONFIG_DIR:-./runtime}/opencode
         target: /etc/opencode
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: ./runtime/opencode-user.json
+        source: ${RUNNER_CONFIG_DIR:-./runtime}/opencode-user.json
         target: /home/runner/.config/opencode/opencode.json
         read_only: true
         bind:
@@ -58,6 +59,6 @@ services:
       - /home/runner/.local/share/opencode
 secrets:
   registrar_key:
-    file: ./runtime/registrar.pem
+    file: ${REGISTRAR_KEY_FILE:-./runtime/registrar.pem}
 volumes:
   registrar_socket:
