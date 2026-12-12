@@ -113,6 +113,10 @@ jobs:
             echo "Refusing delegated execution with an authenticated GitHub CLI." >&2
             exit 1
           fi
+          if [[ -n "${MUI_RECIPES_API_KEY:-}" ]]; then
+            echo "Refusing delegated execution with a MUI code-generation credential." >&2
+            exit 1
+          fi
           work=$(mktemp -d "$RUNNER_TEMP/mcp-rollout.XXXXXXXX")
           trap 'rm -rf -- "$work"' EXIT
           git init -q "$work/repo"
@@ -123,6 +127,6 @@ jobs:
           export OPENCODE_CONFIG="$work/opencode.json"
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"
-          opencode run --standalone --auto --model "$AGENT_MODEL" 'Do not edit files, run shell commands, use memory, or call credential-bearing tools. Inspect the available tool catalog for GitHub, postgres and sonarqube MCP tools; report any present without invoking them. Actually call Context7 resolve-library-id and query-docs for Django 6.0 select_related, and mui-mcp useMuiDocs and fetchDocs for Button. Retry documentation calls once if needed. Load the exact react-admin skill. Report actual results, documentation versions and catalog limitations. Print MCP_ROLLOUT_OK on its own line only if all three documentation checks succeed and no credential-bearing MCP tools are visible. If the catalog cannot be inspected, report that limitation instead of claiming isolation.' 2>&1 | tee "$work/smoke.log"
+          opencode run --standalone --auto --model "$AGENT_MODEL" 'Do not edit files, run shell commands, use memory, or invoke prohibited tools. Enumerate the tool catalog after all MCP servers have loaded. The explicitly prohibited tools are every GitHub, postgres and sonarqube MCP tool, and mui-mcp.generateReactCode. Verify these are absent, without invoking them. Playwright and ORM Lens are permitted; their capability descriptions alone are not evidence of configured credentials. Actually call Context7 resolve-library-id and query-docs for Django 6.0 select_related, and mui-mcp useMuiDocs and fetchDocs for Button. Retry documentation calls once if needed. Load the exact react-admin skill. Recheck the catalog after the calls, including any late tool catalog updates. Report actual results, documentation versions and catalog limitations. Print MCP_ROLLOUT_OK on its own line only if all three documentation checks succeed and none of the explicitly prohibited tools are visible. If the catalog cannot be inspected or any prohibited tool is visible, report that limitation and do not print the marker.' 2>&1 | tee "$work/smoke.log"
           echo "::$marker::"
           grep -Eq '^MCP_ROLLOUT_OK[[:space:]]*$' "$work/smoke.log"

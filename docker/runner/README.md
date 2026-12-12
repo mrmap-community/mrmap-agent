@@ -184,6 +184,19 @@ fully customizable through the per-profile JSON or system configuration.
 Review system config precedence; do not retain conflicting managed provider
 or model definitions. Never put secrets into Git or the registrar env file.
 
+Copy `docker/runner/profile/opencode-system.json.example` to
+`runtime/<profile>/opencode/opencode.json` (merge its rules if that file
+already exists). This OpenCode V2 system config is mounted read-only and
+denies GitHub, Postgres and SonarQube MCP servers plus the MUI Recipes
+`generateReactCode` tool. Its explicit tool permission hides the codegen
+tool while the policy denies invocation; keep MUI documentation tools
+enabled. Do not configure `MUI_RECIPES_API_KEY` in delegated profiles.
+These policies are defense in depth, not an OS/network sandbox. Drain the
+pool before changing configuration and validate the actual tool catalog in
+a new smoke session. Apply equivalent rules to any remaining legacy workers.
+The smoke marker is an agent-reported integration check, not an independent
+security attestation.
+
 Start e.g. five provider-a and three provider-b runners (pilot by default):
 
 ~~~sh

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    {
+      "action": "mui-mcp_generateReactCode",
+      "resource": "*",
+      "effect": "deny"
+    }
+  ],
+  "policies": [
+    {
+      "action": "mcp.use",
+      "resource": "github",
+      "effect": "deny"
+    },
+    {
+      "action": "mcp.use",
+      "resource": "postgres",
+      "effect": "deny"
+    },
+    {
+      "action": "mcp.use",
+      "resource": "sonarqube",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "mui-mcp_generateReactCode:*",
+      "effect": "deny"
+    }
+  ]
+}
