@@ -28,6 +28,7 @@ services:
     restart: unless-stopped
     scale: 1
     stop_grace_period: 2m
+    shm_size: 256m
     depends_on:
       registrar:
         condition: service_healthy

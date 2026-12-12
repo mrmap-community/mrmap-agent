@@ -129,3 +129,31 @@ Rollback: disable dispatch, drain the fleet, stop Docker runners with
 docker compose stop runner, restart the unchanged legacy Supervisor workers,
 verify registration and restore the old concurrency/dispatch settings. The
 existing production workflow routing and trusted patch boundary are unchanged.
+
+
+## Development tooling contract
+
+The runner is a development/analysis worker, not a second application stack.
+It includes Git, gh (unauthenticated), Bash, curl, jq, ripgrep, standard
+filesystem/process/archive tools, Python 3 with pip/venv, PyYAML/lxml, Node/npm/npx,
+gettext, make, shellcheck, the pinned ORM Lens MCP virtualenv at
+~/.venvs/orm-lens, pinned MUI and Playwright MCP packages and Chromium with
+its OS dependencies. Browser files are shared through immutable image layers;
+the MCP defaults to Chromium via PLAYWRIGHT_MCP_BROWSER. Remote Context7 and
+project skills remain project/config driven and need the actual OTA smoke.
+
+MrMap's backend and frontend production-matching toolchains (currently
+Python 3.15/Alpine with GDAL/GEOS/PostGIS and Node 26/Alpine) and full Django,
+Behave, Vitest, migration/lint and translation validation still run in the
+existing trusted GitHub-hosted Docker jobs. Do not equate the agent's Python
+or Node version with the project's runtime; project dependencies are not
+globally installed in the runner. No host Docker socket, authenticated gh,
+database credentials or publishing keys. The agent can run offline scripts,
+static analysis and browser checks against explicitly reachable test targets.
+A fully local MrMap stack would need separately isolated infrastructure and
+is outside this fleet's security boundary.
+
+Keep the MCP version pins synchronized with MrMap's opencode.json and validate
+the actual effective OTA tool inventory/config before cutover. CI tests
+command availability, Python venv and package imports, ORM Lens installation,
+the Playwright MCP CLI and launching a real headless browser as runner.

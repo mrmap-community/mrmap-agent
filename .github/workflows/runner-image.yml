@@ -32,6 +32,24 @@ jobs:
             test ! -e /home/runner/k8s
             test ! -e /home/runner/k8s-novolume
           '
+      - name: Verify development tools and actual browser execution
+        run: |
+          set -euo pipefail
+          docker run --rm --shm-size=256m --user runner --entrypoint /bin/bash mrmap-runner:test -ec '
+            for tool in git gh jq rg curl bash python3 pip3 node npm npx make patch diff file find ps shellcheck msgfmt msgmerge xgettext; do
+              command -v "$tool"
+            done
+            python3 -c "import yaml, lxml.etree"
+            tmp=$(mktemp -d)
+            python3 -m venv "$tmp/venv"
+            "$tmp/venv/bin/python" -m pip --version
+            rm -rf "$tmp"
+            test -x "$HOME/.venvs/orm-lens/bin/orm-lens-mcp"
+            "$HOME/.venvs/orm-lens/bin/python" -c "from importlib.metadata import version; assert version(\"orm-lens\")==\"1.18.0\""
+            timeout 60s npx -y @playwright/mcp@0.0.85 --help
+            npm list -g --depth=0
+            node -e "const {chromium}=require(require.resolve(\"playwright\",{paths:[process.argv[1]]})); (async()=>{const browser=await chromium.launch({headless:true}); try {const page=await browser.newPage(); await page.goto(\"data:text/html,<title>MRMAP_OK</title>\"); if(await page.title()!==\"MRMAP_OK\")throw Error(\"Browser smoke failed\");} finally {await browser.close()}})().catch(e=>{console.error(e);process.exit(1)})" "$(npm root -g)/@playwright/mcp"
+          '
       - name: Check image and Compose
         run: |
           set -eux

@@ -7,19 +7,26 @@ FROM ghcr.io/actions/actions-runner:2.339.0@sha256:10b27a808cadac719f97ba54e0aad
 # Docker CLI, buildx, Kubernetes hooks or upstream sudo/administration tools.
 FROM mcr.microsoft.com/dotnet/runtime-deps:8.0-noble
 ARG OPENCODE_VERSION=2.5.1
+# Match the pinned MCP versions in MrMap develop's opencode.json.
+ARG ORMLENS_VERSION=1.18.0
+ARG PLAYWRIGHT_MCP_VERSION=0.0.85
+ARG MUI_MCP_VERSION=0.1.11
 ENV DEBIAN_FRONTEND=noninteractive \
     HOME=/home/runner \
     ImageOS=ubuntu24 \
     RUNNER_MANUALLY_TRAP_SIG=1 \
     ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=1 \
     RUNNER_TOOL_CACHE=/opt/hostedtoolcache \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/mrmap-browsers \
+    PLAYWRIGHT_MCP_BROWSER=chromium \
     ACTIONS_RUNNER_RETURN_VERSION_DEPRECATED_EXIT_CODE=1
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -sf /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
  && apt-get update \
- && apt-get install -y --no-install-recommends bash passwd python3 openssl git gh jq curl ripgrep ca-certificates libatomic1 unzip tar gzip xz-utils \
+ && apt-get install -y --no-install-recommends bash passwd python3 python3-pip python3-venv python3-yaml python3-lxml openssl git gh jq curl ripgrep ca-certificates libatomic1 unzip tar gzip xz-utils \
+      gettext patch diffutils file findutils procps make shellcheck \
  && rm -rf /var/lib/apt/lists/* \
  && npm install --global "@opencode/cli@${OPENCODE_VERSION}" \
  && opencode --version \
@@ -29,6 +36,15 @@ RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && chown runner:runner /home/runner/.local /home/runner/.local/share /home/runner/.config \
  && install -d -o runner -g runner /opt/hostedtoolcache \
  && install -d -m 0700 /run/mrmap-registrar
+# Static ORM analysis and browser MCP use the same paths/versions as MrMap.
+# Browser binaries live in shared immutable image layers, not a per-runner cache.
+RUN python3 -m venv /home/runner/.venvs/orm-lens \
+ && /home/runner/.venvs/orm-lens/bin/pip install --no-cache-dir "orm-lens[mcp]==${ORMLENS_VERSION}" \
+ && npm install --global --no-audit --no-fund "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "@mui/mcp@${MUI_MCP_VERSION}" \
+ && pwcli="$(node -p "require('path').join(require('path').dirname(require.resolve('playwright/package.json',{paths:[process.argv[1]]})),'cli.js')" "$(npm root -g)/@playwright/mcp")" \
+ && node "$pwcli" install --with-deps chromium \
+ && chmod -R a+rX /opt/mrmap-browsers \
+ && rm -rf /var/lib/apt/lists/* /root/.npm /home/runner/.npm
 COPY --from=github-runner /home/runner/bin /home/runner/bin
 COPY --from=github-runner /home/runner/externals /home/runner/externals
 COPY --from=github-runner /home/runner/config.sh /home/runner/run.sh /home/runner/run-helper.sh.template /home/runner/env.sh /home/runner/safe_sleep.sh /home/runner/
