@@ -317,19 +317,15 @@ class PullRequestTitle(unittest.TestCase):
             patch_file = Path(work) / 'candidate.patch'
             patch_file.write_text('test patch')
             with patch.dict(os.environ, {'TASK': json.dumps(task), 'WORK_RESULT': 'success',
-                                        'PATCH': str(patch_file)}), \
+                                        'PATCH': str(patch_file), 'VALIDATED_TREE': 'b' * 40}), \
                     patch.object(agent, 'candidate', return_value=task), \
                     patch.object(agent, 'api', side_effect=[issue, {'html_url': 'https://example.test/pr'}]) as api, \
-                    patch.object(agent, 'git', return_value=b'backend/example.py\0'):
+                    patch.object(agent, 'git', side_effect=lambda *args, **kwargs: (b'b' * 40 + b'\n' if args[0] == 'write-tree' else b'backend/example.py\0')):
                 agent.publish()
             path, data = api.call_args.args
             self.assertEqual(path, 'pulls')
             self.assertEqual(data['title'], title)
             self.assertTrue(data['body'].startswith('Closes #7\n'))
-
-
-if __name__ == '__main__':
-    unittest.main()
 
 
 class RefreshTask(unittest.TestCase):
@@ -366,3 +362,7 @@ class RefreshTask(unittest.TestCase):
         with patch.object(agent, 'candidate', return_value={**task, 'sha': 'b' * 40}):
             with self.assertRaises(ValueError):
                 agent.refresh_task(task)
+
+
+if __name__ == '__main__':
+    unittest.main()
