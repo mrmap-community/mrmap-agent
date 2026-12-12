@@ -1,0 +1,266 @@
+# Docker runner fleet — pilot, not yet deployed
+
+A single Compose runner service scales horizontally. The registrar holds a
+dedicated GitHub App key and calls only repository runner endpoints. Its
+root-only Unix socket is not exposed over TCP; the root bootstrap switches to
+the unprivileged runner user for registration and every job. Do not enable
+privileged mode, mount the Docker socket, enable sudo, or give agent jobs
+publishing/administration credentials. GitHub-hosted jobs still validate patches.
+
+## One-time provisioning
+
+- Create a dedicated GitHub App installed ONLY on the private repository
+  mrmap-community/mrmap-agent; Repository permissions: Administration: read &
+  write (required by GitHub for runner registration/removal), Metadata: read.
+  No contents, PR or organization write permission. Do not reuse the existing
+  controller or publishing app. Administration is powerful; protect the key.
+- Generate a private key, record App client ID and installation ID. Keep the key
+  in runtime/registrar.pem (root-owned 0400 on a conventional rootful Docker
+  host, registrar only). The registrar drops all capabilities, so its mapped
+  UID must own and be able to read the key; check UID mapping on rootless or
+  user-namespace-remapped hosts. The host is trusted.
+- Copy .env.example to .env, set IDs and the tested published image digest.
+  Do not put secret values in Git. For a private GHCR image authenticate the
+  Docker host with a packages-read credential; do not mount it into runners.
+- Create runtime/opencode/ from the effective **delegated** /etc/opencode
+  configuration (including local agent instructions), and runtime/opencode-user.json
+  from one representative runner's user config. Compare all five legacy
+  profiles first; preserve build/repair/compaction model settings and
+  instructions. Do not blindly copy the host administrator's config, auth
+  stores, GitHub login, credential-bearing MCPs or shell history. Disable
+  credential-bearing GitHub/Postgres/SonarQube and other privileged MCPs in
+  every merged configuration layer. Preserve documentation MCPs and project
+  skills. Remove unnecessary absolute /home/runner01 paths; use /home/runner
+  or /etc/opencode. Keep version updates disabled in the shared config.
+- Create runtime/runner.env (can be empty) with only required vLLM/provider and
+  proxy settings. Inference credentials must be scoped to inference; agent
+  jobs can read them. Host config must be readable by the image's runner UID,
+  but never world-readable if secret-bearing. Preserve host-only permissions.
+- Bind sources are resolved on the Docker daemon host, not necessarily the
+  Docker client environment. Verify paths and vLLM/DNS/proxy access from the new
+  network. No incoming network connections are required.
+
+## Pilot
+
+Start one runner with the default pool mrmap-agent-pilot. The production
+workflows require mrmap-agent; the pilot does not carry that label.
+
+~~~sh
+docker compose pull
+docker compose up -d --scale runner=1
+docker compose ps
+docker compose logs runner
+~~~
+
+Find the unique name/label (mrmap-runner-docker- plus the default container
+hostname) in the logs and in repository Settings > Actions > Runners. Run
+Test Agent Setup with pool mrmap-agent-pilot, runner_labels a JSON array
+containing that name, first with mcp_rollout false then true. The default
+["opencode"] tests one available runner; to test all N use the unique labels
+for each replica, not N copies of the common label. Legacy labels runner01
+through runner05 still work in the production pool.
+
+Before production, verify no privileged MCP or authenticated gh CLI is
+visible, OpenCode model/profile context settings and instructions match the existing installation,
+documentation MCP/skills smoke passes, and the runner user cannot access
+the registrar socket, key, Docker daemon or sudo. Verify two replicas have
+different names/cache/state. Test normal restart, down, scale-up and stale
+registration recovery. The draft must not be merged based on mocks alone.
+
+## Cutover and daily operation
+
+After a successful pilot and explicit operator approval, pause dispatch by
+setting AGENT_ENABLED=false. Also stop manual dispatches and wait for all
+active AND queued/waiting controller work to finish or explicitly cancel
+queued work. Existing batch runs can still enqueue matrix jobs. Verify each
+runner is idle in GitHub Settings and all relevant workflow runs are drained;
+Compose itself is not job-aware. Do not stop or recreate busy runners.
+
+Stop only the legacy Supervisor runner processes after recording their
+configuration; leave legacy accounts and state intact as a rollback option.
+Set RUNNER_POOL=mrmap-agent in .env, then recreate the Docker fleet:
+
+~~~sh
+docker compose up -d --scale runner=5
+docker compose ps
+docker compose logs -f runner
+~~~
+
+Verify registration, then manually dispatch one approved MrMap issue and check
+patch/validation/repair/publish end-to-end before re-enabling automatic dispatch.
+Scale up with docker compose up -d --scale runner=X. For scale-down, image or
+configuration changes, drain first as above. Explicitly repeat --scale runner=X
+on up; the Compose default is ONE pilot instance, not the previous fleet size.
+AGENT_PARALLEL limits matrix concurrency; AGENT_BATCH limits discovered tasks
+(default 10, controller caps at 20). Adjust these only after measuring the
+configured inference endpoints; increasing containers alone may not increase throughput.
+
+The dashboard reports active assignments without pretending to know total
+registered capacity; Project 3 stores the new runner name in its text field.
+The five legacy runner issue labels are retained only for reconciliation,
+not expanded into unbounded labels for Docker identities.
+
+## State, updates and rollback
+
+Each replica owns anonymous cache and OpenCode data volumes. They survive
+ordinary restart and Compose recreation, but down/scale-down may orphan them;
+anonymous volumes are not automatically attached to a later up. Record IDs
+with docker inspect, back up relevant state separately and avoid down -v.
+The Git cache is rebuildable. Runner registration is rebuilt for the same
+container hostname on start; a replacement has a new name. The registrar
+normally deletes the exact idle registration on stop; if termination is
+abrupt or GitHub reports busy, manually inspect offline stale entries and
+delete only confirmed inactive Docker runners. Never delete legacy entries
+as part of automated cleanup.
+
+Image CI builds on GitHub-hosted runners and publishes commit SHA tags from
+main only. Pin the resulting digest in .env. To update, drain and use
+docker compose pull followed by docker compose up -d --scale runner=X.
+Runner auto-update is disabled: keep the base digest current within GitHub's
+supported update window. OpenCode and Node versions are pinned in Dockerfile. The final image uses the
+same Ubuntu/.NET runtime-deps family as the official runner and copies only its
+runner binaries, bundled action runtimes and required scripts. Node Bookworm is
+a donor stage only. Docker CLI, buildx, Kubernetes hooks and sudo are not shipped.
+CI records local uncompressed image size and checks the runner executable.
+Update centrally after regression tests. The .NET runtime base tag, Node image
+tag, apt dependencies and transitive npm resolution still need digest/lock
+review for full bit-for-bit reproducibility. Runtime config is read-only to jobs; changes
+require controlled restart. Persist/backup runtime config and credentials
+securely, not in GHCR.
+
+Rollback: disable dispatch, drain the fleet, stop Docker runners with
+docker compose stop runner, restart the unchanged legacy Supervisor workers,
+verify registration and restore the old concurrency/dispatch settings. The
+existing production workflow routing and trusted patch boundary are unchanged.
+
+
+## Development tooling contract
+
+The runner is a development/analysis worker, not a second application stack.
+It includes Git, gh (unauthenticated), Bash, curl, jq, ripgrep, standard
+filesystem/process/archive tools, Python 3 with pip/venv, PyYAML/lxml, Node/npm/npx,
+gettext, make, shellcheck, the pinned ORM Lens MCP virtualenv at
+~/.venvs/orm-lens, pinned MUI and Playwright MCP packages and Chromium with
+its OS dependencies. Browser files are shared through immutable image layers;
+the MCP defaults to Chromium via PLAYWRIGHT_MCP_BROWSER. Remote Context7 and
+project skills remain project/config driven and need the actual deployment smoke.
+
+MrMap's backend and frontend production-matching toolchains (currently
+Python 3.15/Alpine with GDAL/GEOS/PostGIS and Node 26/Alpine) and full Django,
+Behave, Vitest, migration/lint and translation validation still run in the
+existing trusted GitHub-hosted Docker jobs. Do not equate the agent's Python
+or Node version with the project's runtime; project dependencies are not
+globally installed in the runner. No host Docker socket, authenticated gh,
+database credentials or publishing keys. The agent can run offline scripts,
+static analysis and browser checks against explicitly reachable test targets.
+A fully local MrMap stack would need separately isolated infrastructure and
+is outside this fleet's security boundary.
+
+Keep the MCP version pins synchronized with MrMap's opencode.json and validate
+the actual effective legacy tool inventory/config before cutover. CI tests
+command availability, Python venv and package imports, ORM Lens installation,
+the Playwright MCP CLI and launching a real headless browser as runner.
+
+
+## Multiple independent model profiles
+
+No rebuild and no additional Compose YAML is required. Each pool uses its own
+Compose project, configuration directory, private registrar socket and
+anonymous runner volumes. A registrar instance per project intentionally
+keeps lifecycle operations independent; the same dedicated App key may be
+mounted into each registrar, never the workers.
+
+For each profile copy the three example files from docker/runner/profile/
+into runtime/<profile>/ (remove the .example suffix), and create its
+opencode/ system config directory containing the reviewed common instructions
+and security settings. Set the profile name, config directory, image digest
+and registrar IDs in compose.env; set LLM_BASE_URL, exact served model ID,
+scoped LLM_API_KEY and model selectors in runner.env. The example uses native
+OpenCode {env:...} string substitution and a stable local/coder catalog ID.
+Use your actual model limits in opencode-user.json (numeric context/output
+fields are not string substitutions). For an unauthenticated endpoint omit
+apiKey in JSON. Advanced provider/model/agent/compaction configuration remains
+fully customizable through the per-profile JSON or system configuration.
+Review system config precedence; do not retain conflicting managed provider
+or model definitions. Never put secrets into Git or the registrar env file.
+
+Copy `docker/runner/profile/opencode-system.json.example` to
+`runtime/<profile>/opencode/opencode.json` (merge its rules if that file
+already exists). This OpenCode V2 system config is mounted read-only and
+denies GitHub, Postgres and SonarQube MCP servers plus the MUI Recipes
+`generateReactCode` tool. Its explicit tool permission hides the codegen
+tool while the policy denies invocation; keep MUI documentation tools
+enabled. Do not configure `MUI_RECIPES_API_KEY` in delegated profiles.
+The mounted system directory must be traversable by UID 1001 and the
+secret-free policy and instructions readable (directory 0755, files 0644).
+Verify inside each runner as UID 1001; never relax credential-file modes.
+Production Docker work and both repair paths fail closed if the required
+system policy rules are missing, unreadable or writable by the job user.
+A matching file is a configuration check, not proof of enforcement.
+These policies are defense in depth, not an OS/network sandbox. Drain the
+pool before changing configuration and validate the actual tool catalog in
+a new smoke session. Apply equivalent rules to any remaining legacy workers.
+The smoke marker is an agent-reported integration check, not an independent
+security attestation. Persistent workers share the runner account, local
+session/cache state and inference credentials between jobs on that worker.
+Use only trusted, maintainer-approved tasks and controlled workflow access;
+do not schedule untrusted PR workflows or treat the worker as an adversarial
+multi-tenant sandbox. Restrict its network access to needed services.
+
+Start e.g. five provider-a and three provider-b runners (pilot by default):
+
+~~~sh
+docker compose -p mrmap-provider-a --env-file runtime/provider-a/compose.env up -d --scale runner=5
+docker compose -p mrmap-provider-b --env-file runtime/provider-b/compose.env up -d --scale runner=3
+~~~
+
+For each project use the same -p and --env-file on every command, including
+logs, ps, updates and shutdown. Drain before scaling down or changing config.
+No fixed number of profiles or replicas is required. Keep secrets in
+host-only runner.env files; env values are visible to the agent processes
+and Docker administrators. Restrict inference credentials and network access.
+
+All production pools have the normal routing labels and GitHub assigns
+available workers; the controller does not implement weighted or guaranteed
+model routing. The label mrmap-profile-<name> permits targeting a profile
+in smoke tests (use runner_labels ["mrmap-profile-provider-a"] for one runner).
+A separate pilot pool cannot take production jobs. Smoke role selection tests
+build and repair individually. Model selection precedence per workflow:
+MRMAP_RUNNER_BUILD_MODEL or MRMAP_RUNNER_REPAIR_MODEL, then MRMAP_RUNNER_MODEL,
+then legacy repository defaults. Logs print profile and selected catalog ID,
+not credentials. Agent submodels, compaction and variants remain controlled
+by the profile's OpenCode config. GitHub's AGENT_PARALLEL/AGENT_BATCH still
+limit aggregate dispatch. Separate model-aware scheduling and model
+benchmarks are not implemented by this change.
+
+Before enabling each profile, validate the actual endpoint /v1/models,
+tools capability, selected model and limits in OpenCode, and run a real
+isolated LLM/MCP smoke. The template is not proof every endpoint supports
+tool calls or the configured context length.
+
+## Isolated eight-worker development benchmark
+
+The existing Test Agent Setup workflow also accepts development_load=true
+and load_profile=<profile>. This always routes to mrmap-agent-pilot,
+ignores the production queue and AGENT_PARALLEL, and runs eight distinct
+Python repair exercises concurrently (maximum eight jobs). Use eight idle
+pilot workers with the selected profile label. The fixed public MrMap
+revision is exported into separate disposable repositories; each exercise
+removes one existing function body, proves the original tests pass and the
+regression fails, then asks OpenCode to reconstruct the implementation.
+The final gate requires a successful agent exit, the unchanged baseline
+commit, exactly the intended source-file change and a passing original test
+suite. Nothing is pushed to MrMap and no publishing job or app token is used.
+
+~~~sh
+gh workflow run smoke.yml --repo mrmap-community/mrmap-agent \
+  --ref infra/docker-runner-fleet -f development_load=true -f load_profile=provider-a
+~~~
+
+Compare success counts, elapsed times, individual lifetime memory peaks and
+host cgroup deltas (memory.events, memory.pressure, swap) before and after the
+run. The test exercises real source-code edits with deterministic acceptance,
+but the seeded regressions are not current production issues. The standalone
+Python tooling does not exercise the complete Django/React dependency stacks,
+sustained browser sessions or force compaction. These results are a pilot
+capacity signal, not a proof of maximum resource requirements.

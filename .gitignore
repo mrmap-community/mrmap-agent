@@ -1,0 +1,5 @@
+
+# Host-only runner configuration and credentials
+.env
+runtime/
+__pycache__/

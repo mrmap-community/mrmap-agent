@@ -167,12 +167,35 @@ jobs:
             echo "Refusing delegated execution with an authenticated GitHub CLI." >&2
             exit 1
           fi
+          # Refuse misconfigured Docker profiles before delegated execution.
+          if [[ -n "${MUI_RECIPES_API_KEY:-}" ]]; then
+            echo "Refusing delegated execution with a MUI code-generation credential." >&2
+            exit 1
+          fi
+          if [[ "${RUNNER_POOL:-}" == mrmap-agent ]]; then
+            test "$(id -u)" -eq 1001
+            test -r /etc/opencode/opencode.json
+            test ! -w /etc/opencode/opencode.json
+            test ! -w /etc/opencode
+            test ! -r /run/secrets/registrar_key
+            test ! -S /var/run/docker.sock
+            jq -e 'any(.permissions[]?; .action == "mui-mcp_generateReactCode" and .resource == "*" and .effect == "deny") and ([.policies[]? | select(.action == "mcp.use" and .effect == "deny") | .resource] | contains(["github", "postgres", "sonarqube"])) and any(.policies[]?; .action == "tool.use" and .resource == "mui-mcp_generateReactCode:*" and .effect == "deny")' /etc/opencode/opencode.json >/dev/null
+          fi
           # Exclude credential-bearing project MCPs from delegated sessions.
           if [[ -f opencode.json ]]; then
             jq 'del(.mcp.servers.github, .mcp.servers.postgres, .mcp.servers.sonarqube)' opencode.json > "$work/opencode.json"
             export OPENCODE_CONFIG="$work/opencode.json"
           fi
-          : "${AGENT_MODEL:?Set AGENT_MODEL repository variable}"
+          # Runner-local profile overrides repository defaults; legacy runners keep defaults.
+          if [[ "$(jq -er '.kind' <<< "$TASK")" == ci || "$(jq -er '.kind' <<< "$TASK")" == conflict ]]; then
+            AGENT_MODEL="${MRMAP_RUNNER_REPAIR_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
+            : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
+            printf 'Runner profile: %s; selected model: %s\n' "${RUNNER_PROFILE:-legacy}" "$AGENT_MODEL"
+          else
+            AGENT_MODEL="${MRMAP_RUNNER_BUILD_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
+            : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
+            printf 'Runner profile: %s; selected model: %s\n' "${RUNNER_PROFILE:-legacy}" "$AGENT_MODEL"
+          fi
           status=0
           # Disable workflow command parsing while streaming untrusted agent output.
           marker=$(cat /proc/sys/kernel/random/uuid)
@@ -478,12 +501,28 @@ jobs:
             echo "Refusing delegated execution with an authenticated GitHub CLI." >&2
             exit 1
           fi
+          # Refuse misconfigured Docker profiles before delegated execution.
+          if [[ -n "${MUI_RECIPES_API_KEY:-}" ]]; then
+            echo "Refusing delegated execution with a MUI code-generation credential." >&2
+            exit 1
+          fi
+          if [[ "${RUNNER_POOL:-}" == mrmap-agent ]]; then
+            test "$(id -u)" -eq 1001
+            test -r /etc/opencode/opencode.json
+            test ! -w /etc/opencode/opencode.json
+            test ! -w /etc/opencode
+            test ! -r /run/secrets/registrar_key
+            test ! -S /var/run/docker.sock
+            jq -e 'any(.permissions[]?; .action == "mui-mcp_generateReactCode" and .resource == "*" and .effect == "deny") and ([.policies[]? | select(.action == "mcp.use" and .effect == "deny") | .resource] | contains(["github", "postgres", "sonarqube"])) and any(.policies[]?; .action == "tool.use" and .resource == "mui-mcp_generateReactCode:*" and .effect == "deny")' /etc/opencode/opencode.json >/dev/null
+          fi
           # Exclude credential-bearing project MCPs from delegated sessions.
           if [[ -f opencode.json ]]; then
             jq 'del(.mcp.servers.github, .mcp.servers.postgres, .mcp.servers.sonarqube)' opencode.json > "$work/opencode.json"
             export OPENCODE_CONFIG="$work/opencode.json"
           fi
-          : "${AGENT_MODEL:?Set AGENT_MODEL repository variable}"
+          AGENT_MODEL="${MRMAP_RUNNER_REPAIR_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
+          : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
+          printf 'Runner profile: %s; selected model: %s\n' "${RUNNER_PROFILE:-legacy}" "$AGENT_MODEL"
           status=0
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"

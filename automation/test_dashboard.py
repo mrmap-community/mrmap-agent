@@ -2,7 +2,7 @@ import datetime as dt
 import unittest
 from unittest.mock import patch
 
-from dashboard import MARKER, RUNNERS, cell, elapsed, main, render, snapshot
+from dashboard import MARKER, cell, elapsed, main, render, snapshot
 from status import current_job_link
 
 NOW = dt.datetime(2026, 12, 10, 7, 40, tzinfo=dt.timezone.utc)
@@ -36,16 +36,22 @@ class DashboardTests(unittest.TestCase):
         self.assertIn(1281, tasks)
         body = render(runs, issues, NOW)
         self.assertTrue(body.startswith(MARKER))
-        self.assertIn('2 / 5 runners assigned', body)
+        self.assertIn('2 runners with active controller jobs', body)
         self.assertIn('Systemtest', body)
         self.assertIn('Run OpenCode', body)
         self.assertIn('6m', body)
         self.assertIn('/actions/runs/42/job/43', body)
-        self.assertIn('mrmap-runner-03 | ⚪ Unassigned / unknown', body)
+        self.assertNotIn('mrmap-runner-03 |', body)
         self.assertIn('Approved without a visible active run (1)', body)
         self.assertIn('Attention (2)', body)
         self.assertIn('validating', body)
         self.assertIn('queued', body)
+
+    def test_docker_runner(self):
+        docker = dict(WORK, runner_name='mrmap-runner-docker-0123456789ab')
+        assignments, _ = snapshot([(RUN, [docker, HOSTED])])
+        self.assertEqual(set(assignments), {'mrmap-runner-docker-0123456789ab'})
+        self.assertIn('mrmap-runner-docker-0123456789ab', render([(RUN, [docker])], {}, NOW))
 
     def test_direct_and_other_jobs(self):
         direct = {'id': 50, 'display_title': 'Process issue #9'}
@@ -57,9 +63,8 @@ class DashboardTests(unittest.TestCase):
 
     def test_empty_snapshot_does_not_claim_idle(self):
         body = render([], {}, NOW)
-        self.assertIn('0 / 5 runners assigned', body)
-        self.assertEqual(body.count('⚪ Unassigned / unknown'), len(RUNNERS))
-        self.assertIn('does not prove', body)
+        self.assertIn('0 runners with active controller jobs', body)
+        self.assertIn('Capacity and idle/online status are unknown', body)
 
     def test_untrusted_text(self):
         escaped = cell('@someone | [x](bad) <script> & #1\nnext')

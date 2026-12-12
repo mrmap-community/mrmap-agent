@@ -7,6 +7,10 @@ class StatusTests(unittest.TestCase):
     def test_running_runner(self):
         self.assertEqual(phase_of({'work': {'status': 'in_progress', 'runner_name': 'mrmap-runner-04'}}), ('working', 'mrmap-runner-04'))
 
+    def test_running_docker_runner(self):
+        name = 'mrmap-runner-docker-0123456789ab'
+        self.assertEqual(phase_of({'work': {'status': 'in_progress', 'runner_name': name}}), ('working', name))
+
     def test_hosted_not_runner(self):
         self.assertEqual(phase_of({'preflight': {'status': 'in_progress', 'runner_name': 'GitHub Actions 1'}}), ('validating', ''))
 
