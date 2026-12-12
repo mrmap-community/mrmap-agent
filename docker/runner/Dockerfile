@@ -29,7 +29,7 @@ RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
       gettext patch diffutils file findutils procps make shellcheck \
  && rm -rf /var/lib/apt/lists/* \
  && npm install --global "@opencode/cli@${OPENCODE_VERSION}" \
- && opencode --version \
+ && HOME=/root opencode --version \
  && useradd --uid 1001 --user-group --home-dir /home/runner --shell /bin/bash runner \
  && install -d -o root -g runner -m 1775 /home/runner \
  && install -d -o runner -g runner /home/runner/.cache /home/runner/.local/share/opencode /home/runner/.config/opencode /home/runner/_work /home/runner/_diag \
@@ -44,6 +44,7 @@ RUN python3 -m venv /home/runner/.venvs/orm-lens \
  && pwcli="$(node -p "require('path').join(require('path').dirname(require.resolve('playwright/package.json',{paths:[process.argv[1]]})),'cli.js')" "$(npm root -g)/@playwright/mcp")" \
  && node "$pwcli" install --with-deps chromium \
  && chmod -R a+rX /opt/mrmap-browsers \
+ && chown -R runner:runner /home/runner/.cache /home/runner/.local /home/runner/.config \
  && rm -rf /var/lib/apt/lists/* /root/.npm /home/runner/.npm
 COPY --from=github-runner /home/runner/bin /home/runner/bin
 COPY --from=github-runner /home/runner/externals /home/runner/externals
