@@ -367,6 +367,24 @@ def prepare(n):
     print(f"Prepared {task['kind']} for #{n}")
 
 
+def refresh_task(task):
+    """Refresh only a new task's base, never its authorization or scope."""
+    current = candidate(task['issue'])
+    if current == task:
+        return task
+    if (task['kind'] != 'new' or current is None
+            or current != {**task, 'sha': current['sha']}):
+        raise ValueError('Task changed since preparation')
+    comparison = api(f"compare/{task['sha']}...{current['sha']}")
+    if comparison.get('status') != 'ahead':
+        raise ValueError('Target is not a fast-forward of the prepared base')
+    return current
+
+
+def refresh():
+    output('task', refresh_task(json.loads(os.environ['TASK'])))
+
+
 def git(*args, cwd=None, capture=False):
     return subprocess.run(['git', '-c', 'core.hooksPath=/dev/null', *args], cwd=cwd,
                           check=True, stdout=subprocess.PIPE if capture else None).stdout
@@ -426,8 +444,10 @@ def publish():
             git('diff', '--cached', '--check', cwd=work)
             if task['kind'] == 'conflict':
                 tree = merge_conflict.validate(work, task)
-                if tree != os.getenv('VALIDATED_TREE'):
-                    raise ValueError('Resolved tree differs from the preflight-tested tree')
+            else:
+                tree = git('write-tree', cwd=work, capture=True).decode().strip()
+            if tree != os.getenv('VALIDATED_TREE'):
+                raise ValueError('Candidate tree differs from the preflight-tested tree')
         except (subprocess.CalledProcessError, ValueError) as exc:
             pause(n, f'Patch or merge validation failed: {exc}')
             return
@@ -447,6 +467,8 @@ def publish():
         else:
             git('commit', '-m', f'fix: address #{n} ({task["kind"]})', '-m', body, cwd=work)
             commit = 'HEAD'
+        if candidate(n) != task:
+            raise ValueError('Task changed during publication; refusing push')
         # Never rewrite a branch. For new branches, the empty lease requires nonexistence.
         ref = 'refs/heads/' + task['branch']
         args = ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', 'push']
@@ -479,6 +501,8 @@ if __name__ == '__main__':
         discover()
     elif cmd == 'prepare':
         prepare(int(sys.argv[2]))
+    elif cmd == 'refresh':
+        refresh()
     elif cmd == 'publish':
         publish()
     else:

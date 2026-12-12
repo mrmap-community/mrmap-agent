@@ -317,15 +317,51 @@ class PullRequestTitle(unittest.TestCase):
             patch_file = Path(work) / 'candidate.patch'
             patch_file.write_text('test patch')
             with patch.dict(os.environ, {'TASK': json.dumps(task), 'WORK_RESULT': 'success',
-                                        'PATCH': str(patch_file)}), \
+                                        'PATCH': str(patch_file), 'VALIDATED_TREE': 'b' * 40}), \
                     patch.object(agent, 'candidate', return_value=task), \
                     patch.object(agent, 'api', side_effect=[issue, {'html_url': 'https://example.test/pr'}]) as api, \
-                    patch.object(agent, 'git', return_value=b'backend/example.py\0'):
+                    patch.object(agent, 'git', side_effect=lambda *args, **kwargs: (b'b' * 40 + b'\n' if args[0] == 'write-tree' else b'backend/example.py\0')):
                 agent.publish()
             path, data = api.call_args.args
             self.assertEqual(path, 'pulls')
             self.assertEqual(data['title'], title)
             self.assertTrue(data['body'].startswith('Closes #7\n'))
+
+
+class RefreshTask(unittest.TestCase):
+    def setUp(self):
+        self.task = {'issue': 7, 'kind': 'new', 'sha': 'a' * 40,
+                     'base': 'develop', 'issue_updated': 'original'}
+        self.current = {**self.task, 'sha': 'b' * 40}
+
+    def test_fast_forward(self):
+        with patch.object(agent, 'candidate', return_value=self.current), patch.object(agent, 'api', return_value={'status': 'ahead'}):
+            self.assertEqual(agent.refresh_task(self.task), self.current)
+
+    def test_unchanged(self):
+        with patch.object(agent, 'candidate', return_value=self.task), patch.object(agent, 'api') as api:
+            self.assertEqual(agent.refresh_task(self.task), self.task)
+            api.assert_not_called()
+
+    def test_changed_authorization_or_scope(self):
+        for current in (None, {**self.current, 'issue_updated': 'changed'},
+                        {**self.current, 'base': 'master'},
+                        {**self.current, 'kind': 'review'}):
+            with patch.object(agent, 'candidate', return_value=current), patch.object(agent, 'api') as api:
+                with self.assertRaises(ValueError):
+                    agent.refresh_task(self.task)
+                api.assert_not_called()
+
+    def test_diverged_target(self):
+        with patch.object(agent, 'candidate', return_value=self.current), patch.object(agent, 'api', return_value={'status': 'diverged'}):
+            with self.assertRaises(ValueError):
+                agent.refresh_task(self.task)
+
+    def test_existing_pr_head_change(self):
+        task = {**self.task, 'kind': 'review'}
+        with patch.object(agent, 'candidate', return_value={**task, 'sha': 'b' * 40}):
+            with self.assertRaises(ValueError):
+                agent.refresh_task(task)
 
 
 if __name__ == '__main__':
