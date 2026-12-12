@@ -114,10 +114,14 @@ Image CI builds on GitHub-hosted runners and publishes commit SHA tags from
 main only. Pin the resulting digest in .env. To update, drain and use
 docker compose pull followed by docker compose up -d --scale runner=X.
 Runner auto-update is disabled: keep the base digest current within GitHub's
-supported update window. OpenCode and Node versions are pinned in Dockerfile;
-verify the exact CLI distribution and update centrally after regression tests.
-Apt dependencies and transitive npm resolution still need review for full
-bit-for-bit reproducibility. Runtime config is read-only to jobs; changes
+supported update window. OpenCode and Node versions are pinned in Dockerfile. The final image uses the
+same Ubuntu/.NET runtime-deps family as the official runner and copies only its
+runner binaries, bundled action runtimes and required scripts. Node Bookworm is
+a donor stage only. Docker CLI, buildx, Kubernetes hooks and sudo are not shipped.
+CI records local uncompressed image size and checks the runner executable.
+Update centrally after regression tests. The .NET runtime base tag, Node image
+tag, apt dependencies and transitive npm resolution still need digest/lock
+review for full bit-for-bit reproducibility. Runtime config is read-only to jobs; changes
 require controlled restart. Persist/backup runtime config and credentials
 securely, not in GHCR.
 

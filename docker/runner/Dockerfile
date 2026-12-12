@@ -1,30 +1,37 @@
 # syntax=docker/dockerfile:1
+# Donor stages only: neither Debian nor the full GitHub runner image is shipped.
 FROM node:24.24.0-bookworm-slim AS node
-FROM ghcr.io/actions/actions-runner:2.339.0@sha256:10b27a808cadac719f97ba54e0aad3f97de2809fae33a9d7c0e7173147952359
-USER root
-ARG OPENCODE_VERSION=2.2.5
+FROM ghcr.io/actions/actions-runner:2.339.0@sha256:10b27a808cadac719f97ba54e0aad3f97de2809fae33a9d7c0e7173147952359 AS github-runner
+
+# Same glibc/.NET runtime base as the upstream GitHub runner. Do not copy
+# Docker CLI, buildx, Kubernetes hooks or upstream sudo/administration tools.
+FROM mcr.microsoft.com/dotnet/runtime-deps:8.0-noble
+ARG OPENCODE_VERSION=2.5.1
+ENV DEBIAN_FRONTEND=noninteractive \
+    HOME=/home/runner \
+    ImageOS=ubuntu24 \
+    RUNNER_MANUALLY_TRAP_SIG=1 \
+    ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=1 \
+    RUNNER_TOOL_CACHE=/opt/hostedtoolcache \
+    ACTIONS_RUNNER_RETURN_VERSION_DEPRECATED_EXIT_CODE=1
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -sf /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
  && apt-get update \
- && apt-get install -y --no-install-recommends python3 openssl git gh jq curl ripgrep ca-certificates libatomic1 \
+ && apt-get install -y --no-install-recommends bash passwd python3 openssl git gh jq curl ripgrep ca-certificates libatomic1 unzip tar gzip xz-utils \
  && rm -rf /var/lib/apt/lists/* \
  && npm install --global "@opencode/cli@${OPENCODE_VERSION}" \
  && opencode --version \
- && usermod -G '' runner \
- && chown -R root:root /home/runner \
- && chmod -R go-w /home/runner \
- && chown root:runner /home/runner \
- && chmod 1775 /home/runner \
+ && useradd --uid 1001 --user-group --home-dir /home/runner --shell /bin/bash runner \
+ && install -d -o root -g runner -m 1775 /home/runner \
  && install -d -o runner -g runner /home/runner/.cache /home/runner/.local/share/opencode /home/runner/.config/opencode /home/runner/_work /home/runner/_diag \
  && chown runner:runner /home/runner/.local /home/runner/.local/share /home/runner/.config \
  && install -d -o runner -g runner /opt/hostedtoolcache \
- && chown -R runner:runner /opt/hostedtoolcache \
  && install -d -m 0700 /run/mrmap-registrar
+COPY --from=github-runner /home/runner/bin /home/runner/bin
+COPY --from=github-runner /home/runner/externals /home/runner/externals
+COPY --from=github-runner /home/runner/config.sh /home/runner/run.sh /home/runner/run-helper.sh.template /home/runner/env.sh /home/runner/safe_sleep.sh /home/runner/
 COPY fleet.py /opt/mrmap-runner/fleet.py
-ENV HOME=/home/runner \
-    RUNNER_TOOL_CACHE=/opt/hostedtoolcache \
-    ACTIONS_RUNNER_RETURN_VERSION_DEPRECATED_EXIT_CODE=1
 WORKDIR /home/runner
 ENTRYPOINT ["/usr/bin/python3", "-I", "/opt/mrmap-runner/fleet.py", "runner"]

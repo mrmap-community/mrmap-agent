@@ -19,6 +19,19 @@ jobs:
           persist-credentials: false
       - run: python3 -m unittest discover -s docker/runner -p 'test_*.py'
       - run: docker build --tag mrmap-runner:test docker/runner
+      - name: Report image size and verify minimal runtime
+        run: |
+          set -euo pipefail
+          size=$(docker image inspect mrmap-runner:test --format '{{.Size}}')
+          echo "Runner image size (local, uncompressed): $size bytes" >> "$GITHUB_STEP_SUMMARY"
+          docker run --rm --user runner --entrypoint /bin/bash mrmap-runner:test -ec '
+            test "$(opencode --version)" = "2.5.1" || test "$(opencode --version)" = "opencode v2.5.1"
+            /home/runner/bin/Runner.Listener --version
+            /home/runner/config.sh --help >/dev/null
+            if command -v docker || command -v sudo; then exit 1; fi
+            test ! -e /home/runner/k8s
+            test ! -e /home/runner/k8s-novolume
+          '
       - name: Check image and Compose
         run: |
           set -eux
