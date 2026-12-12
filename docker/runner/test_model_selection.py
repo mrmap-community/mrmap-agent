@@ -29,6 +29,18 @@ class ModelSelectionTests(unittest.TestCase):
                         )
                         self.assertEqual(result, model)
 
+    def test_all_production_agent_paths_check_delegated_config(self):
+        for path, count in (("task.yml", 2), ("preflight.yml", 1)):
+            text = (ROOT / ".github/workflows" / path).read_text()
+            self.assertEqual(text.count('if gh auth token >/dev/null 2>&1; then'), count)
+            self.assertEqual(text.count('test -r /etc/opencode/opencode.json'), count)
+            self.assertEqual(text.count('test ! -w /etc/opencode/opencode.json'), count)
+            self.assertEqual(text.count('test ! -S /var/run/docker.sock'), count)
+            self.assertEqual(text.count('Refusing delegated execution with a MUI code-generation credential.'), count)
+            self.assertEqual(text.count('del(.mcp.servers.github, .mcp.servers.postgres, .mcp.servers.sonarqube)'), count)
+            self.assertEqual(text.count('mui-mcp_generateReactCode:*'), count)
+
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -167,6 +167,20 @@ jobs:
             echo "Refusing delegated execution with an authenticated GitHub CLI." >&2
             exit 1
           fi
+          # Refuse misconfigured Docker profiles before delegated execution.
+          if [[ -n "${MUI_RECIPES_API_KEY:-}" ]]; then
+            echo "Refusing delegated execution with a MUI code-generation credential." >&2
+            exit 1
+          fi
+          if [[ "${RUNNER_POOL:-}" == mrmap-agent ]]; then
+            test "$(id -u)" -eq 1001
+            test -r /etc/opencode/opencode.json
+            test ! -w /etc/opencode/opencode.json
+            test ! -w /etc/opencode
+            test ! -r /run/secrets/registrar_key
+            test ! -S /var/run/docker.sock
+            jq -e 'any(.permissions[]?; .action == "mui-mcp_generateReactCode" and .resource == "*" and .effect == "deny") and ([.policies[]? | select(.action == "mcp.use" and .effect == "deny") | .resource] | contains(["github", "postgres", "sonarqube"])) and any(.policies[]?; .action == "tool.use" and .resource == "mui-mcp_generateReactCode:*" and .effect == "deny")' /etc/opencode/opencode.json >/dev/null
+          fi
           # Exclude credential-bearing project MCPs from delegated sessions.
           if [[ -f opencode.json ]]; then
             jq 'del(.mcp.servers.github, .mcp.servers.postgres, .mcp.servers.sonarqube)' opencode.json > "$work/opencode.json"
@@ -486,6 +500,20 @@ jobs:
           if gh auth token >/dev/null 2>&1; then
             echo "Refusing delegated execution with an authenticated GitHub CLI." >&2
             exit 1
+          fi
+          # Refuse misconfigured Docker profiles before delegated execution.
+          if [[ -n "${MUI_RECIPES_API_KEY:-}" ]]; then
+            echo "Refusing delegated execution with a MUI code-generation credential." >&2
+            exit 1
+          fi
+          if [[ "${RUNNER_POOL:-}" == mrmap-agent ]]; then
+            test "$(id -u)" -eq 1001
+            test -r /etc/opencode/opencode.json
+            test ! -w /etc/opencode/opencode.json
+            test ! -w /etc/opencode
+            test ! -r /run/secrets/registrar_key
+            test ! -S /var/run/docker.sock
+            jq -e 'any(.permissions[]?; .action == "mui-mcp_generateReactCode" and .resource == "*" and .effect == "deny") and ([.policies[]? | select(.action == "mcp.use" and .effect == "deny") | .resource] | contains(["github", "postgres", "sonarqube"])) and any(.policies[]?; .action == "tool.use" and .resource == "mui-mcp_generateReactCode:*" and .effect == "deny")' /etc/opencode/opencode.json >/dev/null
           fi
           # Exclude credential-bearing project MCPs from delegated sessions.
           if [[ -f opencode.json ]]; then

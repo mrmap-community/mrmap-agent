@@ -191,11 +191,21 @@ denies GitHub, Postgres and SonarQube MCP servers plus the MUI Recipes
 `generateReactCode` tool. Its explicit tool permission hides the codegen
 tool while the policy denies invocation; keep MUI documentation tools
 enabled. Do not configure `MUI_RECIPES_API_KEY` in delegated profiles.
+The mounted system directory must be traversable by UID 1001 and the
+secret-free policy and instructions readable (directory 0755, files 0644).
+Verify inside each runner as UID 1001; never relax credential-file modes.
+Production Docker work and both repair paths fail closed if the required
+system policy rules are missing, unreadable or writable by the job user.
+A matching file is a configuration check, not proof of enforcement.
 These policies are defense in depth, not an OS/network sandbox. Drain the
 pool before changing configuration and validate the actual tool catalog in
 a new smoke session. Apply equivalent rules to any remaining legacy workers.
 The smoke marker is an agent-reported integration check, not an independent
-security attestation.
+security attestation. Persistent workers share the runner account, local
+session/cache state and inference credentials between jobs on that worker.
+Use only trusted, maintainer-approved tasks and controlled workflow access;
+do not schedule untrusted PR workflows or treat the worker as an adversarial
+multi-tenant sandbox. Restrict its network access to needed services.
 
 Start e.g. five provider-a and three provider-b runners (pilot by default):
 
