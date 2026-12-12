@@ -37,7 +37,7 @@ jobs:
           docker compose run --rm --no-deps --entrypoint /usr/bin/python3 runner -I -c '
           import os, pwd, subprocess
           account = pwd.getpwnam("runner")
-          command = ["bash", "-ec", "test $(id -u) -eq 1001; grep -Eq \"^CapEff:[[:space:]]+0+$\" /proc/self/status; grep -Eq \"^CapPrm:[[:space:]]+0+$\" /proc/self/status; test ! -r /run/secrets/registrar_key; test ! -S /var/run/docker.sock; test ! -w /home/runner/config.sh; test ! -w /etc/opencode; ! sudo -n true; ! /usr/bin/python3 -I /opt/mrmap-runner/fleet.py ping"]
+          command = ["bash", "-ec", "test $(id -u) -eq 1001; grep -Eq \"^CapEff:[[:space:]]+0+$\" /proc/self/status; grep -Eq \"^CapPrm:[[:space:]]+0+$\" /proc/self/status; test ! -r /run/secrets/registrar_key; test ! -S /var/run/docker.sock; test ! -w /home/runner/config.sh; test ! -w /etc/opencode; if sudo -n true; then exit 1; fi; if /usr/bin/python3 -I /opt/mrmap-runner/fleet.py ping; then exit 1; fi"]
           subprocess.run(command, user=account.pw_uid, group=account.pw_gid, extra_groups=[], check=True)
           '
           docker compose create --scale runner=2 runner
