@@ -24,6 +24,7 @@ RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && install -d -m 0700 /run/mrmap-registrar
 COPY fleet.py /opt/mrmap-runner/fleet.py
 ENV HOME=/home/runner \
-    RUNNER_TOOL_CACHE=/opt/hostedtoolcache
+    RUNNER_TOOL_CACHE=/opt/hostedtoolcache \
+    ACTIONS_RUNNER_RETURN_VERSION_DEPRECATED_EXIT_CODE=1
 WORKDIR /home/runner
 ENTRYPOINT ["/usr/bin/python3", "-I", "/opt/mrmap-runner/fleet.py", "runner"]

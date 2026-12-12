@@ -210,7 +210,7 @@ def runner():
         stopping = True
         if child is not None and child.poll() is None:
             try:
-                os.killpg(child.pid, signal.SIGINT)
+                os.killpg(child.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
 

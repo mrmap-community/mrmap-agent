@@ -27,7 +27,26 @@ jobs:
           touch runtime/runner.env runtime/registrar.pem runtime/opencode-user.json
           cp .env.example .env
           docker compose config --quiet
-          docker compose config --scale runner=2 >/dev/null
+          export RUNNER_IMAGE=mrmap-runner:test
+          export REGISTRAR_APP_CLIENT_ID=Iv1.test REGISTRAR_INSTALLATION_ID=123
+          trap 'docker compose down -v' EXIT
+          docker compose up -d --wait --wait-timeout 45 registrar
+          # Never start real registration in CI. Exercise the exact uid drop and
+          # prove the registrar is reachable only from the privileged bootstrap.
+          docker compose run --rm --no-deps --entrypoint /usr/bin/python3 runner -I /opt/mrmap-runner/fleet.py ping
+          docker compose run --rm --no-deps --entrypoint /usr/bin/python3 runner -I -c '
+          import os, pwd, subprocess
+          account = pwd.getpwnam("runner")
+          command = ["bash", "-ec", "test $(id -u) -eq 1001; grep -Eq \"^CapEff:[[:space:]]+0+$\" /proc/self/status; grep -Eq \"^CapPrm:[[:space:]]+0+$\" /proc/self/status; test ! -r /run/secrets/registrar_key; test ! -S /var/run/docker.sock; test ! -w /home/runner/config.sh; test ! -w /etc/opencode; ! sudo -n true; ! /usr/bin/python3 -I /opt/mrmap-runner/fleet.py ping"]
+          subprocess.run(command, user=account.pw_uid, group=account.pw_gid, extra_groups=[], check=True)
+          '
+          docker compose create --scale runner=2 runner
+          mapfile -t ids < <(docker compose ps -a -q runner)
+          test "${#ids[@]}" -eq 2
+          volume() { docker inspect --format '{{range .Mounts}}{{if eq .Destination "/home/runner/.cache"}}{{.Name}}{{end}}{{end}}' "$1"; }
+          first=$(volume "${ids[0]}")
+          second=$(volume "${ids[1]}")
+          test -n "$first" && test -n "$second" && test "$first" != "$second"
   publish:
     needs: test
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
