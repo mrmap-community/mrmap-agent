@@ -160,15 +160,19 @@ class Handler(socketserver.StreamRequestHandler):
 def serve():
     if os.getuid() != 0:
         raise RuntimeError("Registrar requires root-only socket ownership")
+    # Report the startup phase, but never credentials or request contents.
+    print("Preparing registrar socket directory", flush=True)
     os.chmod(os.path.dirname(SOCKET), 0o700)
     try:
         os.unlink(SOCKET)
     except FileNotFoundError:
         pass
     with socketserver.UnixStreamServer(SOCKET, Handler) as server:
+        print("Registrar socket bound", flush=True)
         os.chmod(SOCKET, 0o600)
         server.github = GitHub(os.environ["REGISTRAR_APP_CLIENT_ID"], os.environ["REGISTRAR_INSTALLATION_ID"])
         server.recent = collections.deque()
+        print("Registrar ready", flush=True)
         server.serve_forever()
 
 

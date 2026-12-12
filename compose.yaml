@@ -20,7 +20,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 5s
+      start_period: 15s
   runner:
     image: ${RUNNER_IMAGE:?Set RUNNER_IMAGE to a tested image digest}
     user: "0:0"

@@ -69,7 +69,20 @@ jobs:
           python3 -m unittest discover -s docker/runner -p 'test_model_selection.py'
           export RUNNER_IMAGE=mrmap-runner:test
           export REGISTRAR_APP_CLIENT_ID=Iv1.test REGISTRAR_INSTALLATION_ID=123
-          trap 'docker compose down -v' EXIT
+          cleanup() {
+            status=$?
+            if [ "$status" -ne 0 ]; then
+              docker compose ps -a || true
+              docker compose logs --no-color registrar || true
+              registrar=$(docker compose ps -a -q registrar)
+              if [ -n "$registrar" ]; then
+                docker inspect --format '{{json .State}}' "$registrar" || true
+              fi
+            fi
+            docker compose down -v || true
+            return "$status"
+          }
+          trap cleanup EXIT
           docker compose up -d --wait --wait-timeout 45 registrar
           # Never start real registration in CI. Exercise the exact uid drop and
           # prove the registrar is reachable only from the privileged bootstrap.
