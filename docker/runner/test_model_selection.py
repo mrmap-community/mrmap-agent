@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class ModelSelectionTests(unittest.TestCase):
     def test_model_precedence_in_all_workflows(self):
-        expected = {"task.yml": (1, 2), "preflight.yml": (0, 1), "smoke.yml": (2, 2)}
+        expected = {"task.yml": (1, 2), "preflight.yml": (0, 1), "smoke.yml": (3, 2)}
         for path, counts in expected.items():
             text = (ROOT / ".github/workflows" / path).read_text()
             for role, count in zip(("BUILD", "REPAIR"), counts):
