@@ -227,3 +227,30 @@ Before enabling each profile, validate the actual endpoint /v1/models,
 tools capability, selected model and limits in OpenCode, and run a real
 isolated LLM/MCP smoke. The template is not proof every endpoint supports
 tool calls or the configured context length.
+
+## Isolated eight-worker development benchmark
+
+The existing Test Agent Setup workflow also accepts development_load=true
+and load_profile=<profile>. This always routes to mrmap-agent-pilot,
+ignores the production queue and AGENT_PARALLEL, and runs eight distinct
+Python repair exercises concurrently (maximum eight jobs). Use eight idle
+pilot workers with the selected profile label. The fixed public MrMap
+revision is exported into separate disposable repositories; each exercise
+removes one existing function body, proves the original tests pass and the
+regression fails, then asks OpenCode to reconstruct the implementation.
+The final gate requires a successful agent exit, the unchanged baseline
+commit, exactly the intended source-file change and a passing original test
+suite. Nothing is pushed to MrMap and no publishing job or app token is used.
+
+~~~sh
+gh workflow run smoke.yml --repo mrmap-community/mrmap-agent \
+  --ref infra/docker-runner-fleet -f development_load=true -f load_profile=provider-a
+~~~
+
+Compare success counts, elapsed times, individual lifetime memory peaks and
+host cgroup deltas (memory.events, memory.pressure, swap) before and after the
+run. The test exercises real source-code edits with deterministic acceptance,
+but the seeded regressions are not current production issues. The standalone
+Python tooling does not exercise the complete Django/React dependency stacks,
+sustained browser sessions or force compaction. These results are a pilot
+capacity signal, not a proof of maximum resource requirements.

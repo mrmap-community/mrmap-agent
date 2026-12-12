@@ -3,6 +3,14 @@ name: Test Agent Setup
 on:
   workflow_dispatch:
     inputs:
+      development_load:
+        description: Run eight isolated MrMap repair benchmarks on the pilot pool
+        type: boolean
+        default: false
+      load_profile:
+        description: Profile label suffix for the eight-job pilot benchmark
+        type: string
+        default: default
       mcp_rollout:
         description: Test documentation MCPs and skills
         type: boolean
@@ -26,6 +34,7 @@ permissions: {}
 
 jobs:
   runner:
+    if: ${{ !inputs.development_load }}
     name: Test ${{ matrix.runner }}
     runs-on:
       - self-hosted
@@ -130,3 +139,165 @@ jobs:
           opencode run --standalone --auto --model "$AGENT_MODEL" 'Do not edit files, run shell commands, use memory, or invoke prohibited tools. Enumerate the tool catalog after all MCP servers have loaded. The explicitly prohibited tools are every GitHub, postgres and sonarqube MCP tool, and mui-mcp.generateReactCode. Verify these are absent, without invoking them. Playwright and ORM Lens are permitted; their capability descriptions alone are not evidence of configured credentials. Actually call Context7 resolve-library-id and query-docs for Django 6.0 select_related, and mui-mcp useMuiDocs and fetchDocs for Button. Retry documentation calls once if needed. Load the exact react-admin skill. Recheck the catalog after the calls, including any late tool catalog updates. Report actual results, documentation versions and catalog limitations. Print MCP_ROLLOUT_OK on its own line only if all three documentation checks succeed and none of the explicitly prohibited tools are visible. If the catalog cannot be inspected or any prohibited tool is visible, report that limitation and do not print the marker.' 2>&1 | tee "$work/smoke.log"
           echo "::$marker::"
           grep -Eq '^MCP_ROLLOUT_OK[[:space:]]*$' "$work/smoke.log"
+
+  development:
+    if: inputs.development_load
+    name: Repair ${{ matrix.module }} on ${{ inputs.load_profile }}
+    runs-on:
+      - self-hosted
+      - linux
+      - mrmap-agent-pilot
+      - opencode
+      - mrmap-profile-${{ inputs.load_profile }}
+    permissions: {}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        include:
+          - module: canonical_version
+            function: read_version
+            task: "Read the canonical VERSION file with strict SemVer validation and meaningful errors."
+          - module: http_process_bench
+            function: build_plan
+            task: "Build a deterministic weighted round-robin HTTP request plan."
+          - module: migration_graph_smoke
+            function: leaf_nodes
+            task: "Identify sorted migration leaves including cross-app dependencies."
+          - module: release_gates
+            function: semver_cmp
+            task: "Compare SemVer precedence including prereleases and build metadata."
+          - module: task_perf_bench
+            function: duration_stats
+            task: "Produce honest duration statistics, including thin and empty sample sets."
+          - module: schedule_optimizer_spike
+            function: shifted_pattern
+            task: "Shift supported cron patterns without changing schedule cadence or anchored days."
+          - module: compose_profiles_smoke
+            function: memory_bytes
+            task: "Parse Compose memory ceilings and unexpanded default expressions."
+          - module: dev_image_gate
+            function: decision_for
+            task: "Map resolver exit codes to a build decision and an explanatory reason."
+    steps:
+      - name: Run isolated regression-repair benchmark
+        shell: bash
+        env:
+          MODULE: ${{ matrix.module }}
+          FUNCTION: ${{ matrix.function }}
+          TASK_DESCRIPTION: ${{ matrix.task }}
+          AGENT_MODEL: ${{ vars.AGENT_BUILD_MODEL || vars.AGENT_MODEL }}
+          PYTHONDONTWRITEBYTECODE: '1'
+          GIT_TERMINAL_PROMPT: '0'
+          GIT_LFS_SKIP_SMUDGE: '1'
+          OPENCODE_DISABLE_FREE_MODELS: '1'
+        run: |
+          set -euo pipefail
+          test "${RUNNER_POOL:-}" = mrmap-agent-pilot
+          test "$(id -u)" -eq 1001
+          test -r /etc/opencode/opencode.json
+          test ! -w /etc/opencode/opencode.json
+          test ! -r /run/secrets/registrar_key
+          test ! -S /var/run/docker.sock
+          test -z "${MUI_RECIPES_API_KEY:-}"
+          if gh auth token >/dev/null 2>&1 || command -v docker || command -v sudo; then
+            echo "Unsafe delegated worker environment" >&2
+            exit 1
+          fi
+          AGENT_MODEL="${MRMAP_RUNNER_BUILD_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
+          : "${AGENT_MODEL:?Configure the runner profile}"
+          printf 'Profile: %s; selected model: %s\n' "$RUNNER_PROFILE" "$AGENT_MODEL"
+          [[ "$MODULE" =~ ^[a-z_]+$ && "$FUNCTION" =~ ^[a-z_]+$ ]]
+          work=$(mktemp -d "$RUNNER_TEMP/development-load.XXXXXXXX")
+          started=$SECONDS
+          phase=setup
+          finish() {
+            status=$?
+            cd "$RUNNER_TEMP"
+            rm -rf -- "$work"
+            {
+              printf '### %s\n\n' "$MODULE"
+              printf 'Exit: %s; last phase: %s; elapsed: %s s\n\n' "$status" "$phase" "$((SECONDS-started))"
+              for metric in memory.current memory.peak memory.swap.current memory.events memory.pressure; do
+                if [[ -r "/sys/fs/cgroup/$metric" ]]; then
+                  printf '\n%s:\n' "$metric"
+                  cat "/sys/fs/cgroup/$metric"
+                fi
+              done
+            } >> "$GITHUB_STEP_SUMMARY"
+            return "$status"
+          }
+          trap finish EXIT
+          marker=$(cat /proc/sys/kernel/random/uuid)
+          echo "::stop-commands::$marker"
+          target="scripts/$MODULE.py"
+          suite="scripts/test_$MODULE.py"
+          # Fixed real project snapshot. Never use an approved issue, PR branch or publishing token.
+          git init -q "$work/source"
+          git -C "$work/source" fetch --no-tags --depth=1 https://github.com/mrmap-community/mrmap.git 01b71b8704cf518dce75a26a74648a6b12d2b1bf
+          git -C "$work/source" checkout --detach FETCH_HEAD
+          test "$(git -C "$work/source" rev-parse HEAD)" = 01b71b8704cf518dce75a26a74648a6b12d2b1bf
+          phase=baseline
+          (cd "$work/source"; timeout --kill-after=15s 8m python3 "$suite")
+          mkdir "$work/repo"
+          git -C "$work/source" archive HEAD | tar -xf - -C "$work/repo"
+          rm -rf -- "$work/source"
+          cd "$work/repo"
+          # Remove one function implementation, retaining its signature and docstring.
+          # The original implementation is not present in the new Git history.
+          python3 - "$target" "$FUNCTION" <<'PY'
+          import ast
+          import sys
+          from pathlib import Path
+          path = Path(sys.argv[1])
+          source = path.read_text()
+          matches = [node for node in ast.parse(source).body
+                     if isinstance(node, ast.FunctionDef) and node.name == sys.argv[2]]
+          if len(matches) != 1:
+              raise SystemExit("Benchmark fixture drift")
+          node = matches[0]
+          body = node.body
+          if ast.get_docstring(node) is not None:
+              body = body[1:]
+          if not body:
+              raise SystemExit("No implementation to replace")
+          lines = source.splitlines(keepends=True)
+          lines[body[0].lineno - 1:node.end_lineno] = [
+              "    raise NotImplementedError('Isolated benchmark regression')\n"]
+          path.write_text("".join(lines))
+          ast.parse(path.read_text())
+          PY
+          git init -q
+          git config core.hooksPath /dev/null
+          git add -A
+          git -c user.name=Benchmark -c user.email=benchmark@example.invalid commit -qm 'Isolated regression fixture'
+          baseline=$(git rev-parse HEAD)
+          phase=regression
+          regression_rc=0
+          timeout --kill-after=15s 8m python3 "$suite" > "$work/regression.log" 2>&1 || regression_rc=$?
+          if [[ "$regression_rc" != 1 && "$regression_rc" != 2 ]]; then
+            tail -80 "$work/regression.log"
+            echo "Fixture must fail with exit 1 or 2 before repair; actual exit: $regression_rc" >&2
+            exit 1
+          fi
+          tail -30 "$work/regression.log"
+          jq 'del(.mcp.servers.github, .mcp.servers.postgres, .mcp.servers.sonarqube)' opencode.json > "$work/opencode.json"
+          export OPENCODE_CONFIG="$work/opencode.json"
+          phase=agent
+          agent_start=$SECONDS
+          agent_rc=0
+          timeout --kill-after=20s 35m opencode run --standalone --auto --model "$AGENT_MODEL" \
+            "Repair the intentionally missing implementation of $FUNCTION in $target. $TASK_DESCRIPTION Read AGENTS.md, the surrounding implementation, documentation and existing tests. Edit only $target. Run the existing suite: python3 $suite. Do not fetch or recover an upstream solution, alter tests or configuration, commit, push, use credentials or contact GitHub. Solve from the checked-out source and test contract." || agent_rc=$?
+          printf 'Agent elapsed: %s s; exit: %s\n' "$((SECONDS-agent_start))" "$agent_rc"
+          test "$agent_rc" -eq 0
+          phase=validation
+          test "$(git rev-parse HEAD)" = "$baseline"
+          test "$(git diff --name-only --no-renames HEAD)" = "$target"
+          test -z "$(git ls-files --others --exclude-standard)"
+          test -f "$target" && test ! -L "$target"
+          git diff --check HEAD
+          timeout --kill-after=15s 8m python3 "$suite"
+          phase=passed
+          echo "::$marker::"
+          echo "DEVELOPMENT_LOAD_OK"
