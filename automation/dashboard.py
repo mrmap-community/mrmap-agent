@@ -2,12 +2,12 @@
 import datetime as dt
 from urllib.parse import quote
 
-from agent import APPROVED, REPO, RUNNER_LABELS
+from agent import APPROVED, REPO, is_agent_runner
 from status import CONTROLLER, gh, pages, task_groups, phase_of
 
 DASHBOARD = 10
 MARKER = '<!-- mrmap-agent-dashboard -->'
-RUNNERS = sorted('mrmap-runner-' + label.rsplit(' ', 1)[1] for label in RUNNER_LABELS)
+
 PENDING = {'queued', 'waiting', 'pending', 'requested'}
 ATTENTION = {'agent: failed', 'agent: ci failed', 'agent: paused'}
 BASE = 'https://github.com/'
@@ -75,7 +75,7 @@ def snapshot(runs):
                 tasks.setdefault(number, []).append((phase, run))
         for job in jobs:
             name = job.get('runner_name') or ''
-            if job.get('status') == 'in_progress' and name in RUNNERS:
+            if job.get('status') == 'in_progress' and is_agent_runner(name):
                 assignments.setdefault(name, []).append((run, job, by_job.get(job['id'])))
     return assignments, tasks
 
@@ -90,17 +90,14 @@ def render(runs, issues, now):
     lines = [
         MARKER, '## Runner dashboard', '',
         f'**Last successful refresh:** {now:%Y-%m-%d %H:%M:%S} UTC',
-        '', f'**{count} / {len(RUNNERS)} runners assigned** · '
-        + '█' * count + '░' * (len(RUNNERS) - count), '',
-        'Unassigned means no active controller job was found; it does not prove that the runner is online or free.',
+        '', f'**{count} runners with active controller jobs**', '',
+        'Capacity and idle/online status are unknown without runner administration access. See Runner availability below.',
         '', '| Runner | Assignment | Issue / task | Current step | Runtime | Job |',
         '| --- | --- | --- | --- | --- | --- |',
     ]
-    for runner in RUNNERS:
-        entries = assignments.get(runner, [])
-        if not entries:
-            lines.append(f'| {runner} | ⚪ Unassigned / unknown | — | — | — | — |')
-            continue
+    if not assignments:
+        lines.append('| — | No active runner assignment found | — | — | — | — |')
+    for runner, entries in sorted(assignments.items()):
         for run, job, number in entries:
             step = next((s.get('name') for s in job.get('steps', [])
                          if s.get('status') == 'in_progress'), None)

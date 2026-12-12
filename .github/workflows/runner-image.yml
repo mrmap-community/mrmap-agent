@@ -1,0 +1,54 @@
+name: Docker runner image
+on:
+  pull_request:
+    branches: [main]
+    paths: ['docker/runner/**', 'compose.yaml', '.env.example', '.github/workflows/runner-image.yml']
+  push:
+    branches: [main]
+    paths: ['docker/runner/**', 'compose.yaml', '.env.example', '.github/workflows/runner-image.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s docker/runner -p 'test_*.py'
+      - run: docker build --tag mrmap-runner:test docker/runner
+      - name: Check image and Compose
+        run: |
+          set -eux
+          docker run --rm --user runner --entrypoint /bin/bash mrmap-runner:test -c 'opencode --version; git --version; gh --version; node --version; npm --version; jq --version; python3 --version; test ! -w /home/runner/config.sh'
+          mkdir -p runtime/opencode
+          touch runtime/runner.env runtime/registrar.pem runtime/opencode-user.json
+          cp .env.example .env
+          docker compose config --quiet
+          docker compose config --scale runner=2 >/dev/null
+  publish:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build and publish versioned image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image=ghcr.io/mrmap-community/mrmap-runner
+          tag="$image:sha-$GITHUB_SHA"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build --tag "$tag" docker/runner
+          docker push "$tag"
+          docker logout ghcr.io
+          echo "Deploy only the digest printed by docker push: $tag" >> "$GITHUB_STEP_SUMMARY"

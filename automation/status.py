@@ -8,7 +8,7 @@ import time
 from urllib.parse import quote
 
 from agent import (REPO, OWNER, APPROVED, PAUSED, DISPLAY_LABELS, RUNNER_LABELS,
-                   ADOPTED_PRS, task_branch, permitted_pr)
+                   ADOPTED_PRS, task_branch, permitted_pr, is_agent_runner)
 
 CONTROLLER = OWNER + '/mrmap-agent'
 DRY = os.environ.get('DRY_RUN', 'true') == 'true'
@@ -100,7 +100,7 @@ def phase_of(jobs):
         job = jobs.get(name, {})
         if job.get('status') == 'in_progress':
             runner = job.get('runner_name') or ''
-            return phase, runner if re.fullmatch(r'mrmap-runner-0[1-5]', runner) else ''
+            return phase, runner if is_agent_runner(runner) else ''
     if any(j.get('status') in {'queued', 'waiting', 'pending', 'requested'}
            for j in jobs.values()):
         return 'queued', ''
@@ -254,7 +254,8 @@ def sync():
         if 'agent: ' + phase in DISPLAY_LABELS:
             desired.add('agent: ' + phase)
         if runner:
-            desired.add('runner: ' + runner[-2:])
+            if re.fullmatch(r'mrmap-runner-0[1-5]', runner):
+                desired.add('runner: ' + runner[-2:])
         print(f'#{n}: {phase}, runner={runner or "-"}')
         for label in sorted((labels & (DISPLAY_LABELS | RUNNER_LABELS)) - desired):
             if not DRY:

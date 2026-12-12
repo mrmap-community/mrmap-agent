@@ -1,0 +1,127 @@
+# Docker runner fleet — pilot, not yet deployed
+
+A single Compose runner service scales horizontally. The registrar holds a
+dedicated GitHub App key and calls only repository runner endpoints. Its
+root-only Unix socket is not exposed over TCP; the root bootstrap switches to
+the unprivileged runner user for registration and every job. Do not enable
+privileged mode, mount the Docker socket, enable sudo, or give agent jobs
+publishing/administration credentials. GitHub-hosted jobs still validate patches.
+
+## One-time provisioning
+
+- Create a dedicated GitHub App installed ONLY on the private repository
+  mrmap-community/mrmap-agent; Repository permissions: Administration: read &
+  write (required by GitHub for runner registration/removal), Metadata: read.
+  No contents, PR or organization write permission. Do not reuse the existing
+  controller or publishing app. Administration is powerful; protect the key.
+- Generate a private key, record App client ID and installation ID. Keep the key
+  in runtime/registrar.pem (0600, registrar only). The host is trusted.
+- Copy .env.example to .env, set IDs and the tested published image digest.
+  Do not put secret values in Git. For a private GHCR image authenticate the
+  Docker host with a packages-read credential; do not mount it into runners.
+- Create runtime/opencode/ from the effective **delegated** /etc/opencode
+  configuration (including OTA instructions), and runtime/opencode-user.json
+  from one representative runner's user config. Compare all five legacy
+  profiles first; preserve build/repair/compaction model settings and
+  instructions. Do not blindly copy the OTA administrator's config, auth
+  stores, GitHub login, credential-bearing MCPs or shell history. Disable
+  credential-bearing GitHub/Postgres/SonarQube and other privileged MCPs in
+  every merged configuration layer. Preserve documentation MCPs and project
+  skills. Remove unnecessary absolute /home/runner01 paths; use /home/runner
+  or /etc/opencode. Keep version updates disabled in the shared config.
+- Create runtime/runner.env (can be empty) with only required vLLM/provider and
+  proxy settings. Inference credentials must be scoped to inference; agent
+  jobs can read them. Host config must be readable by the image's runner UID,
+  but never world-readable if secret-bearing. Preserve host-only permissions.
+- Bind sources are resolved on the Docker daemon host, not necessarily the
+  OTA desktop client. Verify paths and vLLM/DNS/proxy access from the new
+  network. No incoming network connections are required.
+
+## Pilot
+
+Start one runner with the default pool mrmap-agent-pilot. The production
+workflows require mrmap-agent; the pilot does not carry that label.
+
+~~~sh
+docker compose pull
+docker compose up -d --scale runner=1
+docker compose ps
+docker compose logs runner
+~~~
+
+Find the unique name/label (mrmap-runner-docker- plus the default container
+hostname) in the logs and in repository Settings > Actions > Runners. Run
+Test Agent Setup with pool mrmap-agent-pilot, runner_labels a JSON array
+containing that name, first with mcp_rollout false then true. The default
+["opencode"] tests one available runner; to test all N use the unique labels
+for each replica, not N copies of the common label. Legacy labels runner01
+through runner05 still work in the production pool.
+
+Before production, verify no privileged MCP or authenticated gh CLI is
+visible, OpenCode model/profile context settings and instructions match OTA,
+documentation MCP/skills smoke passes, and the runner user cannot access
+the registrar socket, key, Docker daemon or sudo. Verify two replicas have
+different names/cache/state. Test normal restart, down, scale-up and stale
+registration recovery. The draft must not be merged based on mocks alone.
+
+## Cutover and daily operation
+
+After a successful pilot and explicit operator approval, pause dispatch by
+setting AGENT_ENABLED=false. Also stop manual dispatches and wait for all
+active AND queued/waiting controller work to finish or explicitly cancel
+queued work. Existing batch runs can still enqueue matrix jobs. Verify each
+runner is idle in GitHub Settings and all relevant workflow runs are drained;
+Compose itself is not job-aware. Do not stop or recreate busy runners.
+
+Stop only the legacy Supervisor runner processes after recording their
+configuration; leave legacy accounts and state intact as a rollback option.
+Set RUNNER_POOL=mrmap-agent in .env, then recreate the Docker fleet:
+
+~~~sh
+docker compose up -d --scale runner=5
+docker compose ps
+docker compose logs -f runner
+~~~
+
+Verify registration, then manually dispatch one approved MrMap issue and check
+patch/validation/repair/publish end-to-end before re-enabling automatic dispatch.
+Scale up with docker compose up -d --scale runner=X. For scale-down, image or
+configuration changes, drain first as above. Explicitly repeat --scale runner=X
+on up; the Compose default is ONE pilot instance, not the previous fleet size.
+AGENT_PARALLEL limits matrix concurrency; AGENT_BATCH limits discovered tasks
+(default 10, controller caps at 20). Adjust these only after measuring the
+two Spark endpoints; increasing containers alone may not increase throughput.
+
+The dashboard reports active assignments without pretending to know total
+registered capacity; Project 3 stores the new runner name in its text field.
+The five legacy runner issue labels are retained only for reconciliation,
+not expanded into unbounded labels for Docker identities.
+
+## State, updates and rollback
+
+Each replica owns anonymous cache and OpenCode data volumes. They survive
+ordinary restart and Compose recreation, but down/scale-down may orphan them;
+anonymous volumes are not automatically attached to a later up. Record IDs
+with docker inspect, back up relevant state separately and avoid down -v.
+The Git cache is rebuildable. Runner registration is rebuilt for the same
+container hostname on start; a replacement has a new name. The registrar
+normally deletes the exact idle registration on stop; if termination is
+abrupt or GitHub reports busy, manually inspect offline stale entries and
+delete only confirmed inactive Docker runners. Never delete legacy entries
+as part of automated cleanup.
+
+Image CI builds on GitHub-hosted runners and publishes commit SHA tags from
+main only. Pin the resulting digest in .env. To update, drain and use
+docker compose pull followed by docker compose up -d --scale runner=X.
+Runner auto-update is disabled: keep the base digest current within GitHub's
+supported update window. OpenCode and Node versions are pinned in Dockerfile;
+verify the exact CLI distribution and update centrally after regression tests.
+Apt dependencies and transitive npm resolution still need review for full
+bit-for-bit reproducibility. Runtime config is read-only to jobs; changes
+require controlled restart. Persist/backup runtime config and credentials
+securely, not in GHCR.
+
+Rollback: disable dispatch, drain the fleet, stop Docker runners with
+docker compose stop runner, restart the unchanged legacy Supervisor workers,
+verify registration and restore the old concurrency/dispatch settings. The
+existing production workflow routing and trusted patch boundary are unchanged.

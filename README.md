@@ -43,14 +43,13 @@ eligibility check or a live log stream.
 The dedicated [Agent Control Center workflow](https://github.com/mrmap-community/mrmap-agent/actions/workflows/dashboard.yml)
 refreshes the single issue on agent workflow events, wakeups and every 15
 minutes, best effort; it also supports a manual refresh. It runs on GitHub-hosted
-infrastructure, not on the five self-hosted agents. The existing hourly
+infrastructure, not on the self-hosted agents. The existing hourly
 reconciliation remains unchanged. This private repository's scheduled runs
 consume GitHub-hosted Actions minutes; disable the dashboard workflow if needed.
 
 The controller token can read jobs and update the dashboard issue, but does not
-have runner administration privileges. Unassigned runners are therefore shown
-as unknown rather than incorrectly declared idle or online; use the linked
-runner settings for availability. The dashboard does not request new secrets
+have runner administration privileges. The dashboard therefore lists observed active runner assignments only; use the
+linked runner settings for total capacity, idle and online status. The dashboard does not request new secrets
 or administration permissions. The GitHub App reads MrMap issues only.
 Pinning is attempted on deployment and manual refresh; if the token cannot pin
 the issue, a maintainer can pin it from the issue UI.
@@ -59,3 +58,10 @@ For a separate issue-oriented view in [Project 3](https://github.com/orgs/mrmap-
 create a table view named Agent Dashboard, show Title, Agent Status, Agent Runner
 and Agent Run, and filter for the active Agent Status options. Agent Run points
 to the actual job during an active step, or the enclosing run otherwise.
+
+
+## Docker runner fleet (pilot)
+
+See [Docker deployment and migration](docker/runner/README.md). The existing
+Supervisor fleet remains supported during the migration; Docker runners use the
+same production labels only after an explicitly approved cutover.

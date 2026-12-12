@@ -154,6 +154,11 @@ DISPLAY_LABELS = {'agent: queued', 'agent: working', 'agent: validating',
                   'agent: repairing', 'agent: awaiting CI', 'agent: failed', 'agent: ci failed'}
 RUNNER_LABELS = {f'runner: {n:02d}' for n in range(1, 6)}
 
+# Legacy issue labels remain for cleanup; new Docker runners use the project text field.
+def is_agent_runner(name):
+    return bool(re.fullmatch(r'mrmap-runner-(?:0[1-5]|docker-[0-9a-f]{12})', name or ''))
+
+
 
 def issue_revision(issue):
     snapshot = {
