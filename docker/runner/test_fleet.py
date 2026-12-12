@@ -27,10 +27,10 @@ class FleetTests(unittest.TestCase):
 
     def test_profile_labels(self):
         name = "mrmap-runner-docker-0123456789ab"
-        self.assertEqual(runner_labels("mrmap-agent", "kks", name),
-                         ("mrmap-agent", "opencode", name, "mrmap-profile-kks"))
-        self.assertNotIn("mrmap-agent", runner_labels("mrmap-agent-pilot", "other", name))
-        for bad in ["", "KKS", "a,b", "a/b", "a" * 41]:
+        self.assertEqual(runner_labels("mrmap-agent", "provider-a", name),
+                         ("mrmap-agent", "opencode", name, "mrmap-profile-provider-a"))
+        self.assertNotIn("mrmap-agent", runner_labels("mrmap-agent-pilot", "provider-b", name))
+        for bad in ["", "PROVIDER-A", "a,b", "a/b", "a" * 41]:
             with self.assertRaises(ValueError):
                 runner_labels("mrmap-agent", bad, name)
 

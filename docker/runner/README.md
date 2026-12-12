@@ -20,10 +20,10 @@ publishing/administration credentials. GitHub-hosted jobs still validate patches
   Do not put secret values in Git. For a private GHCR image authenticate the
   Docker host with a packages-read credential; do not mount it into runners.
 - Create runtime/opencode/ from the effective **delegated** /etc/opencode
-  configuration (including OTA instructions), and runtime/opencode-user.json
+  configuration (including local agent instructions), and runtime/opencode-user.json
   from one representative runner's user config. Compare all five legacy
   profiles first; preserve build/repair/compaction model settings and
-  instructions. Do not blindly copy the OTA administrator's config, auth
+  instructions. Do not blindly copy the host administrator's config, auth
   stores, GitHub login, credential-bearing MCPs or shell history. Disable
   credential-bearing GitHub/Postgres/SonarQube and other privileged MCPs in
   every merged configuration layer. Preserve documentation MCPs and project
@@ -34,7 +34,7 @@ publishing/administration credentials. GitHub-hosted jobs still validate patches
   jobs can read them. Host config must be readable by the image's runner UID,
   but never world-readable if secret-bearing. Preserve host-only permissions.
 - Bind sources are resolved on the Docker daemon host, not necessarily the
-  OTA desktop client. Verify paths and vLLM/DNS/proxy access from the new
+  Docker client environment. Verify paths and vLLM/DNS/proxy access from the new
   network. No incoming network connections are required.
 
 ## Pilot
@@ -58,7 +58,7 @@ for each replica, not N copies of the common label. Legacy labels runner01
 through runner05 still work in the production pool.
 
 Before production, verify no privileged MCP or authenticated gh CLI is
-visible, OpenCode model/profile context settings and instructions match OTA,
+visible, OpenCode model/profile context settings and instructions match the existing installation,
 documentation MCP/skills smoke passes, and the runner user cannot access
 the registrar socket, key, Docker daemon or sudo. Verify two replicas have
 different names/cache/state. Test normal restart, down, scale-up and stale
@@ -90,7 +90,7 @@ configuration changes, drain first as above. Explicitly repeat --scale runner=X
 on up; the Compose default is ONE pilot instance, not the previous fleet size.
 AGENT_PARALLEL limits matrix concurrency; AGENT_BATCH limits discovered tasks
 (default 10, controller caps at 20). Adjust these only after measuring the
-two Spark endpoints; increasing containers alone may not increase throughput.
+configured inference endpoints; increasing containers alone may not increase throughput.
 
 The dashboard reports active assignments without pretending to know total
 registered capacity; Project 3 stores the new runner name in its text field.
@@ -140,7 +140,7 @@ gettext, make, shellcheck, the pinned ORM Lens MCP virtualenv at
 ~/.venvs/orm-lens, pinned MUI and Playwright MCP packages and Chromium with
 its OS dependencies. Browser files are shared through immutable image layers;
 the MCP defaults to Chromium via PLAYWRIGHT_MCP_BROWSER. Remote Context7 and
-project skills remain project/config driven and need the actual OTA smoke.
+project skills remain project/config driven and need the actual deployment smoke.
 
 MrMap's backend and frontend production-matching toolchains (currently
 Python 3.15/Alpine with GDAL/GEOS/PostGIS and Node 26/Alpine) and full Django,
@@ -154,7 +154,7 @@ A fully local MrMap stack would need separately isolated infrastructure and
 is outside this fleet's security boundary.
 
 Keep the MCP version pins synchronized with MrMap's opencode.json and validate
-the actual effective OTA tool inventory/config before cutover. CI tests
+the actual effective legacy tool inventory/config before cutover. CI tests
 command availability, Python venv and package imports, ORM Lens installation,
 the Playwright MCP CLI and launching a real headless browser as runner.
 
@@ -181,11 +181,11 @@ fully customizable through the per-profile JSON or system configuration.
 Review system config precedence; do not retain conflicting managed provider
 or model definitions. Never put secrets into Git or the registrar env file.
 
-Start e.g. five KKS and three other runners (pilot by default):
+Start e.g. five provider-a and three provider-b runners (pilot by default):
 
 ~~~sh
-docker compose -p mrmap-kks --env-file runtime/kks/compose.env up -d --scale runner=5
-docker compose -p mrmap-other --env-file runtime/other/compose.env up -d --scale runner=3
+docker compose -p mrmap-provider-a --env-file runtime/provider-a/compose.env up -d --scale runner=5
+docker compose -p mrmap-provider-b --env-file runtime/provider-b/compose.env up -d --scale runner=3
 ~~~
 
 For each project use the same -p and --env-file on every command, including
@@ -197,7 +197,7 @@ and Docker administrators. Restrict inference credentials and network access.
 All production pools have the normal routing labels and GitHub assigns
 available workers; the controller does not implement weighted or guaranteed
 model routing. The label mrmap-profile-<name> permits targeting a profile
-in smoke tests (use runner_labels ["mrmap-profile-kks"] for one runner).
+in smoke tests (use runner_labels ["mrmap-profile-provider-a"] for one runner).
 A separate pilot pool cannot take production jobs. Smoke role selection tests
 build and repair individually. Model selection precedence per workflow:
 MRMAP_RUNNER_BUILD_MODEL or MRMAP_RUNNER_REPAIR_MODEL, then MRMAP_RUNNER_MODEL,
