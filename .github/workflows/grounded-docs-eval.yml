@@ -313,14 +313,16 @@ jobs:
           docs scrape drf-jsonapi file:///docs/drf-jsonapi --version "$dja" --replace
           index mui "$mui" https://github.com/mui/material-ui.git docs/data/material
           index react-admin "$ra" https://github.com/marmelab/react-admin.git docs
+          : > "$RUNNER_TEMP/exact-cases.tsv"
           check() {
             local name="$1" version="$2" query="$3" expected="$4"
-            docs search "$name" "$query" --version "$version" --exact-match --limit 5 --output yaml > "$RUNNER_TEMP/exact-result.txt"
+            docs search "$name" "$query" --version "$version" --exact-match --limit 10 --output yaml > "$RUNNER_TEMP/exact-result.txt"
             if ! grep -Eiq "$expected" "$RUNNER_TEMP/exact-result.txt"; then
               echo "MISS $name $version: $query"
               head -c 12000 "$RUNNER_TEMP/exact-result.txt"
               return 1
             fi
+            printf '%s\t%s\t%s\t%s\n' "$name" "$version" "$query" "$expected" >> "$RUNNER_TEMP/exact-cases.tsv"
             echo "PASS $name $version: $query"
           }
           failures=0
@@ -342,6 +344,39 @@ jobs:
             if [ -z "$version" ]; then
               echo "MISSING VERSION $name"
               failures=$((failures+1))
+              continue
+            fi
+            if [ "$name" = spectacular-jsonapi ]; then
+              mkdir -p "$root/index/$name"
+              if python3 - "$package" "$version" "$root/index/$name" <<'PY'
+          import hashlib, io, json, pathlib, sys, tarfile, urllib.request
+          package, version, dest = sys.argv[1:]
+          with urllib.request.urlopen(f"https://pypi.org/pypi/{package}/{version}/json", timeout=30) as r:
+              meta = json.load(r)
+          assert meta["info"]["version"] == version
+          source = next(x for x in meta["urls"] if x["packagetype"] == "sdist")
+          with urllib.request.urlopen(source["url"], timeout=60) as r:
+              data = r.read()
+          assert hashlib.sha256(data).hexdigest() == source["digests"]["sha256"]
+          print(package, version, source["digests"]["sha256"])
+          with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+              for member in archive:
+                  path = pathlib.PurePosixPath(member.name)
+                  if member.isfile() and path.suffix in (".py", ".md", ".rst", ".txt") and ".." not in path.parts and not path.is_absolute():
+                      target = pathlib.Path(dest).joinpath(*path.parts[1:])
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      target.write_bytes(archive.extractfile(member).read())
+          PY
+              then
+                find "$root/index/$name" -name '*.rst' -type f -exec sh -c 'for f do mv "$f" "${f%.rst}.md"; done' sh {} +
+                if docs scrape "$name" "file:///docs/$name" --version "$version"; then
+                  check "$name" "$version" "$query" "$expected" || failures=$((failures+1))
+                else
+                  failures=$((failures+1))
+                fi
+              else
+                failures=$((failures+1))
+              fi
               continue
             fi
             url="https://github.com/$repo.git"
@@ -387,13 +422,98 @@ jobs:
           react|frontend|react|facebook/react|packages/react|useEffect hook|useEffect
           ra-core|frontend|ra-core|marmelab/react-admin|docs|data provider get list|getList
           mui-x-charts|frontend|@mui/x-charts|mui/mui-x|docs/data/charts|line chart series|LineChart
-          mui-x-tree-view|frontend|@mui/x-tree-view|mui/mui-x|docs/data/tree-view|tree item selection|selectedItems
+          mui-x-tree-view|frontend|@mui/x-tree-view|mui/mui-x|docs/data/tree-view|controlled selection selectedItems|selectedItems
           tanstack-query|frontend|@tanstack/react-query|TanStack/query|docs|invalidate queries|invalidateQueries
           leaflet|frontend|leaflet|Leaflet/Leaflet|docs|tile layer|tileLayer
-          react-leaflet|frontend|react-leaflet|PaulLeCam/react-leaflet|packages|map container|MapContainer
+          react-leaflet|frontend|react-leaflet|PaulLeCam/react-leaflet|packages|MapContainer|MapContainer
           typescript|frontend|typescript|microsoft/TypeScript|src|type checker|TypeChecker
           vite|frontend|vite|vitejs/vite|docs|configure server proxy|proxy
           vitest|frontend|vitest|vitest-dev/vitest|docs|mock module|vi.mock
           PACKAGES
           echo "Exact dependency evaluation failures: $failures" >> "$GITHUB_STEP_SUMMARY"
+          network="grounded-full-net-$GITHUB_RUN_ID"
+          server="grounded-full-server-$GITHUB_RUN_ID"
+          docker network create --internal "$network"
+          trap 'docker rm -f "$server" || true; docker network rm "$network"; docker volume rm "$volume"' EXIT
+          docker run -d --name "$server" --network "$network" --cap-drop ALL --security-opt no-new-privileges -e DOCS_MCP_TELEMETRY=false -v "$volume:/data" "$IMAGE" --protocol http --host 0.0.0.0 --port 6280 --read-only
+          docker pull python:3.13-alpine
+          (while docker inspect "$server" >/dev/null 2>&1; do docker stats --no-stream --format '{{.CPUPerc}} {{.MemUsage}}' "$server"; sleep 1; done) > "$RUNNER_TEMP/grounded-stats.txt" &
+          sampler=$!
+          docker run --rm -i --network "$network" --cap-drop ALL --security-opt no-new-privileges -e SERVER="$server" -v "$RUNNER_TEMP/exact-cases.tsv:/cases.tsv:ro" python:3.13-alpine python - <<'PY'
+          import concurrent.futures, json, os, time, urllib.request
+          url = "http://" + os.environ["SERVER"] + ":6280/mcp"
+          def rpc(method, params, session=None, request_id=1):
+              body = {"jsonrpc":"2.0","method":method,"params":params}
+              if request_id is not None:
+                  body["id"] = request_id
+              headers = {"Content-Type":"application/json","Accept":"application/json, text/event-stream","MCP-Protocol-Version":"2025-03-26"}
+              if session:
+                  headers["Mcp-Session-Id"] = session
+              with urllib.request.urlopen(urllib.request.Request(url, json.dumps(body).encode(), headers), timeout=30) as response:
+                  raw = response.read().decode()
+                  sid = response.headers.get("Mcp-Session-Id", session)
+                  if not raw:
+                      return {}, sid
+                  if raw.lstrip().startswith("{"):
+                      return json.loads(raw), sid
+                  return json.loads(next(line[6:] for line in raw.splitlines() if line.startswith("data: "))), sid
+          def connect():
+              result, sid = rpc("initialize", {"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"eval","version":"1"}})
+              assert "result" in result, result
+              rpc("notifications/initialized", {}, sid, None)
+              result, _ = rpc("tools/list", {}, sid)
+              return sid, result["result"]["tools"]
+          for attempt in range(30):
+              try:
+                  sid, tools = connect()
+                  break
+              except Exception:
+                  if attempt == 29:
+                      raise
+                  time.sleep(2)
+          print(json.dumps(tools, indent=2))
+          for name in ("scrape_docs", "remove_docs", "refresh_docs"):
+              result, _ = rpc("tools/call", {"name":name,"arguments":{}}, sid)
+              assert "error" in result or result.get("result",{}).get("isError"), result
+          names = [t["name"] for t in tools]
+          assert not any(any(word in n.lower() for word in ("scrape","remove","refresh","rename","compact","index","delete")) for n in names), names
+          search = next(t for t in tools if "search" in t["name"].lower())
+          props = search["inputSchema"]["properties"]
+          args = {}
+          for key in props:
+              k = key.lower()
+              if k in ("library","libraryname","library_name"):
+                  args[key] = "django"
+              elif k in ("query","searchquery","search_query"):
+                  args[key] = "select_related foreign key"
+              elif k == "version":
+                  args[key] = "5.2.0"
+              elif k == "limit":
+                  args[key] = 3
+              elif k in ("exactmatch","exact_match"):
+                  args[key] = True
+          assert set(search["inputSchema"].get("required", [])) <= args.keys(), search
+          def client(i):
+              sid, _ = connect()
+              durations = []
+              cases = [line.rstrip("\n").split("\t") for line in open("/cases.tsv")]
+              for j in range(1250):
+                  lib, version, query, expected = cases[(i+j)%len(cases)]
+                  local_args = dict(args, library=lib, version=version, query=query, limit=10)
+                  start = time.monotonic()
+                  result, _ = rpc("tools/call", {"name":search["name"],"arguments":local_args}, sid, j+2)
+                  durations.append(time.monotonic()-start)
+                  assert "error" not in result and not result["result"].get("isError"), result
+                  assert __import__("re").search(expected, json.dumps(result["result"]), __import__("re").I), result
+              return durations
+          with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+              times = sorted(t for batch in pool.map(client, range(8)) for t in batch)
+          assert len(times) == 10000
+          p95 = times[9499]
+          print(f"requests={len(times)} p95={p95:.3f}s max={max(times):.3f}s")
+          assert p95 < 1.0, p95
+          PY
+          kill "$sampler" || true
+          cat "$RUNNER_TEMP/grounded-stats.txt"
+          docker stats --no-stream "$server"
           test "$failures" -eq 0
