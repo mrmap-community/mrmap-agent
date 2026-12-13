@@ -36,7 +36,20 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" != schedule ]]; then exit 0; fi
           # A successful skipped run has no artifact. Search all recent trusted runs.
           candidates="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow grounded-docs-eval.yml --branch "$GITHUB_REF_NAME" --status success --limit 30 --json databaseId,headSha,event --jq '.[] | select(.event == "schedule" or .event == "workflow_dispatch") | [.databaseId,.headSha] | @tsv')" || exit 0
-          while IFS=      - name: Pull release and record digest
+          while IFS=$'\t' read -r previous sha; do
+            [[ -n "$previous" && "$sha" == "$GITHUB_SHA" ]] || continue
+            candidate="$(mktemp -d)"
+            if gh run download "$previous" --repo "$GITHUB_REPOSITORY" --name "grounded-index-$previous" --dir "$candidate" &&
+               (cd "$candidate"; sha256sum -c SHA256SUMS) &&
+               cmp -s "$RUNNER_TEMP/current-dependencies.sha256" "$candidate/dependencies.sha256"; then
+              rm -rf "$candidate"
+              echo "build=false" >> "$GITHUB_OUTPUT"
+              echo "Dependencies unchanged; reusing validated candidate $previous" >> "$GITHUB_STEP_SUMMARY"
+              break
+            fi
+            rm -rf "$candidate"
+          done <<< "$candidates"
+      - name: Pull release and record digest
         if: steps.snapshot.outputs.build == 'true'
         run: |
           docker pull "$IMAGE"
