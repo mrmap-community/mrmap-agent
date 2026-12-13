@@ -3,6 +3,10 @@ name: Test Agent Setup
 on:
   workflow_dispatch:
     inputs:
+      tool_diagnostics:
+        description: Run independent filesystem and randomized OpenCode tool checks
+        type: boolean
+        default: false
       development_load:
         description: Run eight isolated MrMap repair benchmarks on the pilot pool
         type: boolean
@@ -43,7 +47,7 @@ jobs:
       - opencode
       - ${{ matrix.runner }}
 
-    timeout-minutes: 20
+    timeout-minutes: 25
 
     strategy:
       fail-fast: false
@@ -59,8 +63,97 @@ jobs:
           command -v opencode
           opencode --version
 
+      - name: Verify runner tools and filesystem
+        if: inputs.tool_diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -eq 1001
+          test ! -S /var/run/docker.sock
+          test ! -r /run/secrets/registrar_key
+          test -z "${MUI_RECIPES_API_KEY:-}"
+          if gh auth token >/dev/null 2>&1 || command -v docker || command -v sudo; then exit 1; fi
+          tmp=$(mktemp -d "$RUNNER_TEMP/tool-check.XXXXXXXX")
+          trap 'rm -rf -- "$tmp"' EXIT
+          python3 - "$tmp" <<'PY'
+          import hashlib, os, sys, time
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          data = os.urandom(1024 * 1024)
+          start = time.monotonic()
+          for i in range(20):
+              path = root / str(i)
+              path.write_bytes(data)
+              assert hashlib.sha256(path.read_bytes()).digest() == hashlib.sha256(data).digest()
+              path.unlink()
+          print(f"Filesystem: 20 MiB write/read verified in {time.monotonic()-start:.3f}s")
+          PY
+          {
+            echo '### Runtime inventory'
+            echo '~~~'
+            opencode --version
+            node --version
+            python3 --version
+            if command -v k6; then k6 version; else echo 'k6 not installed (old image)'; fi
+            df -h "$RUNNER_TEMP"
+            for metric in memory.current memory.max memory.events cpu.stat; do
+              if [[ -r "/sys/fs/cgroup/$metric" ]]; then
+                echo "$metric"
+                cat "/sys/fs/cgroup/$metric"
+              fi
+            done
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify OpenCode read, write, edit and shell against random fixtures
+        if: inputs.tool_diagnostics
+        shell: bash
+        env:
+          AGENT_MODEL: ${{ inputs.model_role == 'repair' && (vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL) || (vars.AGENT_BUILD_MODEL || vars.AGENT_MODEL) }}
+          MODEL_ROLE: ${{ inputs.model_role }}
+          OPENCODE_DISABLE_FREE_MODELS: '1'
+        run: |
+          set -euo pipefail
+          if [[ "$MODEL_ROLE" == repair ]]; then
+            AGENT_MODEL="${MRMAP_RUNNER_REPAIR_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
+          else
+            AGENT_MODEL="${MRMAP_RUNNER_BUILD_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
+          fi
+          : "${AGENT_MODEL:?Configure runner model}"
+          work=$(mktemp -d "$RUNNER_TEMP/tool-bench.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          failures=0
+          for trial in 1 2 3; do
+            mkdir "$work/$trial"
+            cd "$work/$trial"
+            git init -q
+            nonce=$(cat /proc/sys/kernel/random/uuid)
+            printf 'token=%s\nstate=before\n' "$nonce" > input.txt
+            started=$SECONDS
+            rc=0
+            marker=$(cat /proc/sys/kernel/random/uuid)
+            echo "::stop-commands::$marker"
+            timeout --kill-after=10s 4m opencode run --standalone --auto --model "$AGENT_MODEL" \
+              'Use Read to read input.txt. Use Write to create proof.txt containing exactly the token value followed by a newline. Use Edit to change only state=before to state=after in input.txt. Use Bash to run sha256sum proof.txt. Do not use network, MCPs or other files. Finish immediately.' > "$work/$trial.log" 2>&1 || rc=$?
+            echo "::$marker::"
+            result=FAIL
+            if [[ "$rc" == 0 && -f proof.txt && ! -L proof.txt && -f input.txt && ! -L input.txt ]] &&
+               cmp -s proof.txt <(printf '%s\n' "$nonce") &&
+               cmp -s input.txt <(printf 'token=%s\nstate=after\n' "$nonce"); then
+              result=PASS
+            else
+              failures=$((failures+1))
+            fi
+            printf 'Trial %s: %s; exit=%s; elapsed=%ss\n' "$trial" "$result" "$rc" "$((SECONDS-started))" >> "$GITHUB_STEP_SUMMARY"
+            # Report only tool markers, not arbitrary model output or credentials.
+            for tool in Read Write Edit; do
+              printf '%s markers: %s\n' "$tool" "$(grep -cE "[←→].* $tool " "$work/$trial.log" || true)" >> "$GITHUB_STEP_SUMMARY"
+            done
+          done
+          test "$failures" -eq 0
+
       - name: Test OpenCode and LLM
-        if: ${{ !inputs.mcp_rollout }}
+        if: ${{ !inputs.mcp_rollout && !inputs.tool_diagnostics }}
         env:
           AGENT_MODEL: ${{ inputs.model_role == 'repair' && (vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL) || (vars.AGENT_BUILD_MODEL || vars.AGENT_MODEL) }}
           MODEL_ROLE: ${{ inputs.model_role }}
@@ -94,12 +187,12 @@ jobs:
           echo "SUCCESS"
 
       - uses: actions/setup-node@v6
-        if: inputs.mcp_rollout
+        if: inputs.mcp_rollout && !inputs.tool_diagnostics
         with:
           node-version: '24'
           package-manager-cache: false
       - name: Test delegated MCP session
-        if: inputs.mcp_rollout
+        if: inputs.mcp_rollout && !inputs.tool_diagnostics
         env:
           AGENT_MODEL: ${{ inputs.model_role == 'repair' && (vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL) || (vars.AGENT_BUILD_MODEL || vars.AGENT_MODEL) }}
           MODEL_ROLE: ${{ inputs.model_role }}
