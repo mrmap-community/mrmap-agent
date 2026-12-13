@@ -126,3 +126,55 @@ jobs:
           assert p95 < 1.0, p95
           PY
           docker stats --no-stream "$server"
+
+      - name: Evaluate retrieval quality on upstream documentation corpora
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/corpora"
+          mkdir -p "$root"
+          git clone --quiet --depth 1 --branch 5.2 https://github.com/django/django.git "$root/django"
+          git clone --quiet --depth 1 --branch 3.16.1 https://github.com/encode/django-rest-framework.git "$root/drf"
+          git clone --quiet --depth 1 --branch v5.13.0 https://github.com/marmelab/react-admin.git "$root/ra"
+          for repo in django drf ra; do git -C "$root/$repo" rev-parse HEAD; done
+          mkdir -p "$root/index/django" "$root/index/drf" "$root/index/ra"
+          cp -a "$root/django/docs/." "$root/index/django/"
+          find "$root/index/django" -name '*.txt' -type f -exec sh -c 'for f do mv "$f" "${f%.txt}.md"; done' sh {} +
+          cp -a "$root/drf/docs/." "$root/index/drf/"
+          cp -a "$root/ra/docs/." "$root/index/ra/"
+          volume="grounded-corpus-$GITHUB_RUN_ID"
+          docker volume create "$volume"
+          trap 'docker volume rm "$volume"' EXIT
+          docs() {
+            docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges -e DOCS_MCP_TELEMETRY=false -e DOCS_MCP_SCRAPER_SECURITY_FILE_ACCESS_ALLOWED_ROOTS=/docs -v "$volume:/data" -v "$root/index:/docs:ro" "$IMAGE" "$@"
+          }
+          docs scrape django file:///docs/django --version 5.2.0
+          docs scrape drf file:///docs/drf --version 3.16.1
+          docs scrape react-admin file:///docs/ra --version 5.13.0
+          passed=0
+          total=0
+          check() {
+            local library="$1" version="$2" query="$3" expected="$4"
+            total=$((total+1))
+            docs search "$library" "$query" --version "$version" --exact-match --limit 5 --output yaml > "$RUNNER_TEMP/retrieval-$total.txt"
+            if grep -Eiq "$expected" "$RUNNER_TEMP/retrieval-$total.txt"; then
+              passed=$((passed+1))
+              echo "PASS $library: $query"
+            else
+              echo "MISS $library: $query"
+            fi
+          }
+          check django 5.2.0 'avoid N plus one queries foreign key' 'select_related|prefetch_related'
+          check django 5.2.0 'run callback after successful database transaction commit' 'on_commit'
+          check django 5.2.0 'lock rows during concurrent updates' 'select_for_update'
+          check django 5.2.0 'database uniqueness constraint conditional' 'UniqueConstraint'
+          check drf 3.16.1 'validate multiple serializer fields together' 'validate\('
+          check drf 3.16.1 'object level permissions detail view' 'has_object_permission|check_object_permissions'
+          check drf 3.16.1 'filter queryset by current user' 'get_queryset'
+          check drf 3.16.1 'cursor pagination ordering' 'CursorPagination'
+          check react-admin 5.13.0 'fetch a single record data provider' 'useGetOne|getOne'
+          check react-admin 5.13.0 'invalidate cached queries refresh view' 'useRefresh|invalidateQueries'
+          check react-admin 5.13.0 'custom list filters' 'Filter|filters'
+          check react-admin 5.13.0 'authorization access resource action' 'canAccess|useCanAccess'
+          echo "Keyword retrieval hit rate: $passed/$total" >> "$GITHUB_STEP_SUMMARY"
+          test "$passed" -ge 10
