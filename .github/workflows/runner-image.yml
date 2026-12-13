@@ -36,9 +36,13 @@ jobs:
         run: |
           set -euo pipefail
           docker run --rm --shm-size=256m --user runner --entrypoint /bin/bash mrmap-runner:test -ec '
-            for tool in git gh jq rg curl bash python3 pip3 node npm npx make patch diff file find ps shellcheck msgfmt msgmerge xgettext; do
+            for tool in git gh jq rg curl bash python3 pip3 node npm npx make patch diff file find ps shellcheck msgfmt msgmerge xgettext k6; do
               command -v "$tool"
             done
+            k6 version | grep -F "v2.4.0"
+            printf "export default function () {}\n" > /tmp/k6-smoke.js
+            k6 inspect /tmp/k6-smoke.js
+            k6 run --vus 1 --iterations 1 /tmp/k6-smoke.js
             python3 -c "import yaml, lxml.etree"
             tmp=$(mktemp -d)
             python3 -m venv "$tmp/venv"
