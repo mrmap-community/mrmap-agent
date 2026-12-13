@@ -105,8 +105,22 @@ jobs:
           first=$(volume "${ids[0]}")
           second=$(volume "${ids[1]}")
           test -n "$first" && test -n "$second" && test "$first" != "$second"
+      - name: Save exact tested image
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: docker save mrmap-runner:test | gzip -1 > "${{ runner.temp }}/tested-runner.tar.gz"
+      - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          name: tested-runner-image
+          path: ${{ runner.temp }}/tested-runner.tar.gz
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
   publish:
     needs: test
+    concurrency:
+      group: runner-image-publication
+      cancel-in-progress: false
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -117,7 +131,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Build and publish versioned image
+      - uses: actions/download-artifact@v8
+        with:
+          name: tested-runner-image
+          path: ${{ runner.temp }}
+      - name: Publish exact tested image
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -125,7 +143,17 @@ jobs:
           image=ghcr.io/mrmap-community/mrmap-runner
           tag="$image:sha-$GITHUB_SHA"
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker build --tag "$tag" docker/runner
+          docker load -i "$RUNNER_TEMP/tested-runner.tar.gz"
+          docker tag mrmap-runner:test "$tag"
           docker push "$tag"
+          # Do not advance the channel from an outdated main run.
+          current=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [[ "$current" == "$GITHUB_SHA" ]]; then
+            docker tag "$tag" "$image:stable"
+            docker push "$image:stable"
+            echo "Stable channel advanced: $tag" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Main advanced; stable channel unchanged. Dispatch the image workflow on current main if needed." >> "$GITHUB_STEP_SUMMARY"
+          fi
           docker logout ghcr.io
           echo "Deploy only the digest printed by docker push: $tag" >> "$GITHUB_STEP_SUMMARY"
