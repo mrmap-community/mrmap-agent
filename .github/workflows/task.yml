@@ -91,7 +91,7 @@ jobs:
     if: needs.prepare.outputs.task != '' && needs.prepare.outputs.task != 'null' && needs.prepare.outputs.prompt != ''
     runs-on: ${{ fromJSON(inputs.recovery_run != '' && '["ubuntu-latest"]' || '["self-hosted","linux","mrmap-agent","opencode"]') }}
     permissions: {}
-    timeout-minutes: 90
+    timeout-minutes: 195
     steps:
       - name: Reuse existing patch without running OpenCode
         if: inputs.recovery_run != ''
@@ -200,14 +200,14 @@ jobs:
           # Disable workflow command parsing while streaming untrusted agent output.
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"
-          timeout --kill-after=20s 75m \
+          timeout --kill-after=20s 180m \
             opencode run --standalone --auto --log-level warn \
               --model "$AGENT_MODEL" "$prompt" 2>&1 \
             | sed -u 's/^/agent: /' || status=$?
           echo "::$marker::"
           echo "OpenCode exit code: $status"
-          # The exit code is diagnostic, not proof that the worktree is unusable.
-          # Only a valid, non-empty candidate may proceed to the mandatory preflight.
+          # Only normally completed implementations may proceed to preflight.
+          test "$status" -eq 0
           test "$(git rev-parse HEAD)" = "$sha"
           git add -A
           if [[ "$(jq -er '.kind' <<< "$TASK")" == conflict ]]; then
@@ -220,9 +220,6 @@ jobs:
             exit 1
           fi
           test "$(stat -c %s "$PATCH")" -le 5000000
-          if ((status != 0)); then
-            echo "::warning::OpenCode exited $status; salvaged a candidate patch, not a completed task. Mandatory preflight still applies."
-          fi
       - uses: actions/upload-artifact@v7
         if: inputs.recovery_run == ''
         with:
@@ -449,7 +446,7 @@ jobs:
     if: needs.preflight.result == 'success' && needs.preflight.outputs.passed == 'false' && needs.preflight.outputs.repairable == 'true'
     runs-on: [self-hosted, linux, mrmap-agent, opencode]
     permissions: {}
-    timeout-minutes: 35
+    timeout-minutes: 75
     outputs:
       repaired: ${{ steps.done.outputs.repaired }}
     steps:
@@ -558,14 +555,15 @@ jobs:
           status=0
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"
-          timeout --kill-after=20s 30m \
+          timeout --kill-after=20s 60m \
             opencode run --standalone --auto --log-level warn \
               --model "$AGENT_MODEL" --file "$work/prompt.txt" -- \
               'Read the attached original task and preflight diagnostics, then repair the candidate as instructed.' 2>&1 \
             | sed -u 's/^/agent: /' || status=$?
           echo "::$marker::"
           echo "OpenCode exit code: $status"
-          # Recover changed candidates even when OpenCode reports an error.
+          # Only normally completed repairs may proceed to recheck.
+          test "$status" -eq 0
           test "$(git rev-parse HEAD)" = "$sha"
           git add -A
           if [[ "$(jq -er '.kind' <<< "$TASK")" == conflict ]]; then
@@ -577,9 +575,6 @@ jobs:
           if cmp -s "$PATCH" "$INPUT_DIR/candidate.patch"; then
             echo "Repair made no changes; stopping instead of retrying identical code." >&2
             exit 1
-          fi
-          if ((status != 0)); then
-            echo "::warning::OpenCode repair exited $status; salvaged a changed candidate patch. Mandatory recheck still applies."
           fi
       - uses: actions/upload-artifact@v7
         with:

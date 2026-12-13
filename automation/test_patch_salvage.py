@@ -38,7 +38,7 @@ class PatchSalvageTests(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(['git', *args], cwd=self.repo, text=True)
 
-    def finish(self, stage, status=1, kind='ci', sha=None):
+    def finish(self, stage, status=0, kind='ci', sha=None):
         self.patch.unlink(missing_ok=True)
         return subprocess.run(
             ['bash', '-euo', 'pipefail', '-c', textwrap.dedent(self.blocks[stage])],
@@ -47,15 +47,18 @@ class PatchSalvageTests(unittest.TestCase):
                  'TASK': json.dumps({'kind': kind}), 'PATCH': str(self.patch),
                  'INPUT_DIR': str(self.root), 'MERGE_HELPER': str(self.root / 'reject.py')})
 
-    def test_nonzero_exit_with_changes_proceeds_in_both_stages(self):
+    def test_only_zero_exit_with_changes_proceeds_in_both_stages(self):
         self.file.write_text('changed\n')
         for stage in (0, 1):
             for status in (0, 1, 124):
                 with self.subTest(stage=stage, status=status):
                     result = self.finish(stage, status)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn('+changed', self.patch.read_text())
-                    self.assertEqual('::warning::' in result.stdout, status != 0)
+                    if status == 0:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertIn('+changed', self.patch.read_text())
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertFalse(self.patch.exists())
 
     def test_empty_patch_still_fails(self):
         for stage in (0, 1):
