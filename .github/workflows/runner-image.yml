@@ -147,7 +147,7 @@ jobs:
           docker tag mrmap-runner:test "$tag"
           docker push "$tag"
           # Do not advance the channel from an outdated main run.
-          current=$(git ls-remote origin refs/heads/main | cut -f1)
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
           if [[ "$current" == "$GITHUB_SHA" ]]; then
             docker tag "$tag" "$image:stable"
             docker push "$image:stable"
