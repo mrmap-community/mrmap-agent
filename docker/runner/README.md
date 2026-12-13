@@ -264,3 +264,22 @@ but the seeded regressions are not current production issues. The standalone
 Python tooling does not exercise the complete Django/React dependency stacks,
 sustained browser sessions or force compaction. These results are a pilot
 capacity signal, not a proof of maximum resource requirements.
+
+## Automatic update preparation
+
+The stable GHCR tag is a discovery channel, not a Compose deployment pin.
+Main image CI transfers the exact locally tested image to the publishing job;
+publication must not rebuild it. Resolve stable to a digest before deployment.
+An outdated main run does not advance stable. If main advances during an image
+build, dispatch the image workflow on current main to refresh the channel.
+
+Automatic host replacement is deliberately not enabled yet. The current
+bootstrap forwards SIGTERM to the listener process group; stopping a busy
+container can interrupt its job. A GitHub busy=false observation alone is
+not a drain protocol. Before enabling automatic updates, prove on the pilot
+pool that job acceptance can be stopped atomically and that accepted jobs
+finish before container replacement. Preserve anonymous state volumes and
+previous image digest; verify registration and smoke results before advancing.
+Keep host update privileges separate from agent containers. Do not mount the
+Docker socket or expose registry/registrar credentials to jobs. Until the
+pilot proves safe draining, use the existing manual drain procedure.
