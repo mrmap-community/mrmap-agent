@@ -600,3 +600,22 @@ jobs:
           cat "$RUNNER_TEMP/grounded-stats.txt"
           docker stats --no-stream "$server"
           test "$failures" -eq 0
+          # Export only a successfully validated, stopped index.
+          docker stop "$server"
+          mkdir -p "$RUNNER_TEMP/grounded-export"
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            -v "$volume:/data:ro" -v "$RUNNER_TEMP/grounded-export:/export" \
+            python:3.13-alpine tar -czf /export/index.tar.gz -C /data .
+          docker image inspect "$IMAGE" --format '{{index .RepoDigests 0}}' > "$RUNNER_TEMP/grounded-export/image.txt"
+          git -C "$root/mrmap" rev-parse HEAD > "$RUNNER_TEMP/grounded-export/mrmap-commit.txt"
+          (cd "$root/mrmap"; sha256sum backend/.requirements/base.txt frontend/package-lock.json) > "$RUNNER_TEMP/grounded-export/dependencies.sha256"
+          cp "$RUNNER_TEMP/exact-cases.tsv" "$RUNNER_TEMP/grounded-export/"
+          (cd "$RUNNER_TEMP/grounded-export"; sha256sum index.tar.gz image.txt mrmap-commit.txt dependencies.sha256 exact-cases.tsv > SHA256SUMS)
+      - name: Upload validated index candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: grounded-index-${{ github.run_id }}
+          path: ${{ runner.temp }}/grounded-export/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
