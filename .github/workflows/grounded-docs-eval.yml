@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/grounded-docs-eval.yml'
+      - 'docker/grounded-docs/**'
   workflow_dispatch:
   schedule:
     - cron: '23 3 * * *'
@@ -16,6 +17,9 @@ jobs:
     env:
       IMAGE: ghcr.io/arabold/docs-mcp-server:3.6.1
     steps:
+      - uses: actions/checkout@v4
+      - name: Validate host import script syntax
+        run: bash -n docker/grounded-docs/import.sh
       - name: Resolve dependency snapshot and check existing candidate
         id: snapshot
         env:
