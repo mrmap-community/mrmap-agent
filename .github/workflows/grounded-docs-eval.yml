@@ -42,3 +42,87 @@ jobs:
           ! grep -q atomicfixturebeta "$RUNNER_TEMP/v1.txt"
           ! grep -q atomicfixturealpha "$RUNNER_TEMP/v2.txt"
           echo 'Offline indexing, persistence across containers and exact version retrieval passed.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Real Django documentation and eight concurrent MCP clients
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/real-docs"
+          curl --fail --location --retry 2 https://raw.githubusercontent.com/django/django/5.2/docs/ref/models/querysets.txt -o "$RUNNER_TEMP/real-docs/querysets.md"
+          volume="grounded-real-$GITHUB_RUN_ID"
+          network="grounded-offline-$GITHUB_RUN_ID"
+          server="grounded-server-$GITHUB_RUN_ID"
+          docker volume create "$volume"
+          docker network create --internal "$network"
+          trap 'docker rm -f "$server" || true; docker network rm "$network"; docker volume rm "$volume"' EXIT
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges -e DOCS_MCP_TELEMETRY=false -e DOCS_MCP_SCRAPER_SECURITY_FILE_ACCESS_ALLOWED_ROOTS=/docs -v "$volume:/data" -v "$RUNNER_TEMP/real-docs:/docs:ro" "$IMAGE" scrape django file:///docs --version 5.2.0
+          docker run -d --name "$server" --network "$network" --cap-drop ALL --security-opt no-new-privileges -e DOCS_MCP_TELEMETRY=false -v "$volume:/data" "$IMAGE" --protocol http --host 0.0.0.0 --port 6280 --read-only
+          docker pull python:3.13-alpine
+          docker run --rm -i --network "$network" --cap-drop ALL --security-opt no-new-privileges -e SERVER="$server" python:3.13-alpine python - <<'PY'
+          import concurrent.futures, json, os, time, urllib.request
+          url = "http://" + os.environ["SERVER"] + ":6280/mcp"
+          def rpc(method, params, session=None, request_id=1):
+              body = {"jsonrpc":"2.0","method":method,"params":params}
+              if request_id is not None:
+                  body["id"] = request_id
+              headers = {"Content-Type":"application/json","Accept":"application/json, text/event-stream","MCP-Protocol-Version":"2025-03-26"}
+              if session:
+                  headers["Mcp-Session-Id"] = session
+              with urllib.request.urlopen(urllib.request.Request(url, json.dumps(body).encode(), headers), timeout=30) as response:
+                  raw = response.read().decode()
+                  sid = response.headers.get("Mcp-Session-Id", session)
+                  if not raw:
+                      return {}, sid
+                  if raw.lstrip().startswith("{"):
+                      return json.loads(raw), sid
+                  return json.loads(next(line[6:] for line in raw.splitlines() if line.startswith("data: "))), sid
+          def connect():
+              result, sid = rpc("initialize", {"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"eval","version":"1"}})
+              assert "result" in result, result
+              rpc("notifications/initialized", {}, sid, None)
+              result, _ = rpc("tools/list", {}, sid)
+              return sid, result["result"]["tools"]
+          for attempt in range(30):
+              try:
+                  sid, tools = connect()
+                  break
+              except Exception:
+                  if attempt == 29:
+                      raise
+                  time.sleep(2)
+          print(json.dumps(tools, indent=2))
+          names = [t["name"] for t in tools]
+          assert not any(any(word in n.lower() for word in ("scrape","remove","refresh","rename","compact","index","delete")) for n in names), names
+          search = next(t for t in tools if "search" in t["name"].lower())
+          props = search["inputSchema"]["properties"]
+          args = {}
+          for key in props:
+              k = key.lower()
+              if k in ("library","libraryname","library_name"):
+                  args[key] = "django"
+              elif k in ("query","searchquery","search_query"):
+                  args[key] = "select_related foreign key"
+              elif k == "version":
+                  args[key] = "5.2.0"
+              elif k == "limit":
+                  args[key] = 3
+              elif k in ("exactmatch","exact_match"):
+                  args[key] = True
+          assert set(search["inputSchema"].get("required", [])) <= args.keys(), search
+          def client(i):
+              sid, _ = connect()
+              durations = []
+              for j in range(125):
+                  start = time.monotonic()
+                  result, _ = rpc("tools/call", {"name":search["name"],"arguments":args}, sid, j+2)
+                  durations.append(time.monotonic()-start)
+                  assert "error" not in result and not result["result"].get("isError"), result
+                  assert "select_related" in json.dumps(result["result"]), result
+              return durations
+          with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+              times = sorted(t for batch in pool.map(client, range(8)) for t in batch)
+          p95 = times[949]
+          print(f"requests={len(times)} p95={p95:.3f}s max={max(times):.3f}s")
+          assert p95 < 1.0, p95
+          PY
+          docker stats --no-stream "$server"
