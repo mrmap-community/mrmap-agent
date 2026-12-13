@@ -321,6 +321,6 @@ jobs:
           check django "$django" 'transaction commit callback' on_commit
           check drf "$drf" 'object level permissions' has_object_permission
           check drf-jsonapi "$dja" 'include related resources compound document' 'included_serializers|IncludedResourcesFilter'
-          check drf-jsonapi "$dja" 'sparse fieldsets query parameter' 'fields\\[|sparse'
+          check drf-jsonapi "$dja" 'sparse fieldsets query parameter' 'fields[[]|sparse'
           check mui "$mui" 'customize component theme style overrides' styleOverrides
           check react-admin "$ra" 'authorization resource action' 'canAccess|useCanAccess'
