@@ -9,7 +9,7 @@ permissions:
 jobs:
   offline-search:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     env:
       IMAGE: ghcr.io/arabold/docs-mcp-server:3.6.1
     steps:
@@ -331,4 +331,69 @@ jobs:
           check mui "$mui" 'customize component theme style overrides' styleOverrides || failures=$((failures+1))
           check react-admin "$ra" 'authorization resource action' 'canAccess|useCanAccess' || failures=$((failures+1))
 
+
+          # Evaluate additional dependencies independently; missing exact sources are failures.
+          while IFS='|' read -r name kind package repo path query expected; do
+            if [ "$kind" = backend ]; then
+              version="$(backend_version "$package")"
+            else
+              version="$(frontend_version "$package")"
+            fi
+            if [ -z "$version" ]; then
+              echo "MISSING VERSION $name"
+              failures=$((failures+1))
+              continue
+            fi
+            url="https://github.com/$repo.git"
+            tag=""
+            for candidate in "$version" "v$version" "$package@$version" "v$version"; do
+              if git ls-remote --exit-code --tags "$url" "refs/tags/$candidate" >/dev/null 2>&1; then
+                tag="$candidate"
+                break
+              fi
+            done
+            if [ -z "$tag" ]; then
+              echo "MISSING EXACT TAG $name $version"
+              failures=$((failures+1))
+              continue
+            fi
+            if ! git clone --quiet --depth 1 --branch "$tag" "$url" "$root/$name"; then
+              failures=$((failures+1))
+              continue
+            fi
+            echo "$name $version $(git -C "$root/$name" rev-parse HEAD)"
+            if [ ! -d "$root/$name/$path" ]; then
+              echo "MISSING SOURCE DIRECTORY $name $path"
+              failures=$((failures+1))
+              continue
+            fi
+            mkdir -p "$root/index/$name"
+            cp -a "$root/$name/$path/." "$root/index/$name/"
+            find "$root/index/$name" -type f \( -name '*.rst' -o -name '*.txt' \) -exec sh -c 'for f do mv "$f" "${f%.*}.md"; done' sh {} +
+            if ! docs scrape "$name" "file:///docs/$name" --version "$version"; then
+              failures=$((failures+1))
+              continue
+            fi
+            check "$name" "$version" "$query" "$expected" || failures=$((failures+1))
+          done <<'PACKAGES'
+          django-filter|backend|django-filter|carltongibson/django-filter|docs|FilterSet|FilterSet
+          guardian|backend|django-guardian|django-guardian/django-guardian|docs|object permissions assign|assign_perm
+          spectacular-jsonapi|backend|drf-spectacular-jsonapi|jokiefer/drf-spectacular-jsonapi|docs|JSON API schema|JSON:API|JSONAPI
+          celery|backend|celery|celery/celery|docs|task retry|autoretry_for|retry
+          channels|backend|channels|django/channels|docs|websocket consumer|AsyncWebsocketConsumer
+          celery-beat|backend|django-celery-beat|celery/django-celery-beat|docs|periodic task schedule|PeriodicTask
+          psycopg|backend|psycopg|psycopg/psycopg|docs|connection transaction|transaction
+          pgtrigger|backend|django-pgtrigger|AmbitionEng/django-pgtrigger|docs|protect trigger|Protect
+          react|frontend|react|facebook/react|packages/react|useEffect hook|useEffect
+          ra-core|frontend|ra-core|marmelab/react-admin|docs|data provider get list|getList
+          mui-x-charts|frontend|@mui/x-charts|mui/mui-x|docs/data/charts|line chart series|LineChart
+          mui-x-tree-view|frontend|@mui/x-tree-view|mui/mui-x|docs/data/tree-view|tree item selection|selectedItems
+          tanstack-query|frontend|@tanstack/react-query|TanStack/query|docs|invalidate queries|invalidateQueries
+          leaflet|frontend|leaflet|Leaflet/Leaflet|docs|tile layer|tileLayer
+          react-leaflet|frontend|react-leaflet|PaulLeCam/react-leaflet|packages|map container|MapContainer
+          typescript|frontend|typescript|microsoft/TypeScript|src|type checker|TypeChecker
+          vite|frontend|vite|vitejs/vite|docs|configure server proxy|proxy
+          vitest|frontend|vitest|vitest-dev/vitest|docs|mock module|vi.mock
+          PACKAGES
+          echo "Exact dependency evaluation failures: $failures" >> "$GITHUB_STEP_SUMMARY"
           test "$failures" -eq 0
