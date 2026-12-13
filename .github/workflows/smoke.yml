@@ -38,7 +38,7 @@ permissions: {}
 
 jobs:
   runner:
-    if: ${{ !inputs.development_load }}
+    if: ${{ !inputs.development_load && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     name: Test ${{ matrix.runner }}
     runs-on:
       - self-hosted
@@ -72,6 +72,10 @@ jobs:
           test ! -S /var/run/docker.sock
           test ! -r /run/secrets/registrar_key
           test -z "${MUI_RECIPES_API_KEY:-}"
+          test -r /etc/opencode/opencode.json
+          test ! -w /etc/opencode/opencode.json
+          test ! -w /etc/opencode
+          jq -e 'any(.permissions[]?; .action == "mui-mcp_generateReactCode" and .resource == "*" and .effect == "deny") and ([.policies[]? | select(.action == "mcp.use" and .effect == "deny") | .resource] | contains(["github", "postgres", "sonarqube"])) and any(.policies[]?; .action == "tool.use" and .resource == "mui-mcp_generateReactCode:*" and .effect == "deny")' /etc/opencode/opencode.json >/dev/null
           if gh auth token >/dev/null 2>&1 || command -v docker || command -v sudo; then exit 1; fi
           tmp=$(mktemp -d "$RUNNER_TEMP/tool-check.XXXXXXXX")
           trap 'rm -rf -- "$tmp"' EXIT
@@ -234,7 +238,7 @@ jobs:
           grep -Eq '^MCP_ROLLOUT_OK[[:space:]]*$' "$work/smoke.log"
 
   development:
-    if: inputs.development_load
+    if: inputs.development_load && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     name: Repair ${{ matrix.module }} on ${{ inputs.load_profile }}
     runs-on:
       - self-hosted
