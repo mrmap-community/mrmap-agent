@@ -36,6 +36,13 @@ RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && chown runner:runner /home/runner/.local /home/runner/.local/share /home/runner/.config \
  && install -d -o runner -g runner /opt/hostedtoolcache \
  && install -d -m 0700 /run/mrmap-registrar
+# Stable k6 CLI, pinned release and upstream asset digest (amd64 fleet).
+RUN test "$(dpkg --print-architecture)" = amd64 \
+ && curl --fail --silent --show-error --location --retry 3 https://github.com/grafana/k6/releases/download/v2.4.0/k6-v2.4.0-linux-amd64.tar.gz -o /tmp/k6.tar.gz \
+ && echo '5a5ecf23529ccf93135bc7e5b0c1cd5126ecf5f2672e22eed1556a0ab74abb87  /tmp/k6.tar.gz' | sha256sum -c - \
+ && tar -xzf /tmp/k6.tar.gz -C /usr/local/bin --strip-components=1 k6-v2.4.0-linux-amd64/k6 \
+ && rm /tmp/k6.tar.gz \
+ && k6 version
 # Static ORM analysis and browser MCP use the same paths/versions as MrMap.
 # Browser binaries live in shared immutable image layers, not a per-runner cache.
 RUN python3 -m venv /home/runner/.venvs/orm-lens \
