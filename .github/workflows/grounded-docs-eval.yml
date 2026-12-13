@@ -1,0 +1,44 @@
+name: Grounded Docs evaluation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/grounded-docs-eval.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline-search:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      IMAGE: ghcr.io/arabold/docs-mcp-server:3.6.1
+    steps:
+      - name: Pull release and record digest
+        run: |
+          docker pull "$IMAGE"
+          docker image inspect "$IMAGE" --format '{{json .RepoDigests}}'
+      - name: Index isolated versioned fixtures and test offline retrieval
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/docs/v1" "$RUNNER_TEMP/docs/v2"
+          printf '# Transaction guide\nUse atomicfixturealpha for version one transactions.\n' > "$RUNNER_TEMP/docs/v1/transactions.md"
+          printf '# Transaction guide\nUse atomicfixturebeta for version two transactions.\n' > "$RUNNER_TEMP/docs/v2/transactions.md"
+          volume="grounded-eval-$GITHUB_RUN_ID"
+          docker volume create "$volume"
+          trap 'docker volume rm "$volume"' EXIT
+          run_docs() {
+            docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+              -e DOCS_MCP_TELEMETRY=false \
+              -e DOCS_MCP_SCRAPER_SECURITY_FILE_ACCESS_ALLOWED_ROOTS=/docs \
+              -v "$volume:/data" -v "$RUNNER_TEMP/docs:/docs:ro" "$IMAGE" "$@"
+          }
+          run_docs scrape fixture file:///docs/v1 --version 1.0.0
+          run_docs scrape fixture file:///docs/v2 --version 2.0.0
+          run_docs search fixture atomicfixturealpha --version 1.0.0 --exact-match --limit 3 --output yaml > "$RUNNER_TEMP/v1.txt"
+          run_docs search fixture atomicfixturebeta --version 2.0.0 --exact-match --limit 3 --output yaml > "$RUNNER_TEMP/v2.txt"
+          grep -q atomicfixturealpha "$RUNNER_TEMP/v1.txt"
+          grep -q atomicfixturebeta "$RUNNER_TEMP/v2.txt"
+          ! grep -q atomicfixturebeta "$RUNNER_TEMP/v1.txt"
+          ! grep -q atomicfixturealpha "$RUNNER_TEMP/v2.txt"
+          echo 'Offline indexing, persistence across containers and exact version retrieval passed.' >> "$GITHUB_STEP_SUMMARY"
