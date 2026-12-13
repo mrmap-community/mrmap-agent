@@ -4,8 +4,11 @@ on:
     paths:
       - '.github/workflows/grounded-docs-eval.yml'
   workflow_dispatch:
+  schedule:
+    - cron: '23 3 * * *'
 permissions:
   contents: read
+  actions: read
 jobs:
   offline-search:
     runs-on: ubuntu-latest
@@ -13,11 +16,36 @@ jobs:
     env:
       IMAGE: ghcr.io/arabold/docs-mcp-server:3.6.1
     steps:
+      - name: Resolve dependency snapshot and check existing candidate
+        id: snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/mrmap-exact"
+          mkdir -p "$root/index"
+          git clone --quiet --depth 1 --branch develop https://github.com/mrmap-community/mrmap.git "$root/mrmap"
+          (cd "$root/mrmap"; sha256sum backend/.requirements/base.txt frontend/package-lock.json) > "$RUNNER_TEMP/current-dependencies.sha256"
+          echo "build=true" >> "$GITHUB_OUTPUT"
+          # PRs and manual runs always validate; scheduled runs may reuse a recent successful candidate.
+          if [[ "$GITHUB_EVENT_NAME" != schedule ]]; then exit 0; fi
+          previous="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow grounded-docs-eval.yml --branch "$GITHUB_REF_NAME" --status success --limit 30 --json databaseId,headSha --jq ".[] | select(.headSha == \"$GITHUB_SHA\") | .databaseId" | head -n 1)" || exit 0
+          if [[ -z "$previous" ]]; then exit 0; fi
+          mkdir -p "$RUNNER_TEMP/previous-index"
+          if gh run download "$previous" --repo "$GITHUB_REPOSITORY" --name "grounded-index-$previous" --dir "$RUNNER_TEMP/previous-index" &&
+             (cd "$RUNNER_TEMP/previous-index"; sha256sum -c SHA256SUMS) &&
+             cmp -s "$RUNNER_TEMP/current-dependencies.sha256" "$RUNNER_TEMP/previous-index/dependencies.sha256"; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "Dependencies unchanged; reusing validated candidate $previous" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Pull release and record digest
+        if: steps.snapshot.outputs.build == 'true'
         run: |
           docker pull "$IMAGE"
           docker image inspect "$IMAGE" --format '{{json .RepoDigests}}'
       - name: Index isolated versioned fixtures and test offline retrieval
+        if: steps.snapshot.outputs.build == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -44,6 +72,7 @@ jobs:
           echo 'Offline indexing, persistence across containers and exact version retrieval passed.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Real Django documentation and eight concurrent MCP clients
+        if: steps.snapshot.outputs.build == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -128,6 +157,7 @@ jobs:
           docker stats --no-stream "$server"
 
       - name: Evaluate retrieval quality on upstream documentation corpora
+        if: steps.snapshot.outputs.build == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -265,12 +295,11 @@ jobs:
           docker stats --no-stream "$server"
 
       - name: Evaluate exact MrMap dependency versions
+        if: steps.snapshot.outputs.build == 'true'
         shell: bash
         run: |
           set -euo pipefail
           root="$RUNNER_TEMP/mrmap-exact"
-          mkdir -p "$root/index"
-          git clone --quiet --depth 1 --branch develop https://github.com/mrmap-community/mrmap.git "$root/mrmap"
           git -C "$root/mrmap" rev-parse HEAD
           backend_version() {
             sed -n "s/^$1==\([^ ]*\)$/\1/p" "$root/mrmap/backend/.requirements/base.txt"
@@ -613,6 +642,7 @@ jobs:
           cp "$RUNNER_TEMP/exact-cases.tsv" "$RUNNER_TEMP/grounded-export/"
           (cd "$RUNNER_TEMP/grounded-export"; sha256sum index.tar.gz image.txt mrmap-commit.txt dependencies.sha256 exact-cases.tsv > SHA256SUMS)
       - name: Restore exported index into fresh volume and verify retrieval
+        if: steps.snapshot.outputs.build == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -702,6 +732,7 @@ jobs:
           assert p95 < 1.0, p95
           PY
       - name: Upload validated index candidate
+        if: steps.snapshot.outputs.build == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: grounded-index-${{ github.run_id }}
