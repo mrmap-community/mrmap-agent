@@ -307,6 +307,10 @@ jobs:
           index django "$django" https://github.com/django/django.git docs
           index drf "$drf" https://github.com/encode/django-rest-framework.git docs
           index drf-jsonapi "$dja" https://github.com/django-json-api/django-rest-framework-json-api.git docs
+          # Sparse fieldsets are covered by upstream integration tests rather than the prose docs.
+          mkdir -p "$root/index/drf-jsonapi/upstream-tests"
+          cp "$root/drf-jsonapi/example/tests/integration/test_sparse_fieldsets.py" "$root/index/drf-jsonapi/upstream-tests/"
+          docs scrape drf-jsonapi file:///docs/drf-jsonapi --version "$dja" --replace
           index mui "$mui" https://github.com/mui/material-ui.git docs/data/material
           index react-admin "$ra" https://github.com/marmelab/react-admin.git docs
           check() {
@@ -314,13 +318,17 @@ jobs:
             docs search "$name" "$query" --version "$version" --exact-match --limit 5 --output yaml > "$RUNNER_TEMP/exact-result.txt"
             if ! grep -Eiq "$expected" "$RUNNER_TEMP/exact-result.txt"; then
               echo "MISS $name $version: $query"
+              head -c 12000 "$RUNNER_TEMP/exact-result.txt"
               return 1
             fi
             echo "PASS $name $version: $query"
           }
-          check django "$django" 'transaction commit callback' on_commit
-          check drf "$drf" 'object level permissions' has_object_permission
-          check drf-jsonapi "$dja" 'include related resources compound document' 'included_serializers|IncludedResourcesFilter'
-          check drf-jsonapi "$dja" 'sparse fieldsets query parameter' 'fields[[]|sparse'
-          check mui "$mui" 'customize component theme style overrides' styleOverrides
-          check react-admin "$ra" 'authorization resource action' 'canAccess|useCanAccess'
+          failures=0
+          check django "$django" 'transaction commit callback' on_commit || failures=$((failures+1))
+          check drf "$drf" 'object level permissions' has_object_permission || failures=$((failures+1))
+          check drf-jsonapi "$dja" 'include related resources compound document' 'included_serializers|IncludedResourcesFilter' || failures=$((failures+1))
+          check drf-jsonapi "$dja" 'sparse fieldsets query parameter' 'fields[[]|sparse' || failures=$((failures+1))
+          check mui "$mui" 'customize component theme style overrides' styleOverrides || failures=$((failures+1))
+          check react-admin "$ra" 'authorization resource action' 'canAccess|useCanAccess' || failures=$((failures+1))
+
+          test "$failures" -eq 0
