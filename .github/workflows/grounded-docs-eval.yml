@@ -449,6 +449,7 @@ jobs:
                 ogc-wms/1.1.1) doc_id=01-068r3 ;;
                 ogc-wms/1.3.0) doc_id=06-042 ;;
                 ogc-csw/2.0.2) doc_id=07-006r1 ;;
+                ogc-ows-context/1.0) doc_id=12-080r2 ;;
                 *) exit 1 ;;
               esac
               if ! head -c 5 "$dest/source" | grep -q '%PDF-'; then
@@ -508,7 +509,7 @@ jobs:
           ogc-gml-schema|3.2.1|https://schemas.opengis.net/gml/3.2.1/geometryBasic0d1d.xsd|Point coordinate position|Point
           ogc-ows-schema|1.1.0|https://schemas.opengis.net/ows/1.1.0/owsCommon.xsd|OWS common schema|ows
           ogc-ows-schema|2.0|https://schemas.opengis.net/ows/2.0/owsExceptionReport.xsd|ExceptionReport exception code|ExceptionReport
-          ogc-ows-context|1.0|https://docs.ogc.org/is/12-080r2/12-080r2.html|OWS Context offering resource|offering
+          ogc-ows-context|1.0|https://docs.ogc.org/is/12-080r2/12-080r2.pdf|OWS Context offering resource|offering
           dcat-ap|3.0.0|https://semiceu.github.io/DCAT-AP/releases/3.0.0/|Dataset distribution|Distribution
           xml-schema|1.1|https://www.w3.org/TR/xmlschema11-1/|complex type definition|complex type
           xml-namespaces|1.0|https://www.w3.org/TR/2009/REC-xml-names-20091208/|namespace prefix declaration|prefix
