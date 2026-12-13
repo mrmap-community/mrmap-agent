@@ -39,8 +39,8 @@ jobs:
           run_docs search fixture atomicfixturebeta --version 2.0.0 --exact-match --limit 3 --output yaml > "$RUNNER_TEMP/v2.txt"
           grep -q atomicfixturealpha "$RUNNER_TEMP/v1.txt"
           grep -q atomicfixturebeta "$RUNNER_TEMP/v2.txt"
-          ! grep -q atomicfixturebeta "$RUNNER_TEMP/v1.txt"
-          ! grep -q atomicfixturealpha "$RUNNER_TEMP/v2.txt"
+          if grep -q atomicfixturebeta "$RUNNER_TEMP/v1.txt"; then exit 1; fi
+          if grep -q atomicfixturealpha "$RUNNER_TEMP/v2.txt"; then exit 1; fi
           echo 'Offline indexing, persistence across containers and exact version retrieval passed.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Real Django documentation and eight concurrent MCP clients
@@ -263,3 +263,64 @@ jobs:
           kill "$sampler" || true
           cat "$RUNNER_TEMP/grounded-stats.txt"
           docker stats --no-stream "$server"
+
+      - name: Evaluate exact MrMap dependency versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/mrmap-exact"
+          mkdir -p "$root/index"
+          git clone --quiet --depth 1 --branch develop https://github.com/mrmap-community/mrmap.git "$root/mrmap"
+          git -C "$root/mrmap" rev-parse HEAD
+          backend_version() {
+            sed -n "s/^$1==\([^ ]*\)$/\1/p" "$root/mrmap/backend/.requirements/base.txt"
+          }
+          frontend_version() {
+            jq -er --arg key "node_modules/$1" '.packages[$key].version' "$root/mrmap/frontend/package-lock.json"
+          }
+          django="$(backend_version Django)"
+          drf="$(backend_version djangorestframework)"
+          dja="$(backend_version djangorestframework-jsonapi)"
+          mui="$(frontend_version @mui/material)"
+          ra="$(frontend_version react-admin)"
+          volume="grounded-exact-$GITHUB_RUN_ID"
+          docker volume create "$volume"
+          trap 'docker volume rm "$volume"' EXIT
+          docs() {
+            docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges -e DOCS_MCP_TELEMETRY=false -e DOCS_MCP_SCRAPER_SECURITY_FILE_ACCESS_ALLOWED_ROOTS=/docs -v "$volume:/data" -v "$root/index:/docs:ro" "$IMAGE" "$@"
+          }
+          index() {
+            local name="$1" version="$2" repo="$3" path="$4" tag
+            test -n "$version"
+            for tag in "$version" "v$version"; do
+              if git ls-remote --exit-code --tags "$repo" "refs/tags/$tag" >/dev/null; then
+                break
+              fi
+            done
+            git clone --quiet --depth 1 --branch "$tag" "$repo" "$root/$name"
+            echo "$name $version $(git -C "$root/$name" rev-parse HEAD)"
+            mkdir -p "$root/index/$name"
+            cp -a "$root/$name/$path/." "$root/index/$name/"
+            find "$root/index/$name" -name '*.txt' -type f -exec sh -c 'for f do mv "$f" "${f%.txt}.md"; done' sh {} +
+            docs scrape "$name" "file:///docs/$name" --version "$version"
+          }
+          index django "$django" https://github.com/django/django.git docs
+          index drf "$drf" https://github.com/encode/django-rest-framework.git docs
+          index drf-jsonapi "$dja" https://github.com/django-json-api/django-rest-framework-json-api.git docs
+          index mui "$mui" https://github.com/mui/material-ui.git docs/data/material
+          index react-admin "$ra" https://github.com/marmelab/react-admin.git docs
+          check() {
+            local name="$1" version="$2" query="$3" expected="$4"
+            docs search "$name" "$query" --version "$version" --exact-match --limit 5 --output yaml > "$RUNNER_TEMP/exact-result.txt"
+            if ! grep -Eiq "$expected" "$RUNNER_TEMP/exact-result.txt"; then
+              echo "MISS $name $version: $query"
+              return 1
+            fi
+            echo "PASS $name $version: $query"
+          }
+          check django "$django" 'transaction commit callback' on_commit
+          check drf "$drf" 'object level permissions' has_object_permission
+          check drf-jsonapi "$dja" 'include related resources compound document' 'included_serializers|IncludedResourcesFilter'
+          check drf-jsonapi "$dja" 'sparse fieldsets query parameter' 'fields\\[|sparse'
+          check mui "$mui" 'customize component theme style overrides' styleOverrides
+          check react-admin "$ra" 'authorization resource action' 'canAccess|useCanAccess'
