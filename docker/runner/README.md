@@ -1,4 +1,4 @@
-# Docker runner fleet — pilot, not yet deployed
+# Docker runner fleet
 
 A single Compose runner service scales horizontally. The registrar holds a
 dedicated GitHub App key and calls only repository runner endpoints. Its
@@ -6,6 +6,8 @@ root-only Unix socket is not exposed over TCP; the root bootstrap switches to
 the unprivileged runner user for registration and every job. Do not enable
 privileged mode, mount the Docker socket, enable sudo, or give agent jobs
 publishing/administration credentials. GitHub-hosted jobs still validate patches.
+
+Production runs eight replicas. Every new image requires a host admission directory before registration, including pilot profiles. Provision it and follow the eight-runner migration in the [Grounded Docs production runbook](../grounded-docs/RUNBOOK.md). The five-runner Supervisor cutover below records the earlier migration.
 
 ## One-time provisioning
 

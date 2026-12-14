@@ -17,17 +17,16 @@ flowchart TD
         Fleet["OpenCode fleet<br/>8 coding runners"]
         MCP["Grounded Docs MCP<br/>Read-only active index"]
         Fleet -->|Versioned documentation queries| MCP
-        Maintenance["Protected maintenance runner<br/>Planned"]
+        Maintenance["Protected maintenance runner<br/>Requires operator acceptance"]
         Maintenance -.->|Validated index switch / rollback| MCP
     end
     Fleet -->|Inference API| LLM["Remote vLLM inference<br/>Dedicated Spark infrastructure"]
     Eval["GitHub Actions<br/>Documentation build and validation"] -->|Trusted artifact / manual activation| MCP
-    Eval -.->|Automated deployment planned| Maintenance
+    Eval -.->|Deployment after acceptance| Maintenance
     Fleet -.->|Per-job MCP and cache metrics planned| Dashboard
 ```
 
-Solid connections describe the deployed architecture; dashed connections
-describe planned automation and observability. The documentation artifact is
+Solid connections describe the deployed architecture. Enabling the maintenance workflow requires operator acceptance. Per-job observability is planned. The documentation artifact is
 currently activated manually by an operator on the Docker host, not directly
 by a GitHub-hosted runner.
 
@@ -52,8 +51,7 @@ when recreating the connected Docker fleet.
 
 - Make the network overlay part of the standard fleet deployment.
 - Establish a dedicated, protected maintenance runner, separate from coding jobs.
-- Automate validated index updates with safe switching and rollback; keep
-  automatic deployment disabled until these safeguards are verified.
+- Accept the lifecycle on the host before enabling automatic deployment.
 - Extend the Agent Control Center with per-job MCP usage, tool errors,
   token consumption and prefix-cache metrics.
 - Measure CI outcomes and repair rates in regular agent jobs.
@@ -122,3 +120,40 @@ to the actual job during an active step, or the enclosing run otherwise.
 
 See [Docker deployment and migration](docker/runner/README.md). The Docker fleet is the deployed configuration described above. The legacy
 Supervisor migration instructions remain available for reference.
+
+## Grounded Docs maintenance
+
+Hosted evaluation fingerprints dependency locks, resolved upstream commits, package and specification content, the build recipe and the server image digest. Scheduled evaluations reuse a matching, unexpired candidate. Manual evaluations rebuild. Deployment is opt-in. The maintenance host independently verifies the successful trusted run and downloaded artifact, stages the candidate, then attempts exclusive access.
+
+```mermaid
+flowchart TD
+    A[Hosted evaluation on main] --> B{Inputs match validated artifact?}
+    B -->|Yes| P[Publish reuse record]
+    B -->|No| C[Build, restore and test index]
+    C --> D[Publish validated index]
+    P --> E[Verify originating run and artifact]
+    D --> E
+    E --> F{Deployment enabled?}
+    F -->|Yes| G[Maintenance host verifies and imports]
+    G --> H{Exclusive admission available?}
+    H -->|Busy| I[Defer to next evaluation or dispatch]
+    H -->|Idle| J[Activate and smoke-test on production network]
+    J --> K[Commit or restore, then release gate]
+```
+
+```mermaid
+flowchart LR
+    subgraph GitHubHosted[GitHub-hosted CI]
+        PR[PR evaluation]
+        Trusted[Protected main evaluation]
+        Deploy[Protected main deploy workflow]
+    end
+    Trusted -->|Run-bound artifact| Deploy
+    Deploy -->|Group restricted to workflow and ref| M[Maintenance runner]
+    M -->|Local Docker administration| S[Read-only MCP]
+    K[Registrar with dedicated App key] -->|Root bootstrap socket| R[Eight coding runners]
+    R -->|Private network, no Docker socket| S
+    R -->|Inference credential| V[Remote vLLM]
+```
+
+The [production runbook](docker/grounded-docs/RUNBOOK.md) covers runner admission, host provisioning, migration, acceptance, retention and recovery.

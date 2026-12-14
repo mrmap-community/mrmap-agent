@@ -65,5 +65,11 @@ RUN chown -R root:root /home/runner/bin /home/runner/externals /home/runner/.ven
 RUN install -d -o root -g root -m 0755 /opt/mrmap-runner
 COPY --chown=0:0 --chmod=0644 fleet.py /opt/mrmap-runner/fleet.py
 RUN chmod 0755 /opt /opt/mrmap-runner && chmod 0644 /opt/mrmap-runner/fleet.py
+COPY --chown=0:0 --chmod=0755 gate /opt/mrmap-runner/gate
+RUN mv /home/runner/bin/Runner.Worker /home/runner/bin/Runner.Worker.real \
+ && printf '%s\n' '#!/bin/bash' 'exec /opt/mrmap-runner/gate worker "$@"' > /home/runner/bin/Runner.Worker \
+ && mv /usr/local/bin/opencode /usr/local/bin/opencode.real \
+ && printf '%s\n' '#!/bin/bash' 'exec /opt/mrmap-runner/gate opencode "$@"' > /usr/local/bin/opencode \
+ && chmod 0755 /home/runner/bin/Runner.Worker /usr/local/bin/opencode
 WORKDIR /home/runner
 ENTRYPOINT ["/usr/bin/python3", "-I", "/opt/mrmap-runner/fleet.py", "runner"]

@@ -19,12 +19,18 @@ jobs:
           persist-credentials: false
       - run: python3 -m unittest discover -s docker/runner -p 'test_*.py'
       - run: docker build --tag mrmap-runner:test docker/runner
+      - name: Provision isolated CI coordination directory
+        run: |
+          sudo install -d -m 0755 /var/lib/mrmap-grounded{,/state}
+          sudo install -m 0444 /dev/null /var/lib/mrmap-grounded/gate
+          stat -c '%d:%i' /var/lib/mrmap-grounded/gate | sudo tee /var/lib/mrmap-grounded/identity
+          sudo chmod 0444 /var/lib/mrmap-grounded/identity
       - name: Report image size and verify minimal runtime
         run: |
           set -euo pipefail
           size=$(docker image inspect mrmap-runner:test --format '{{.Size}}')
           echo "Runner image size (local, uncompressed): $size bytes" >> "$GITHUB_STEP_SUMMARY"
-          docker run --rm --user runner --entrypoint /bin/bash mrmap-runner:test -ec '
+          docker run --rm -v /var/lib/mrmap-grounded:/var/lib/mrmap-grounded:ro --user runner --entrypoint /bin/bash mrmap-runner:test -ec '
             test "$(opencode --version)" = "2.5.1" || test "$(opencode --version)" = "opencode v2.5.1"
             /home/runner/bin/Runner.Listener --version
             /home/runner/config.sh --help >/dev/null
@@ -57,7 +63,7 @@ jobs:
       - name: Check image and Compose
         run: |
           set -eux
-          docker run --rm --user runner --entrypoint /bin/bash mrmap-runner:test -ec 'opencode --version; git --version; gh --version; node --version; npm --version; jq --version; python3 --version; id; stat -c "%a %U:%G %n" /home/runner /home/runner/config.sh /home/runner/bin /home/runner/externals; for path in /home/runner/config.sh /home/runner/run.sh /home/runner/env.sh /home/runner/bin /home/runner/externals /opt/mrmap-runner/fleet.py; do if test -w "$path"; then echo "Unexpected writable runner code: $path" >&2; exit 1; fi; done'
+          docker run --rm -v /var/lib/mrmap-grounded:/var/lib/mrmap-grounded:ro --user runner --entrypoint /bin/bash mrmap-runner:test -ec 'opencode --version; git --version; gh --version; node --version; npm --version; jq --version; python3 --version; id; stat -c "%a %U:%G %n" /home/runner /home/runner/config.sh /home/runner/bin /home/runner/externals; for path in /home/runner/config.sh /home/runner/run.sh /home/runner/env.sh /home/runner/bin /home/runner/externals /opt/mrmap-runner/fleet.py; do if test -w "$path"; then echo "Unexpected writable runner code: $path" >&2; exit 1; fi; done'
           docker run --rm --user 0:0 --cap-drop ALL --security-opt no-new-privileges:true --entrypoint /bin/bash mrmap-runner:test -ec 'stat -c "%a %U:%G %n" /opt /opt/mrmap-runner /opt/mrmap-runner/fleet.py; test -r /opt/mrmap-runner/fleet.py; python3 -I -c "import runpy; runpy.run_path(\"/opt/mrmap-runner/fleet.py\")"'
           mkdir -p runtime/opencode
           touch runtime/runner.env runtime/registrar.pem runtime/opencode-user.json

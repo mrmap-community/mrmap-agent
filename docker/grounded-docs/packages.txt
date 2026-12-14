@@ -1,0 +1,18 @@
+django-filter|backend|django-filter|carltongibson/django-filter|docs|FilterSet|FilterSet
+guardian|backend|django-guardian|django-guardian/django-guardian|docs|object permissions assign|assign_perm
+spectacular-jsonapi|backend|drf-spectacular-jsonapi|jokiefer/drf-spectacular-jsonapi|docs|JSON API schema|JSON:API|JSONAPI
+celery|backend|celery|celery/celery|docs|task retry|autoretry_for|retry
+channels|backend|channels|django/channels|docs|websocket consumer|AsyncWebsocketConsumer
+celery-beat|backend|django-celery-beat|celery/django-celery-beat|docs|periodic task schedule|PeriodicTask
+psycopg|backend|psycopg|psycopg/psycopg|docs|connection transaction|transaction
+pgtrigger|backend|django-pgtrigger|AmbitionEng/django-pgtrigger|docs|protect trigger|Protect
+react|frontend|react|facebook/react|packages/react|useEffect hook|useEffect
+ra-core|frontend|ra-core|marmelab/react-admin|docs|data provider get list|getList
+mui-x-charts|frontend|@mui/x-charts|mui/mui-x|docs/data/charts|line chart series|LineChart
+mui-x-tree-view|frontend|@mui/x-tree-view|mui/mui-x|docs/data/tree-view|controlled selection selectedItems|selectedItems
+tanstack-query|frontend|@tanstack/react-query|TanStack/query|docs|invalidate queries|invalidateQueries
+leaflet|frontend|leaflet|Leaflet/Leaflet|docs|tile layer|tileLayer
+react-leaflet|frontend|react-leaflet|PaulLeCam/react-leaflet|packages|MapContainer|MapContainer
+typescript|frontend|typescript|microsoft/TypeScript|src|type checker|TypeChecker
+vite|frontend|vite|vitejs/vite|docs|configure server proxy|proxy
+vitest|frontend|vitest|vitest-dev/vitest|docs|mock module|vi.mock

@@ -1,0 +1,24 @@
+#!/bin/bash
+# Fixed paths under a root-owned local filesystem. The lock descriptor survives exec.
+set -eu
+export LC_ALL=C
+root=/var/lib/mrmap-grounded
+test "$(stat -c '%u:%a:%F' "$root")" = '0:755:directory'
+test "$(stat -c '%u:%a:%h:%F' "$root/gate")" = '0:444:1:regular empty file'
+test "$(stat -c '%u:%a:%F' "$root/identity")" = '0:444:regular file'
+exec {gate_fd}<"$root/gate"
+test "$(stat -Lc '%d:%i' /proc/self/fd/"$gate_fd")" = "$(cat "$root/identity")"
+test -x "$root/state" && test -d "$root/state" || exit 1
+case "$1" in
+  worker) shift; command=/home/runner/bin/Runner.Worker.real ;;
+  opencode) shift; command=/usr/local/bin/opencode.real ;;
+  check) exit 0 ;;
+  identity) stat -Lc '%d:%i' /proc/self/fd/"$gate_fd" "$root/state"; exit ;;
+  *) exit 2 ;;
+esac
+flock -s "$gate_fd"
+if test -e "$root/state/pending.json"; then
+  echo 'Grounded Docs activation requires host recovery' >&2
+  exit 75
+fi
+exec "$command" "$@"
