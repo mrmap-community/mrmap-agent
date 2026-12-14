@@ -1,0 +1,51 @@
+name: Grounded Docs deployment
+on:
+  workflow_run:
+    workflows: ["Grounded Docs evaluation"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Validated default-branch index build run ID
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: grounded-production
+  cancel-in-progress: false
+jobs:
+  select:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')))
+    runs-on: ubuntu-latest
+    outputs:
+      run_id: ${{ steps.candidate.outputs.run_id }}
+    steps:
+      - id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json conclusion,headBranch,workflowName,event --jq 'select(.conclusion == "success" and .headBranch == "main" and .workflowName == "Grounded Docs evaluation" and (.event == "schedule" or .event == "workflow_dispatch")) | .headBranch' | grep -Fx main
+          count="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" --jq '[.artifacts[] | select(.expired == false and .name == ("grounded-index-" + ($ENV.RUN_ID)))] | length')"
+          if [[ "$count" == 1 ]]; then echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"; fi
+  deploy:
+    needs: select
+    if: needs.select.outputs.run_id != '' && vars.GROUNDED_DEPLOY_ENABLED == 'true'
+    runs-on:
+      group: mrmap-maintenance
+      labels: grounded-maintenance
+    timeout-minutes: 30
+    steps:
+      - name: Activate validated index using trusted host installation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ needs.select.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          bash /opt/mrmap-grounded-docs/activate.sh "$RUN_ID"
