@@ -1,0 +1,230 @@
+"""Regression coverage for independent native workflow admission (no live API calls)."""
+import os
+import unittest
+from pathlib import Path
+from unittest.mock import patch, call
+
+import agent
+from status import task_groups, phase_of
+from dashboard import snapshot
+
+
+TASK = {'issue': 670, 'kind': 'new', 'sha': 'a' * 40, 'issue_updated': 'b' * 64}
+OTHER = {'issue': 742, 'kind': 'new', 'sha': 'a' * 40, 'issue_updated': 'c' * 64}
+THIRD = {'issue': 1281, 'kind': 'new', 'sha': 'a' * 40, 'issue_updated': 'd' * 64}
+ENV = {'CONTROLLER_REF': 'main', 'AGENT_ENABLED': 'true', 'AGENT_PARALLEL': '2',
+       'AGENT_BATCH': '10', 'REQUESTED_ISSUE': '', 'ADMISSION_KEY': '',
+       'ADMISSION_RETRY_OF': '0'}
+
+
+def run(task=TASK, n=1, status='in_progress', retry_of=0):
+    return {'id': 100 + n, 'run_number': n, 'status': status, 'head_branch': 'main',
+            'name': 'MrMap Agent task', 'html_url': f'https://github.com/run/{100 + n}',
+            'display_title': f"Process issue #{task['issue']} [{agent.candidate_key(task)}] retry={retry_of}"}
+
+
+class DispatchTests(unittest.TestCase):
+    def setUp(self):
+        env = patch.dict(os.environ, ENV)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_exact_fingerprint_is_stable_and_changes_with_authorization(self):
+        self.assertEqual(agent.candidate_key(TASK),
+                         agent.candidate_key(dict(reversed(list(TASK.items())))))
+        self.assertNotEqual(agent.candidate_key(TASK),
+                            agent.candidate_key(dict(TASK, issue_updated='e' * 64)))
+        self.assertNotEqual(agent.candidate_key(TASK),
+                            agent.candidate_key(dict(TASK, sha='f' * 40)))
+
+    def test_reserve_pending_runs_before_jobs_exist_and_dedupe_active_views(self):
+        pending = run(status='pending')
+        finished = run(OTHER, 2, 'completed')
+        active, attempted = agent.reservations([pending, finished], [pending])
+        self.assertEqual(active, {670})
+        self.assertEqual(attempted, {(670, agent.candidate_key(TASK)),
+                                     (742, agent.candidate_key(OTHER))})
+
+    def test_active_recovery_counts_and_legacy_batch_fails_closed(self):
+        recovery = {'status': 'queued', 'name': 'Process one issue',
+                    'display_title': 'Process issue #742'}
+        active, _ = agent.reservations([run()], [recovery])
+        self.assertEqual(active, {670, 742})
+        with self.assertRaisesRegex(RuntimeError, 'Legacy batch'):
+            agent.reservations([], [{'status': 'in_progress', 'name': 'MrMap Agent',
+                                     'display_title': 'mrmap-agent-wakeup'}])
+        # New pending dispatcher wakeups are not worker reservations.
+        self.assertEqual(agent.reservations([], [{'status': 'pending', 'name': 'MrMap Agent',
+                                                 'display_title': agent.DISPATCH_TITLE}]),
+                         (set(), set()))
+
+    def test_unknown_active_identity_fails_closed(self):
+        with self.assertRaises(RuntimeError):
+            agent.reservations([dict(run(), display_title='unknown')], [])
+
+    def test_full_cap_and_refill_while_other_worker_is_still_running(self):
+        a, b = run(), run(OTHER, 2)
+        with patch('agent.worker_history', side_effect=[[a, b], [a, dict(b, status='completed')]]), \
+                patch('agent.active_controller_runs', return_value=[]), \
+                patch('agent.eligible_tasks', return_value=[THIRD]) as select, \
+                patch('agent.dispatch_one') as dispatch:
+            agent.dispatch()
+            select.assert_not_called()
+            dispatch.assert_not_called()
+            agent.dispatch()
+            select.assert_called_once_with('', {670}, {
+                (670, agent.candidate_key(TASK)), (742, agent.candidate_key(OTHER))})
+            dispatch.assert_called_once_with(THIRD, 0)
+
+    def test_scan_respects_batch_limit_and_manual_retry_generation(self):
+        with patch.dict(os.environ, {'AGENT_PARALLEL': '8', 'AGENT_BATCH': '1'}), \
+                patch('agent.worker_history', return_value=[]), \
+                patch('agent.active_controller_runs', return_value=[]), \
+                patch('agent.eligible_tasks', return_value=[TASK, OTHER]), \
+                patch('agent.dispatch_one') as dispatch:
+            agent.dispatch()
+            dispatch.assert_called_once_with(TASK, 0)
+        with patch.dict(os.environ, {'REQUESTED_ISSUE': '670', 'AGENT_ENABLED': 'false'}), \
+                patch('agent.worker_history', return_value=[run(status='completed'),
+                                                            run(n=2, status='completed', retry_of=1)]), \
+                patch('agent.active_controller_runs', return_value=[]), \
+                patch('agent.eligible_tasks', return_value=[TASK]), \
+                patch('agent.dispatch_one') as dispatch:
+            agent.dispatch()
+            dispatch.assert_called_once_with(TASK, 2)
+
+    def test_selection_reuses_candidate_gates_priority_and_attempt_history(self):
+        repair = dict(OTHER, kind='review')
+        with patch('agent.REVIEWERS', {'maintainer'}), \
+                patch('agent.api', return_value=[{'number': 670}, {'number': 742}, {'number': 1281}]), \
+                patch('agent.candidate', side_effect=lambda n: {670: TASK, 742: repair, 1281: None}[n]) as candidate:
+            self.assertEqual(agent.eligible_tasks(''), [repair, TASK])
+            self.assertEqual(agent.eligible_tasks('', attempted={(670, agent.candidate_key(TASK))}), [repair])
+            candidate.reset_mock()
+            self.assertEqual(agent.eligible_tasks('', excluded={670, 742}), [])
+            candidate.assert_called_once_with(1281)
+            self.assertEqual(agent.eligible_tasks('670', excluded={670}), [])
+            self.assertEqual(agent.eligible_tasks('670', attempted={(670, agent.candidate_key(TASK))}), [TASK])
+            self.assertEqual(agent.eligible_tasks('1281'), [])
+
+    def test_disabled_automatic_dispatch_does_not_read_or_write(self):
+        with patch.dict(os.environ, {'AGENT_ENABLED': 'false'}), \
+                patch('agent.worker_history') as history, patch('agent.dispatch_one') as dispatch:
+            agent.dispatch()
+            history.assert_not_called()
+            dispatch.assert_not_called()
+
+    def test_dispatch_confirms_run_id_and_does_not_replay_post(self):
+        record = run()
+        with patch('agent.controller_api', side_effect=[
+                {'workflow_run_id': record['id']}, {'workflow_runs': []}, {'workflow_runs': [record]}]) as api, \
+                patch('agent.time.sleep'):
+            self.assertEqual(agent.dispatch_one(TASK, 0), record['id'])
+            self.assertEqual(api.call_args_list[0], call('actions/workflows/agent-work.yml/dispatches', {
+                'ref': 'main', 'inputs': {'issue': '670', 'candidate_key': agent.candidate_key(TASK),
+                                          'retry_of': '0'}}))
+            self.assertEqual(sum(len(c.args) == 2 for c in api.call_args_list), 1)
+        with patch('agent.controller_api', side_effect=RuntimeError('ambiguous POST')) as api:
+            with self.assertRaisesRegex(RuntimeError, 'ambiguous POST'):
+                agent.dispatch_one(TASK, 0)
+            api.assert_called_once()
+        with patch('agent.controller_api', side_effect=[
+                {'workflow_run_id': 101}, *[{'workflow_runs': []} for _ in range(6)]]) as api, \
+                patch('agent.time.sleep'):
+            with self.assertRaisesRegex(RuntimeError, 'not visible'):
+                agent.dispatch_one(TASK, 0)
+            self.assertEqual(sum(len(c.args) == 2 for c in api.call_args_list), 1)
+
+    def test_api_read_failure_prevents_all_dispatch(self):
+        with patch('agent.worker_history', side_effect=RuntimeError('API unavailable')), \
+                patch('agent.dispatch_one') as dispatch:
+            with self.assertRaises(RuntimeError):
+                agent.dispatch()
+            dispatch.assert_not_called()
+
+
+class WorkerFenceTests(unittest.TestCase):
+    def check(self, current, previous=(), task=TASK, key=None, retry_of=0):
+        with patch.dict(os.environ, {**ENV, 'ADMISSION_KEY': key or agent.candidate_key(TASK),
+                                     'ADMISSION_RETRY_OF': str(retry_of), 'GITHUB_RUN_ID': str(current['id'])}), \
+                patch('agent.worker_history', return_value=[*previous, current]):
+            return agent.admission_allowed(task)
+
+    def test_first_attempt_allowed_but_duplicate_after_failure_is_not(self):
+        first = run()
+        duplicate = run(n=2)
+        self.assertTrue(self.check(first))
+        self.assertFalse(self.check(duplicate, [dict(first, status='completed', conclusion='failure')]))
+        self.assertFalse(self.check(duplicate, [dict(first, status='completed', conclusion='cancelled')]))
+
+    def test_retry_must_reference_latest_attempt_and_is_itself_deduplicated(self):
+        first = run(status='completed')
+        retry = run(n=2, retry_of=1)
+        duplicate_retry = run(n=3, retry_of=1)
+        self.assertTrue(self.check(retry, [first], retry_of=1))
+        self.assertFalse(self.check(duplicate_retry, [first, retry], retry_of=1))
+        self.assertTrue(self.check(run(n=4, retry_of=3), [first, retry, duplicate_retry], retry_of=3))
+        self.assertFalse(self.check(run(n=4, retry_of=99), [first, retry], retry_of=99))
+
+    def test_stale_candidate_or_invisible_record_never_admitted(self):
+        self.assertFalse(self.check(run(), task=dict(TASK, sha='f' * 40)))
+        with patch.dict(os.environ, {**ENV, 'ADMISSION_KEY': agent.candidate_key(TASK),
+                                     'GITHUB_RUN_ID': '999'}), \
+                patch('agent.worker_history', return_value=[run()]):
+            with self.assertRaisesRegex(RuntimeError, 'Cannot verify'):
+                agent.admission_allowed(TASK)
+
+    def test_prepare_keeps_existing_policy_and_does_not_emit_prompt_for_duplicates(self):
+        with patch('agent.candidate', return_value=None), patch('agent.admission_allowed') as fence, \
+                patch('agent.output') as output:
+            agent.prepare(670)
+            fence.assert_not_called()
+            output.assert_called_once_with('task', None)
+        with patch('agent.candidate', return_value=(TASK, 'prompt')), \
+                patch('agent.admission_allowed', return_value=False), patch('agent.output') as output:
+            agent.prepare(670)
+            output.assert_called_once_with('task', None)
+
+    def test_legacy_recovery_still_passes_through_existing_policy(self):
+        with patch.dict(os.environ, ENV), patch('agent.worker_history') as history:
+            self.assertTrue(agent.admission_allowed(TASK))
+            history.assert_not_called()
+
+
+class WorkflowIntegrationTests(unittest.TestCase):
+    def test_queued_worker_and_nested_jobs_visible_in_dashboard(self):
+        record = run(status='pending')
+        self.assertEqual(task_groups(record, []), {670: {}})
+        self.assertEqual(phase_of({}), ('queued', ''))
+        self.assertEqual(snapshot([(record, [])])[1][670], [('queued', record)])
+        job = {'id': 42, 'name': 'task / work', 'status': 'in_progress',
+               'runner_name': 'mrmap-runner-docker-0123456789ab'}
+        groups = task_groups(record, [job])
+        self.assertEqual(groups, {670: {'work': job}})
+        self.assertEqual(snapshot([(record, [job])])[0][job['runner_name']][0][2], 670)
+
+    def test_native_dispatch_and_existing_issue_lock_are_wired(self):
+        workflows = Path(__file__).resolve().parents[1] / '.github/workflows'
+        dispatcher = (workflows / 'agent.yml').read_text()
+        worker = (workflows / 'agent-work.yml').read_text()
+        task = (workflows / 'task.yml').read_text()
+        self.assertIn('group: mrmap-dispatch', dispatcher)
+        self.assertIn('python3 automation/agent.py dispatch', dispatcher)
+        self.assertNotIn('matrix:', dispatcher)
+        self.assertIn('workflows: [MrMap Agent task, Process one issue]', dispatcher)
+        self.assertIn('types: [completed]', dispatcher)
+        self.assertIn('actions: write', dispatcher)
+        self.assertIn("run-name: 'Process issue #", worker)
+        self.assertIn('uses: ./.github/workflows/task.yml', worker)
+        self.assertNotIn('actions: write', worker)
+        self.assertIn('group: mrmap-issue-', task)
+        self.assertIn('cancel-in-progress: false', task)
+        self.assertIn('ADMISSION_KEY:', task)
+        self.assertIn('ADMISSION_RETRY_OF:', task)
+        self.assertIn('python3 automation/agent.py prepare', task)
+        for name in ('status.yml', 'dashboard.yml'):
+            self.assertIn('MrMap Agent task', (workflows / name).read_text())
+
+
+if __name__ == '__main__':
+    unittest.main()

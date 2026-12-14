@@ -1,32 +1,44 @@
 name: MrMap Agent
+run-name: Discover agent work
 on:
   workflow_dispatch:
     inputs:
       issue:
-        description: 'One approved issue number (required while automation is disabled)'
+        description: 'One approved issue number (explicit retry; required while automation is disabled)'
         type: string
         required: false
         default: ''
   repository_dispatch:
     types: [mrmap-agent-wakeup]
-  # Recovery only: normal dispatch comes from MrMap events.
+  workflow_run:
+    workflows: [MrMap Agent task, Process one issue]
+    types: [completed]
+  # Recovery only: normal dispatch comes from MrMap events and task completion.
   schedule:
     - cron: '17 * * * *'
 permissions:
   contents: read
   actions: read
+# Preserve the old group during rollout, but this run contains only discovery
+# and confirmed dispatches, not the workers it starts.
 concurrency:
-  # Serialize batch dispatches, but allow independent manual issues concurrently.
-  group: ${{ github.event_name == 'workflow_dispatch' && inputs.issue != '' && format('mrmap-dispatch-issue-{0}', inputs.issue) || 'mrmap-dispatch' }}
+  group: mrmap-dispatch
   cancel-in-progress: false
 jobs:
   discover:
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'workflow_dispatch' || vars.AGENT_ENABLED == 'true')
+    if: >-
+      github.repository == 'mrmap-community/mrmap-agent' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name == 'workflow_dispatch' || vars.AGENT_ENABLED == 'true') &&
+      (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.head_repository.full_name == github.repository &&
+         github.event.workflow_run.head_branch == github.event.repository.default_branch))
     runs-on: ubuntu-latest
     environment: agent-github
+    permissions:
+      contents: read
+      actions: write
     timeout-minutes: 10
-    outputs:
-      issues: ${{ steps.discover.outputs.issues }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -42,9 +54,11 @@ jobs:
           permission-issues: read
           permission-pull-requests: read
           permission-actions: read
-      - id: discover
+      - name: Discover and dispatch independent issue runs
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          CONTROLLER_TOKEN: ${{ github.token }}
+          CONTROLLER_REF: ${{ github.event.repository.default_branch }}
           REQUESTED_ISSUE: ${{ inputs.issue }}
           AGENT_ENABLED: ${{ vars.AGENT_ENABLED }}
           AGENT_REVIEWERS: ${{ vars.AGENT_REVIEWERS }}
@@ -52,18 +66,7 @@ jobs:
           AGENT_BASE_BRANCH: ${{ vars.AGENT_BASE_BRANCH }}
           AGENT_CI_REPAIR: ${{ vars.AGENT_CI_REPAIR }}
           AGENT_BATCH: ${{ vars.AGENT_BATCH }}
+          AGENT_PARALLEL: ${{ vars.AGENT_PARALLEL }}
         run: |
           python3 -m unittest discover -s automation -p 'test_*.py'
-          python3 automation/agent.py discover
-  task:
-    needs: discover
-    if: needs.discover.outputs.issues != '' && needs.discover.outputs.issues != '[]'
-    strategy:
-      fail-fast: false
-      max-parallel: ${{ fromJSON(vars.AGENT_PARALLEL || '1') }}
-      matrix:
-        issue: ${{ fromJSON(needs.discover.outputs.issues) }}
-    uses: ./.github/workflows/task.yml
-    secrets: inherit
-    with:
-      issue: ${{ matrix.issue }}
+          python3 automation/agent.py dispatch
