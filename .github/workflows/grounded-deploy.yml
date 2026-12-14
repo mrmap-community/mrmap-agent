@@ -30,8 +30,13 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]
-          gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json conclusion,headBranch,workflowName,event --jq 'select(.conclusion == "success" and .headBranch == "main" and .workflowName == "Grounded Docs evaluation" and (.event == "schedule" or .event == "workflow_dispatch")) | .headBranch' | grep -Fx main
-          count="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" --jq '[.artifacts[] | select(.expired == false and .name == ("grounded-index-" + ($ENV.RUN_ID)))] | length')"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" | jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .conclusion == "success" and .head_branch == "main" and
+            .head_repository.full_name == $repo and
+            .path == ".github/workflows/grounded-docs-eval.yml" and
+            (.event == "schedule" or .event == "workflow_dispatch")
+          ' >/dev/null
+          count="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" | jq -s --arg name "grounded-index-$RUN_ID" '[.[].artifacts[] | select(.expired == false and .name == $name)] | length')"
           if [[ "$count" == 1 ]]; then echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"; fi
   deploy:
     needs: select
