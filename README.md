@@ -1,5 +1,63 @@
 # mrmap-agent
 
+MrMap's GitHub-native controller orchestrates OpenCode coding agents, CI
+feedback and issue status reconciliation. The agents use remote LLM inference
+and a self-hosted, versioned documentation index.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    MR["MrMap repository<br/>Issues · PRs · CI"] -->|Wakeup / discovery| GH
+    GH["GitHub Actions<br/>Controller · dispatch · status"] -->|Approved jobs| Fleet
+    GH --> Dashboard["Agent Control Center<br/>Current assignments and job links"]
+    Fleet -->|Patches / PRs| MR
+    MR -->|CI and review feedback| GH
+    subgraph Host["Self-hosted Docker infrastructure"]
+        Fleet["OpenCode fleet<br/>8 coding runners"]
+        MCP["Grounded Docs MCP<br/>Read-only active index"]
+        Fleet -->|Versioned documentation queries| MCP
+        Maintenance["Protected maintenance runner<br/>Planned"]
+        Maintenance -.->|Validated index switch / rollback| MCP
+    end
+    Fleet -->|Inference API| LLM["Remote vLLM inference<br/>Dedicated Spark infrastructure"]
+    Eval["GitHub Actions<br/>Documentation build and validation"] -->|Trusted artifact / manual activation| MCP
+    Eval -.->|Automated deployment planned| Maintenance
+    Fleet -.->|Per-job MCP and cache metrics planned| Dashboard
+```
+
+Solid connections describe the deployed architecture; dashed connections
+describe planned automation and observability. The documentation artifact is
+currently activated manually by an operator on the Docker host, not directly
+by a GitHub-hosted runner.
+
+### Grounded documentation
+
+The production deployment uses a shared, read-only Grounded Docs MCP server
+on an internal Docker network. All eight Docker coding runners have been
+connected and a standalone OpenCode session on a production runner has
+successfully resolved an exact OGC WMS version and retrieved source material.
+Routine use in dispatched jobs remains to be measured.
+
+Agents should inspect local code and dependency versions first, resolve exact
+documentation versions before searching, and cite the retrieved sources.
+Arbitrary URL fetching is denied by the OpenCode policy. The MCP server does
+not require a paid external documentation API.
+
+See [Grounded Docs deployment files](docker/grounded-docs/) and the
+[Compose network overlay](compose.grounded-docs.yaml). Include the overlay
+when recreating the connected Docker fleet.
+
+### Next steps
+
+- Make the network overlay part of the standard fleet deployment.
+- Establish a dedicated, protected maintenance runner, separate from coding jobs.
+- Automate validated index updates with safe switching and rollback; keep
+  automatic deployment disabled until these safeguards are verified.
+- Extend the Agent Control Center with per-job MCP usage, tool errors,
+  token consumption and prefix-cache metrics.
+- Measure CI outcomes and repair rates in regular agent jobs.
+
 ## Event-driven dispatch
 
 MrMap's trusted relay sends the constant `mrmap-agent-wakeup` repository dispatch
@@ -60,8 +118,7 @@ and Agent Run, and filter for the active Agent Status options. Agent Run points
 to the actual job during an active step, or the enclosing run otherwise.
 
 
-## Docker runner fleet (pilot)
+## Docker runner fleet
 
-See [Docker deployment and migration](docker/runner/README.md). The existing
-Supervisor fleet remains supported during the migration; Docker runners use the
-same production labels only after an explicitly approved cutover.
+See [Docker deployment and migration](docker/runner/README.md). The Docker fleet is the deployed configuration described above. The legacy
+Supervisor migration instructions remain available for reference.
