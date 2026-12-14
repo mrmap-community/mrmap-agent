@@ -98,6 +98,18 @@ fails closed; native locks, candidate revalidation and the existing publication
 checks remain the final fences. The hourly scan is the recovery path for
 missed events. Deleting run records removes their historical retry evidence.
 
+A deliberately rejected implementation is different from retrying a failed
+run. Maintainers may approve **one fresh generation** by editing the exact
+`RESTART_APPROVALS` mapping in `automation/agent.py` through a reviewed
+controller PR. The rejected PR IDs and original branch must match the complete
+original-branch history, every rejected PR must still be closed and unmerged,
+the original branch must be absent, and no unrelated GitHub closing reference
+may exist. The replacement uses a new branch at the current authorized target,
+never the rejected patch. A closed or orphaned replacement is blocked again;
+the mapping is not a permanent permission to restart arbitrary work. Existing
+issue approval, dependencies, per-issue lock, preflight, publication checks
+and human merge gates still apply. Keep rejected PRs as review history.
+
 ### Deployment
 
 1. Configure the MrMap relay (see its workflow header) with a dedicated GitHub
