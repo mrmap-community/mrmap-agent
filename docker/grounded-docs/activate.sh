@@ -6,6 +6,16 @@ run_id="${1:?Usage: bash activate.sh RUN_ID}"
 dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 exec 9>"${TMPDIR:-/tmp}/mrmap-grounded-activate.lock"
 flock -n 9
+# Refuse unresolved rollback state before importing anything.
+if docker container inspect mrmap-grounded-production-rollback >/dev/null 2>&1; then
+  echo "Existing rollback container requires operator review" >&2
+  exit 1
+fi
+# Repeated deployment of the running index is a no-op.
+if [[ "$(docker container inspect -f '{{.State.Running}} {{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' mrmap-grounded-production 2>/dev/null || true)" == "true grounded-index-$run_id" ]]; then
+  echo "Index $run_id already active."
+  exit 0
+fi
 # Import must succeed before touching the active service.
 output="$(bash "$dir/import.sh" "$run_id")"
 printf '%s\n' "$output"
