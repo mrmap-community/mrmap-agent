@@ -42,6 +42,12 @@ services:
     env_file:
       - ${RUNNER_CONFIG_DIR:-./runtime}/runner.env
     volumes:
+      - type: bind
+        source: /var/lib/mrmap-grounded
+        target: /var/lib/mrmap-grounded
+        read_only: true
+        bind:
+          create_host_path: false
       - registrar_socket:/run/mrmap-registrar:ro
       - type: bind
         source: ${RUNNER_CONFIG_DIR:-./runtime}/opencode

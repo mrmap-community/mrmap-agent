@@ -30,24 +30,23 @@ jobs:
           root="$RUNNER_TEMP/mrmap-exact"
           mkdir -p "$root/index"
           git clone --quiet --depth 1 --branch develop https://github.com/mrmap-community/mrmap.git "$root/mrmap"
-          (cd "$root/mrmap"; sha256sum backend/.requirements/base.txt frontend/package-lock.json) > "$RUNNER_TEMP/current-dependencies.sha256"
+          docker pull "$IMAGE"
+          image=$(docker image inspect "$IMAGE" --format '{{index .RepoDigests 0}}')
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          bash docker/grounded-docs/snapshot.sh "$root" "$image" > "$RUNNER_TEMP/current-dependencies.sha256"
           echo "build=true" >> "$GITHUB_OUTPUT"
           # PRs and manual runs always validate; scheduled runs may reuse a recent successful candidate.
           if [[ "$GITHUB_EVENT_NAME" != schedule ]]; then exit 0; fi
           # A successful skipped run has no artifact. Search all recent trusted runs.
-          candidates="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow grounded-docs-eval.yml --branch "$GITHUB_REF_NAME" --status success --limit 30 --json databaseId,headSha,event --jq '.[] | select(.event == "schedule" or .event == "workflow_dispatch") | [.databaseId,.headSha] | @tsv')" || exit 0
-          while IFS=$'\t' read -r previous sha; do
-            [[ -n "$previous" && "$sha" == "$GITHUB_SHA" ]] || continue
-            candidate="$(mktemp -d)"
-            if gh run download "$previous" --repo "$GITHUB_REPOSITORY" --name "grounded-index-$previous" --dir "$candidate" &&
-               (cd "$candidate"; sha256sum -c SHA256SUMS) &&
-               cmp -s "$RUNNER_TEMP/current-dependencies.sha256" "$candidate/dependencies.sha256"; then
-              rm -rf "$candidate"
+          candidates="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow grounded-docs-eval.yml --branch main --status success --limit 30 --json databaseId,event --jq '.[] | select(.event == "schedule" or .event == "workflow_dispatch") | .databaseId')" || exit 0
+          while read -r previous; do
+            [[ -n "$previous" ]] || continue
+            if python3 docker/grounded-docs/candidate.py "$previous" "$RUNNER_TEMP/current-dependencies.sha256"; then
+              printf '%s\n' "$previous" > "$RUNNER_TEMP/run-id"
               echo "build=false" >> "$GITHUB_OUTPUT"
-              echo "Dependencies unchanged; reusing validated candidate $previous" >> "$GITHUB_STEP_SUMMARY"
+              echo "Inputs unchanged; reusing validated candidate $previous" >> "$GITHUB_STEP_SUMMARY"
               break
             fi
-            rm -rf "$candidate"
           done <<< "$candidates"
       - name: Pull release and record digest
         if: steps.snapshot.outputs.build == 'true'
@@ -331,12 +330,9 @@ jobs:
           index() {
             local name="$1" version="$2" repo="$3" path="$4" tag
             test -n "$version"
-            for tag in "$version" "v$version"; do
-              if git ls-remote --exit-code --tags "$repo" "refs/tags/$tag" >/dev/null; then
-                break
-              fi
-            done
+            read -r tag commit < "$root/refs/$name"
             git clone --quiet --depth 1 --branch "$tag" "$repo" "$root/$name"
+            test "$(git -C "$root/$name" rev-parse HEAD)" = "$commit"
             echo "$name $version $(git -C "$root/$name" rev-parse HEAD)"
             mkdir -p "$root/index/$name"
             cp -a "$root/$name/$path/." "$root/index/$name/"
@@ -396,7 +392,7 @@ jobs:
           source = next(x for x in meta["urls"] if x["packagetype"] == "sdist")
           with urllib.request.urlopen(source["url"], timeout=60) as r:
               data = r.read()
-          assert hashlib.sha256(data).hexdigest() == source["digests"]["sha256"]
+          assert hashlib.sha256(data).hexdigest() == source["digests"]["sha256"] == (pathlib.Path(dest).parents[1] / "refs" / "spectacular-jsonapi").read_text().strip()
           print(package, version, source["digests"]["sha256"])
           with tarfile.open(fileobj=io.BytesIO(data)) as archive:
               for member in archive:
@@ -419,22 +415,12 @@ jobs:
               continue
             fi
             url="https://github.com/$repo.git"
-            tag=""
-            for candidate in "$version" "v$version" "$package@$version" "v$version"; do
-              if git ls-remote --exit-code --tags "$url" "refs/tags/$candidate" >/dev/null 2>&1; then
-                tag="$candidate"
-                break
-              fi
-            done
-            if [ -z "$tag" ]; then
-              echo "MISSING EXACT TAG $name $version"
-              failures=$((failures+1))
-              continue
-            fi
+            read -r tag commit < "$root/refs/$name"
             if ! git clone --quiet --depth 1 --branch "$tag" "$url" "$root/$name"; then
               failures=$((failures+1))
               continue
             fi
+            test "$(git -C "$root/$name" rev-parse HEAD)" = "$commit"
             echo "$name $version $(git -C "$root/$name" rev-parse HEAD)"
             if [ ! -d "$root/$name/$path" ]; then
               echo "MISSING SOURCE DIRECTORY $name $path"
@@ -449,26 +435,7 @@ jobs:
               continue
             fi
             check "$name" "$version" "$query" "$expected" || failures=$((failures+1))
-          done <<'PACKAGES'
-          django-filter|backend|django-filter|carltongibson/django-filter|docs|FilterSet|FilterSet
-          guardian|backend|django-guardian|django-guardian/django-guardian|docs|object permissions assign|assign_perm
-          spectacular-jsonapi|backend|drf-spectacular-jsonapi|jokiefer/drf-spectacular-jsonapi|docs|JSON API schema|JSON:API|JSONAPI
-          celery|backend|celery|celery/celery|docs|task retry|autoretry_for|retry
-          channels|backend|channels|django/channels|docs|websocket consumer|AsyncWebsocketConsumer
-          celery-beat|backend|django-celery-beat|celery/django-celery-beat|docs|periodic task schedule|PeriodicTask
-          psycopg|backend|psycopg|psycopg/psycopg|docs|connection transaction|transaction
-          pgtrigger|backend|django-pgtrigger|AmbitionEng/django-pgtrigger|docs|protect trigger|Protect
-          react|frontend|react|facebook/react|packages/react|useEffect hook|useEffect
-          ra-core|frontend|ra-core|marmelab/react-admin|docs|data provider get list|getList
-          mui-x-charts|frontend|@mui/x-charts|mui/mui-x|docs/data/charts|line chart series|LineChart
-          mui-x-tree-view|frontend|@mui/x-tree-view|mui/mui-x|docs/data/tree-view|controlled selection selectedItems|selectedItems
-          tanstack-query|frontend|@tanstack/react-query|TanStack/query|docs|invalidate queries|invalidateQueries
-          leaflet|frontend|leaflet|Leaflet/Leaflet|docs|tile layer|tileLayer
-          react-leaflet|frontend|react-leaflet|PaulLeCam/react-leaflet|packages|MapContainer|MapContainer
-          typescript|frontend|typescript|microsoft/TypeScript|src|type checker|TypeChecker
-          vite|frontend|vite|vitejs/vite|docs|configure server proxy|proxy
-          vitest|frontend|vitest|vitest-dev/vitest|docs|mock module|vi.mock
-          PACKAGES
+          done < docker/grounded-docs/packages.txt
           echo "Exact dependency evaluation failures: $failures" >> "$GITHUB_STEP_SUMMARY"
           sudo apt-get update -qq
           sudo apt-get install -y poppler-utils
@@ -476,11 +443,7 @@ jobs:
           while IFS='|' read -r name version url query expected; do
             dest="$root/index/standards/$name/$version"
             mkdir -p "$dest"
-            if ! curl --fail --silent --show-error --location --max-time 120 --proto '=https' --proto-redir '=https' "$url" -o "$dest/source"; then
-              echo "STANDARD DOWNLOAD FAILED $name $version"
-              failures=$((failures+1))
-              continue
-            fi
+            cp "$root/standards/$name-$version" "$dest/source"
             sha256sum "$dest/source"
             printf '%s %s %s\n' "$name" "$version" "$url"
             if [[ "$url" == https://docs.ogc.org/is/*.pdf ]]; then
@@ -528,31 +491,7 @@ jobs:
               continue
             fi
             check "$name" "$version" "$query" "$expected" || failures=$((failures+1))
-          done <<'STANDARDS'
-          jsonapi|1.1|https://jsonapi.org/format/1.1/|sparse fieldsets|fields
-          ogc-wms|1.1.1|https://docs.ogc.org/is/01-068r3/01-068r3.pdf|GetMap SRS BBOX|SRS
-          ogc-wms|1.3.0|https://docs.ogc.org/is/06-042/06-042.pdf|GetMap coordinate reference system CRS|CRS
-          ogc-wfs|2.0.2|https://docs.ogc.org/is/09-025r2/09-025r2.html|GetFeature stored query|GetFeature
-          ogc-csw|2.0.2|https://docs.ogc.org/is/07-006r1/07-006r1.pdf|GetRecords query|GetRecords
-          ogc-filter|2.0.3|https://docs.ogc.org/is/09-026r2/09-026r2.html|spatial filter intersects|Intersects
-          ogc-api-features|1.0|https://docs.ogc.org/is/17-069r3/17-069r3.html|collections items|collections
-          ogc-api-records|1.0|https://docs.ogc.org/is/20-004r1/20-004r1.html|record search|record
-          openapi|3.1.0|https://spec.openapis.org/oas/v3.1.0.html|schema object|Schema Object
-          geojson|7946|https://www.rfc-editor.org/rfc/rfc7946.txt|coordinate reference system|WGS 84
-          http-semantics|9110|https://www.rfc-editor.org/rfc/rfc9110.txt|conditional requests If-Match|If-Match
-          atom|4287|https://www.rfc-editor.org/rfc/rfc4287.txt|entry identifier|atom:id
-          dcat|3|https://www.w3.org/TR/2024/REC-vocab-dcat-3-20240822/|dataset distribution|dcat:Distribution
-          ogc-wfs-schema|2.0|https://schemas.opengis.net/wfs/2.0/wfs.xsd|GetFeature|GetFeature
-          ogc-wms-schema|1.3.0|https://schemas.opengis.net/wms/1.3.0/capabilities_1_3_0.xsd|WMS capabilities|WMS_Capabilities
-          ogc-filter-schema|2.0|https://schemas.opengis.net/filter/2.0/filter.xsd|Filter|Filter
-          ogc-gml-schema|3.2.1|https://schemas.opengis.net/gml/3.2.1/geometryBasic0d1d.xsd|Point coordinate position|Point
-          ogc-ows-schema|1.1.0|https://schemas.opengis.net/ows/1.1.0/owsCommon.xsd|OWS common schema|ows
-          ogc-ows-schema|2.0|https://schemas.opengis.net/ows/2.0/owsExceptionReport.xsd|ExceptionReport exception code|ExceptionReport
-          ogc-ows-context|1.0|https://docs.ogc.org/is/12-080r2/12-080r2.pdf|OWS Context offering resource|offering
-          dcat-ap|3.0.0|https://semiceu.github.io/DCAT-AP/releases/3.0.0/|Dataset distribution|Distribution
-          xml-schema|1.1|https://www.w3.org/TR/xmlschema11-1/|complex type definition|complex type
-          xml-namespaces|1.0|https://www.w3.org/TR/2009/REC-xml-names-20091208/|namespace prefix declaration|prefix
-          STANDARDS
+          done < docker/grounded-docs/standards.txt
           network="grounded-full-net-$GITHUB_RUN_ID"
           server="grounded-full-server-$GITHUB_RUN_ID"
           docker network create --internal "$network"
@@ -648,7 +587,7 @@ jobs:
           tar -tzf "$RUNNER_TEMP/grounded-export/index.tar.gz" >/dev/null
           docker image inspect "$IMAGE" --format '{{index .RepoDigests 0}}' > "$RUNNER_TEMP/grounded-export/image.txt"
           git -C "$root/mrmap" rev-parse HEAD > "$RUNNER_TEMP/grounded-export/mrmap-commit.txt"
-          (cd "$root/mrmap"; sha256sum backend/.requirements/base.txt frontend/package-lock.json) > "$RUNNER_TEMP/grounded-export/dependencies.sha256"
+          cp "$RUNNER_TEMP/current-dependencies.sha256" "$RUNNER_TEMP/grounded-export/dependencies.sha256"
           cp "$RUNNER_TEMP/exact-cases.tsv" "$RUNNER_TEMP/grounded-export/"
           (cd "$RUNNER_TEMP/grounded-export"; sha256sum index.tar.gz image.txt mrmap-commit.txt dependencies.sha256 exact-cases.tsv > SHA256SUMS)
       - name: Restore exported index into fresh volume and verify retrieval
@@ -750,3 +689,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      - name: Record unchanged candidate for deferred deployment retries
+        if: steps.snapshot.outputs.build == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: grounded-reuse-${{ github.run_id }}
+          path: ${{ runner.temp }}/run-id
+          if-no-files-found: error
+          retention-days: 7

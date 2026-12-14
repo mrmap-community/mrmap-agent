@@ -3,7 +3,9 @@ on:
   pull_request:
     paths:
       - 'docker/grounded-docs/**'
+      - 'docker/runner/gate'
       - '.github/workflows/grounded-activation-test.yml'
+      - '.github/workflows/grounded-deploy.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -13,58 +15,14 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: Test container lifecycle with controlled import and probe
-        shell: bash
+        with:
+          persist-credentials: false
+      - name: Test worker admission and process termination
         run: |
-          set -euo pipefail
-          bash -n docker/grounded-docs/{activate,import}.sh
-          dir="$(mktemp -d)"
-          cp docker/grounded-docs/{activate.sh,hardened.json} "$dir/"
-          # Only the external import and MCP probe are substituted.
+          docker run --rm -v "$PWD/docker/runner/gate:/gate:ro" -v "$PWD/docker/grounded-docs/test_gate.py:/test.py:ro" python:3.13-slim python /test.py
+      - name: Test import, activation, rollback and recovery with Docker
+        run: |
+          for script in docker/grounded-docs/*.sh docker/runner/gate; do bash -n "$script"; done
           docker pull alpine:3.22
-          cat > "$dir/import.sh" <<'EOF'
-          if docker volume inspect "grounded-index-$1" >/dev/null 2>&1; then exit 1; fi
-          docker volume create "grounded-index-$1" >/dev/null
-          echo "GROUNDED_DOCS_IMAGE=ghcr.io/arabold/docs-mcp-server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-          EOF
-          real="$(command -v docker)"
-          export REAL_DOCKER="$real"
-          mkdir "$dir/bin"
-          cat > "$dir/bin/docker" <<'EOF'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          if [[ "$1" == create ]]; then
-            args=()
-            for arg in "$@"; do
-              if [[ "$arg" == ghcr.io/arabold/docs-mcp-server@sha256:* ]]; then
-                args+=(alpine:3.22 sleep 600)
-                break
-              fi
-              args+=("$arg")
-            done
-            exec "$REAL_DOCKER" "${args[@]}"
-          fi
-          if [[ "$1" == run && "$*" == *"python:3.13-alpine python -"* ]]; then
-            cat >/dev/null
-            exit "${PROBE_EXIT:-0}"
-          fi
-          exec "$REAL_DOCKER" "$@"
-          EOF
-          chmod +x "$dir/bin/docker"
-          export PATH="$dir/bin:$PATH"
-          bash "$dir/activate.sh" 1
-          old="$(docker inspect -f '{{.Id}}' mrmap-grounded-production)"
-          PROBE_EXIT=1 bash "$dir/activate.sh" 1
-          test "$(docker inspect -f '{{.Id}}' mrmap-grounded-production)" = "$old"
-          test "$(docker inspect -f '{{.State.Running}}' mrmap-grounded-production)" = true
-          if PROBE_EXIT=1 bash "$dir/activate.sh" 2; then
-            echo "Expected failed activation" >&2
-            exit 1
-          fi
-          test "$(docker inspect -f '{{.Id}}' mrmap-grounded-production)" = "$old"
-          test "$(docker inspect -f '{{.State.Running}}' mrmap-grounded-production)" = true
-          bash "$dir/activate.sh" 3
-          test "$(docker inspect -f '{{.Id}}' mrmap-grounded-production)" != "$old"
-          test "$(docker inspect -f '{{.State.Running}}' mrmap-grounded-production)" = true
-          docker volume inspect grounded-index-1 grounded-index-3 >/dev/null
-          ! docker container inspect mrmap-grounded-production-rollback >/dev/null 2>&1
+          docker pull python:3.13-alpine
+          python3 docker/grounded-docs/test_lifecycle.py

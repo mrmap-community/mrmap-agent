@@ -208,6 +208,7 @@ def runner_labels(pool, profile, name):
 def runner():
     pool = os.environ.get("RUNNER_POOL", "mrmap-agent-pilot")
     profile = os.environ.get("RUNNER_PROFILE", "default")
+    subprocess.run(["/opt/mrmap-runner/gate", "check"], check=True)
     name = runner_name()
     labels = runner_labels(pool, profile, name)
     account = pwd.getpwnam("runner")
