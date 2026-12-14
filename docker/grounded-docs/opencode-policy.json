@@ -1,0 +1,17 @@
+{
+  "mcp": {
+    "servers": {
+      "grounded_docs": {
+        "type": "remote",
+        "url": "http://grounded-docs:6280/mcp"
+      }
+    }
+  },
+  "policies": [
+    {
+      "action": "tool.use",
+      "resource": "grounded_docs_fetch_url:*",
+      "effect": "deny"
+    }
+  ]
+}
