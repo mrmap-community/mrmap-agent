@@ -6,10 +6,20 @@ run_id="${1:?Usage: bash activate.sh RUN_ID}"
 dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 exec 9>"${TMPDIR:-/tmp}/mrmap-grounded-activate.lock"
 flock -n 9
+# Automated callers must use the shared host admission lock.
+if [[ "${GROUNDED_REQUIRE_GATE:-false}" == true ]]; then
+  : "${GROUNDED_GATE_FILE:?Missing shared admission lock}"
+  exec 8<"$GROUNDED_GATE_FILE"
+  flock -xn 8 || { echo "Coding jobs active; deployment deferred" >&2; exit 75; }
+fi
 # Refuse unresolved rollback state before importing anything.
 if docker container inspect mrmap-grounded-production-rollback >/dev/null 2>&1; then
-  echo "Existing rollback container requires operator review" >&2
-  exit 1
+  echo "Recovering interrupted activation" >&2
+  if docker container inspect mrmap-grounded-production >/dev/null 2>&1; then
+    docker rm -f mrmap-grounded-production
+  fi
+  docker rename mrmap-grounded-production-rollback mrmap-grounded-production
+  docker start mrmap-grounded-production >/dev/null
 fi
 # Repeated deployment of the running index is a no-op.
 if [[ "$(docker container inspect -f '{{.State.Running}} {{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' mrmap-grounded-production 2>/dev/null || true)" == "true grounded-index-$run_id" ]]; then
@@ -44,6 +54,8 @@ rollback() {
   fi
 }
 trap rollback EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 if docker container inspect "$server" >/dev/null 2>&1; then
   docker rename "$server" "$backup"
   old=true
