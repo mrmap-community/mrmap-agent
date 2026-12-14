@@ -1,30 +1,11 @@
-# Opt-in overlay; do not deploy before index and OpenCode smoke validation.
+# Opt-in overlay after trusted index activation.
+# The MCP lifecycle is owned exclusively by docker/grounded-docs/activate.sh.
 services:
-  grounded-docs:
-    image: ${GROUNDED_DOCS_IMAGE:?Set tested Grounded Docs image digest}
-    command: ["mcp", "--config", "/hardened.json", "--protocol", "http", "--host", "0.0.0.0", "--port", "6280", "--read-only"]
-    restart: unless-stopped
-    init: true
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    environment:
-      DOCS_MCP_TELEMETRY: "false"
-      DOCS_MCP_APP_TELEMETRY_ENABLED: "false"
-    volumes:
-      - grounded_index:/data:ro
-      - ./docker/grounded-docs/hardened.json:/hardened.json:ro
-    networks:
-      - grounded_internal
-    mem_limit: 2g
-    cpus: 2
   runner:
     networks:
       - default
       - grounded_internal
 networks:
   grounded_internal:
-    internal: true
-volumes:
-  grounded_index:
     external: true
-    name: ${GROUNDED_INDEX_VOLUME:?Set validated documentation index volume}
+    name: mrmap-grounded-production
