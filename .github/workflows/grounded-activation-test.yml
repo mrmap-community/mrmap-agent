@@ -23,6 +23,7 @@ jobs:
           # Only the external import and MCP probe are substituted.
           docker pull alpine:3.22
           cat > "$dir/import.sh" <<'EOF'
+          if docker volume inspect "grounded-index-$1" >/dev/null 2>&1; then exit 1; fi
           docker volume create "grounded-index-$1" >/dev/null
           echo "GROUNDED_DOCS_IMAGE=ghcr.io/arabold/docs-mcp-server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
           EOF
@@ -53,6 +54,9 @@ jobs:
           export PATH="$dir/bin:$PATH"
           bash "$dir/activate.sh" 1
           old="$(docker inspect -f '{{.Id}}' mrmap-grounded-production)"
+          PROBE_EXIT=1 bash "$dir/activate.sh" 1
+          test "$(docker inspect -f '{{.Id}}' mrmap-grounded-production)" = "$old"
+          test "$(docker inspect -f '{{.State.Running}}' mrmap-grounded-production)" = true
           if PROBE_EXIT=1 bash "$dir/activate.sh" 2; then
             echo "Expected failed activation" >&2
             exit 1
