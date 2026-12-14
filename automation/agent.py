@@ -422,19 +422,22 @@ def reservations(history, active_runs):
     for run in active_runs:
         if run['status'] == 'completed':
             continue
+        # REST may expose run-name instead of the declared workflow name
+        # (observed on the first independent dispatch). Identify by path.
+        path = run.get('path', '').split('@', 1)[0]
         name = run.get('name')
-        if name == 'MrMap Agent task':
+        if path == '.github/workflows/' + WORKER or name == 'MrMap Agent task':
             identity = worker_identity(run)
             if not identity:
                 raise RuntimeError('Unrecognized active worker identity; refusing dispatch')
             active.add(identity[0])
             attempted.add(identity[:2])
-        elif name == 'Process one issue':
+        elif path == '.github/workflows/task.yml' or name == 'Process one issue':
             match = re.fullmatch(r'Process issue #([1-9]\d*)', run.get('display_title', ''))
             if not match:
                 raise RuntimeError('Unrecognized recovery run; refusing dispatch')
             active.add(int(match[1]))
-        elif name == 'MrMap Agent' and run.get('display_title') != DISPATCH_TITLE:
+        elif (path == '.github/workflows/agent.yml' or name == 'MrMap Agent') and run.get('display_title') != DISPATCH_TITLE:
             # A pre-migration matrix/manual run may not yet expose its jobs.
             # Do not overlap its admission with the new dispatcher.
             raise RuntimeError('Legacy batch still active; let it drain before dispatch')

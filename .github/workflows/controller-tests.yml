@@ -15,3 +15,13 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest discover -s automation -p 'test_*.py'
+  dispatch-input-contract:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/agent-work.yml
+    with:
+      issue: '2147483647'
+      candidate_key: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+      retry_of: '0'
