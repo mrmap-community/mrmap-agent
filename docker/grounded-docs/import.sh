@@ -6,20 +6,25 @@ run_id="${1:?Usage: bash docker/grounded-docs/import.sh RUN_ID}"
 repo=mrmap-community/mrmap-agent
 branch="$(gh repo view "$repo" --json defaultBranchRef --jq .defaultBranchRef.name)"
 gh run view "$run_id" --repo "$repo" --json conclusion,headBranch,workflowName,event --jq   'select(.conclusion == "success" and .workflowName == "Grounded Docs evaluation" and (.event == "schedule" or .event == "workflow_dispatch")) | .headBranch' | grep -Fx "$branch" >/dev/null
-artifact="$(mktemp -d)"
+command -v flock >/dev/null
+exec 9>"${TMPDIR:-/tmp}/mrmap-grounded-import.lock"
+flock -n 9 || { echo "Another index import is running" >&2; exit 1; }
 volume="grounded-index-$run_id"
 network="grounded-import-net-$run_id"
 server="grounded-import-server-$run_id"
 created=false
+network_created=false
+server_created=false
 validated=false
 cleanup() {
-  docker rm -f "$server" >/dev/null 2>&1 || true
-  docker network rm "$network" >/dev/null 2>&1 || true
+  if [[ "$server_created" == true ]]; then docker rm -f "$server" >/dev/null 2>&1 || true; fi
+  if [[ "$network_created" == true ]]; then docker network rm "$network" >/dev/null 2>&1 || true; fi
   if [[ "$created" == true && "$validated" == false ]]; then docker volume rm "$volume" >/dev/null || true; fi
   rm -rf "$artifact"
 }
 # Never overwrite an existing index.
 if docker volume inspect "$volume" >/dev/null 2>&1; then echo "Volume already exists: $volume" >&2; exit 1; fi
+artifact="$(mktemp -d)"
 trap cleanup EXIT
 gh run download "$run_id" --repo "$repo" --name "grounded-index-$run_id" --dir "$artifact"
 (cd "$artifact"; sha256sum -c SHA256SUMS)
@@ -30,8 +35,10 @@ docker pull python:3.13-alpine
 docker volume create "$volume" >/dev/null
 created=true
 docker network create --internal "$network" >/dev/null
+network_created=true
 docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges -v "$volume:/data" python:3.13-alpine tar -xzf - -C /data < "$artifact/index.tar.gz"
 docker run -d --name "$server" --network "$network" --cap-drop ALL --security-opt no-new-privileges -e DOCS_MCP_TELEMETRY=false -v "$volume:/data" "$IMAGE" --protocol http --host 0.0.0.0 --port 6280 --read-only >/dev/null
+server_created=true
 docker run --rm -i --network "$network" --cap-drop ALL --security-opt no-new-privileges -e SERVER="$server" -v "${artifact}/exact-cases.tsv:/cases.tsv:ro" python:3.13-alpine python - <<'PY'
 import concurrent.futures, json, os, time, urllib.request
 url = "http://" + os.environ["SERVER"] + ":6280/mcp"
