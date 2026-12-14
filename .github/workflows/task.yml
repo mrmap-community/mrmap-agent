@@ -42,8 +42,25 @@ concurrency:
   group: mrmap-issue-${{ inputs.issue }}
   cancel-in-progress: false
 jobs:
+  # CI exercises the actual wrapper -> reusable workflow input contract
+  # without secrets, MrMap API calls, self-hosted runners or publication.
+  input_contract:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 2
+    steps:
+      - name: Check typed dispatch parameters
+        env:
+          ISSUE_JSON: ${{ toJSON(inputs.issue) }}
+          RETRY_JSON: ${{ toJSON(inputs.admission_retry_of) }}
+          KEY: ${{ inputs.admission_key }}
+        run: |
+          test "$ISSUE_JSON" = 2147483647
+          test "$RETRY_JSON" = 0
+          test "$KEY" = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
   prepare:
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     environment: agent-github
     timeout-minutes: 10

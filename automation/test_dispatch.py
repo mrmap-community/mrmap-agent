@@ -58,6 +58,20 @@ class DispatchTests(unittest.TestCase):
                                                  'display_title': agent.DISPATCH_TITLE}]),
                          (set(), set()))
 
+    def test_rest_run_name_can_be_display_title_instead_of_workflow_name(self):
+        record = run(status='pending')
+        record.update(name=record['display_title'], path='.github/workflows/agent-work.yml')
+        active, attempted = agent.reservations([], [record])
+        self.assertEqual(active, {670})
+        self.assertEqual(attempted, {(670, agent.candidate_key(TASK))})
+        recovery = {'status': 'queued', 'name': 'Process issue #742',
+                    'display_title': 'Process issue #742', 'path': '.github/workflows/task.yml'}
+        self.assertEqual(agent.reservations([], [recovery])[0], {742})
+        with self.assertRaisesRegex(RuntimeError, 'Legacy batch'):
+            agent.reservations([], [{'status': 'in_progress', 'name': 'old run name',
+                                     'display_title': 'mrmap-agent-wakeup',
+                                     'path': '.github/workflows/agent.yml'}])
+
     def test_unknown_active_identity_fails_closed(self):
         with self.assertRaises(RuntimeError):
             agent.reservations([dict(run(), display_title='unknown')], [])
@@ -216,6 +230,10 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertIn('actions: write', dispatcher)
         self.assertIn("run-name: 'Process issue #", worker)
         self.assertIn('uses: ./.github/workflows/task.yml', worker)
+        self.assertIn('issue: ${{ fromJSON(inputs.issue) }}', worker)
+        self.assertIn('admission_retry_of: ${{ fromJSON(inputs.retry_of) }}', worker)
+        self.assertIn("github.event_name != 'pull_request'", task)
+        self.assertIn('uses: ./.github/workflows/agent-work.yml', (workflows / 'controller-tests.yml').read_text())
         self.assertNotIn('actions: write', worker)
         self.assertIn('group: mrmap-issue-', task)
         self.assertIn('cancel-in-progress: false', task)
