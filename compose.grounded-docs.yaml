@@ -2,7 +2,7 @@
 services:
   grounded-docs:
     image: ${GROUNDED_DOCS_IMAGE:?Set tested Grounded Docs image digest}
-    command: ["--protocol", "http", "--host", "0.0.0.0", "--port", "6280", "--read-only"]
+    command: ["mcp", "--config", "/hardened.json", "--protocol", "http", "--host", "0.0.0.0", "--port", "6280", "--read-only"]
     restart: unless-stopped
     init: true
     cap_drop: [ALL]
@@ -11,7 +11,8 @@ services:
       DOCS_MCP_TELEMETRY: "false"
       DOCS_MCP_APP_TELEMETRY_ENABLED: "false"
     volumes:
-      - grounded_index:/data
+      - grounded_index:/data:ro
+      - ./docker/grounded-docs/hardened.json:/hardened.json:ro
     networks:
       - grounded_internal
     mem_limit: 2g
