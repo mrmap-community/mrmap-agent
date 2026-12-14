@@ -1,0 +1,11 @@
+# Opt-in overlay after trusted index activation.
+# The MCP lifecycle is owned exclusively by docker/grounded-docs/activate.sh.
+services:
+  runner:
+    networks:
+      - default
+      - grounded_internal
+networks:
+  grounded_internal:
+    external: true
+    name: mrmap-grounded-production

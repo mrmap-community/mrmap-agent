@@ -1,0 +1,23 @@
+{
+  "app": {
+    "readOnly": true,
+    "telemetryEnabled": false
+  },
+  "scraper": {
+    "security": {
+      "network": {
+        "mode": "allowlist",
+        "allowPrivateNetworks": false,
+        "allowedHosts": [],
+        "allowedCidrs": [],
+        "allowInvalidTls": false
+      },
+      "fileAccess": {
+        "mode": "disabled",
+        "allowedRoots": [],
+        "followSymlinks": false,
+        "includeHidden": false
+      }
+    }
+  }
+}
