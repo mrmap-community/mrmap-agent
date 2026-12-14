@@ -122,3 +122,46 @@ to the actual job during an active step, or the enclosing run otherwise.
 
 See [Docker deployment and migration](docker/runner/README.md). The Docker fleet is the deployed configuration described above. The legacy
 Supervisor migration instructions remain available for reference.
+
+## Grounded Docs maintenance (target design)
+
+Automatic deployment must remain disabled until the lifecycle tests and
+operator acceptance pass. The current production index remains read-only.
+
+```mermaid
+flowchart TD
+    A[Daily dependency check] --> B{Index inputs changed?}
+    B -->|No| C[Keep active index]
+    B -->|Yes| D[Build candidate on hosted CI]
+    D --> E{Trusted validation passed?}
+    E -->|No| C
+    E -->|Yes| F[Protected maintenance runner]
+    F --> G{Exclusive maintenance window acquired?}
+    G -->|No| H[Defer without stopping coding jobs]
+    G -->|Yes| I[Activate candidate]
+    I --> J{Production smoke passed?}
+    J -->|Yes| K[Commit and retain previous index]
+    J -->|No| L[Restore previous service]
+    K --> M[Release maintenance window]
+    L --> M
+```
+
+A snapshot of idle runners is not an exclusive maintenance window. The
+implementation must coordinate with job admission, including manual and repair
+jobs, and fail closed if exclusivity cannot be established. Never cancel active
+coding jobs to deploy an index.
+
+```mermaid
+flowchart LR
+    CI[Trusted main evaluation] -->|Validated artifact| M[Protected maintenance runner]
+    M -->|Exclusive lifecycle access| D[Docker daemon]
+    D --> S[Read-only MCP service]
+    R[Unprivileged coding runners] -->|MCP queries| S
+    R -->|Inference API| V[Remote vLLM]
+```
+
+Coding runners must not receive Docker daemon access or maintenance credentials.
+Retain the active and previous known-good index, recover interrupted
+transactions before starting another, and delete only verified inactive
+managed resources. Test failed imports, failed smoke checks, interruption,
+retry and concurrent job admission before enabling automatic deployment.
