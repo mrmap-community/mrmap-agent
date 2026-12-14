@@ -1,0 +1,32 @@
+name: MrMap Agent task
+run-name: 'Process issue #${{ inputs.issue }} [${{ inputs.candidate_key }}] retry=${{ inputs.retry_of }}'
+on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Approved issue number selected by the dispatcher
+        type: number
+        required: true
+      candidate_key:
+        description: Fingerprint of the selected candidate, revalidated under the issue lock
+        type: string
+        required: true
+      retry_of:
+        description: Latest prior run number for explicit maintainer retry, otherwise zero
+        type: number
+        default: 0
+permissions:
+  contents: read
+  actions: read
+jobs:
+  task:
+    if: >-
+      github.repository == 'mrmap-community/mrmap-agent' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      inputs.issue > 0 && inputs.candidate_key != ''
+    uses: ./.github/workflows/task.yml
+    secrets: inherit
+    with:
+      issue: ${{ inputs.issue }}
+      admission_key: ${{ inputs.candidate_key }}
+      admission_retry_of: ${{ inputs.retry_of }}

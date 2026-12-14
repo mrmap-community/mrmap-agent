@@ -50,15 +50,15 @@ def permitted_pr(n, pr, base):
     return pr['user']['login'] == BOT
 
 
-def api(path, data=None, missing=False, pages=False):
+def api(path, data=None, missing=False, pages=False, *, token=None, version='2022-11-28'):
     url = API + (path if path.startswith('/') else f'/repos/{REPO}/{path}')
     result = []
     while url:
         req = Request(url, data=json.dumps(data).encode() if data is not None else None,
-                      headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+                      headers={'Authorization': 'Bearer ' + (os.environ['GH_TOKEN'] if token is None else token),
                                'Accept': 'application/vnd.github+json',
                                'Content-Type': 'application/json',
-                               'X-GitHub-Api-Version': '2022-11-28'})
+                               'X-GitHub-Api-Version': version})
         try:
             with urlopen(req, timeout=30) as resp:
                 value = json.load(resp)
@@ -326,8 +326,8 @@ Review or CI context:\n{detail[:42000]}
     return task, prompt
 
 
-def discover():
-    requested = os.getenv('REQUESTED_ISSUE', '').strip()
+def eligible_tasks(requested, excluded=(), attempted=()):
+    """Existing admission policy, plus dispatcher-owned reservation filtering."""
     if requested:
         numbers = [int(requested)]
         if numbers[0] < 1:
@@ -341,9 +341,11 @@ def discover():
         raise ValueError('Configure AGENT_REVIEWERS first')
     tasks = []
     for n in numbers:
+        if n in excluded:
+            continue
         try:
             task = candidate(n)
-            if task:
+            if task and (requested or (n, candidate_key(task)) not in attempted):
                 tasks.append(task)
         except (ValueError, RuntimeError) as exc:
             print(f'Skipping #{n}: {exc}')
@@ -351,9 +353,171 @@ def discover():
                 raise
     priority = {'conflict': 0, 'review': 1, 'ci': 2, 'new': 3}
     tasks.sort(key=lambda t: priority[t['kind']])
-    selected = [t['issue'] for t in tasks[:min(20, max(1, int(os.getenv('AGENT_BATCH') or '10')))]]
+    return tasks
+
+
+def batch_limit():
+    return min(20, max(1, int(os.getenv('AGENT_BATCH') or '10')))
+
+
+def discover():
+    # Keep the read-only discovery command for diagnostics.
+    tasks = eligible_tasks(os.getenv('REQUESTED_ISSUE', '').strip())
+    selected = [task['issue'] for task in tasks[:batch_limit()]]
     print('Selected issue numbers:', selected)
     output('issues', selected)
+
+
+CONTROLLER = OWNER + '/mrmap-agent'
+WORKER = 'agent-work.yml'
+DISPATCH_TITLE = 'Discover agent work'
+ACTIVE_RUN_STATUSES = ('queued', 'requested', 'pending', 'waiting', 'in_progress')
+
+
+def candidate_key(task):
+    """Fingerprint current authorized task data, not a credential or approval."""
+    return hashlib.sha256(json.dumps(task, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def worker_identity(run):
+    match = re.fullmatch(r'Process issue #([1-9]\d*) \[([0-9a-f]{64})\] retry=(\d+)',
+                         run.get('display_title', ''))
+    return (int(match[1]), match[2], int(match[3])) if match else None
+
+
+def controller_api(path, data=None, *, pages=False):
+    # The controller's GITHUB_TOKEN is never the cross-repo MrMap app token.
+    return api(f'/repos/{CONTROLLER}/{path}', data, pages=pages,
+               token=os.environ['CONTROLLER_TOKEN'], version='2026-03-10')
+
+
+def worker_history():
+    # No time-based retry window: an unchanged automatic candidate is attempted
+    # once while its native Actions run record exists. Paginate the whole list.
+    return [run for run in controller_api(query(f'actions/workflows/{WORKER}/runs'), pages=True)
+            if run.get('head_branch') == os.environ['CONTROLLER_REF']]
+
+
+def active_controller_runs():
+    runs = {}
+    for status in ACTIVE_RUN_STATUSES:
+        for run in controller_api(query('actions/runs', status=status), pages=True):
+            if run.get('head_branch') == os.environ['CONTROLLER_REF']:
+                runs[run['id']] = run
+    return list(runs.values())
+
+
+def reservations(history, active_runs):
+    """Reserve pending runs even before GitHub has materialized their jobs."""
+    active = set()
+    attempted = set()
+    for run in history:
+        identity = worker_identity(run)
+        if identity:
+            attempted.add(identity[:2])
+        if run['status'] != 'completed':
+            if not identity:
+                raise RuntimeError('Unrecognized active worker identity; refusing dispatch')
+            active.add(identity[0])
+    for run in active_runs:
+        if run['status'] == 'completed':
+            continue
+        name = run.get('name')
+        if name == 'MrMap Agent task':
+            identity = worker_identity(run)
+            if not identity:
+                raise RuntimeError('Unrecognized active worker identity; refusing dispatch')
+            active.add(identity[0])
+            attempted.add(identity[:2])
+        elif name == 'Process one issue':
+            match = re.fullmatch(r'Process issue #([1-9]\d*)', run.get('display_title', ''))
+            if not match:
+                raise RuntimeError('Unrecognized recovery run; refusing dispatch')
+            active.add(int(match[1]))
+        elif name == 'MrMap Agent' and run.get('display_title') != DISPATCH_TITLE:
+            # A pre-migration matrix/manual run may not yet expose its jobs.
+            # Do not overlap its admission with the new dispatcher.
+            raise RuntimeError('Legacy batch still active; let it drain before dispatch')
+    return active, attempted
+
+
+def dispatch_one(task, retry_of):
+    key = candidate_key(task)
+    n = task['issue']
+    result = controller_api(f'actions/workflows/{WORKER}/dispatches', {
+        'ref': os.environ['CONTROLLER_REF'],
+        'inputs': {'issue': str(n), 'candidate_key': key,
+                   'retry_of': str(retry_of)},
+    })
+    # API version 2026-03-10 returns the native run ID. Never replay a POST,
+    # even if its response or subsequent list confirmation is ambiguous.
+    run_id = result['workflow_run_id']
+    if not isinstance(run_id, int) or run_id < 1:
+        raise RuntimeError('Dispatch returned no valid workflow run ID')
+    for delay in (0, 1, 2, 4, 8, 16):
+        if delay:
+            time.sleep(delay)
+        recent = controller_api(query(f'actions/workflows/{WORKER}/runs'))['workflow_runs']
+        if any(run['id'] == run_id and worker_identity(run) == (n, key, retry_of)
+               and run.get('head_branch') == os.environ['CONTROLLER_REF'] for run in recent):
+            print(f'Dispatched #{n}: run {run_id}', flush=True)
+            return run_id
+    raise RuntimeError(f'Dispatched run {run_id} not visible in list; stop without replay')
+
+
+def dispatch():
+    """Short serialized scan; no matrix or long-running child job in this run."""
+    requested = os.getenv('REQUESTED_ISSUE', '').strip()
+    if not requested and os.getenv('AGENT_ENABLED') != 'true':
+        return
+    parallel = int(os.getenv('AGENT_PARALLEL') or '1')
+    if parallel < 1:
+        raise ValueError('AGENT_PARALLEL must be positive')
+    history = worker_history()
+    active, attempted = reservations(history, active_controller_runs())
+    free = max(0, parallel - len(active))
+    print(f'Active issue reservations: {sorted(active)}; admission slots: {free}', flush=True)
+    if not free:
+        return
+    tasks = eligible_tasks(requested, active, attempted)
+    for task in tasks[:min(free, batch_limit())]:
+        # A manual request explicitly supersedes the last visible attempt of
+        # this exact candidate. Repeated dispatches of the same retry generation
+        # are still duplicates; they cannot all execute after the issue lock.
+        identity = (task['issue'], candidate_key(task))
+        retry_of = max((run['run_number'] for run in history
+                        if (worker_identity(run) or ())[:2] == identity),
+                       default=0) if requested else 0
+        dispatch_one(task, retry_of)
+
+
+def admission_allowed(task):
+    """Second fence inside task.yml's existing per-issue concurrency lock."""
+    key = os.getenv('ADMISSION_KEY', '')
+    if not key:
+        # Legacy matrix and explicit recovery entry point retain their gates.
+        return True
+    if key != candidate_key(task):
+        print('Candidate changed since dispatch; discard stale reservation.', flush=True)
+        return False
+    retry_of = int(os.getenv('ADMISSION_RETRY_OF') or '0')
+    identity = (task['issue'], key, retry_of)
+    history = worker_history()
+    run_id = int(os.environ['GITHUB_RUN_ID'])
+    current = next((run for run in history if run['id'] == run_id), None)
+    if current is None or worker_identity(current) != identity:
+        raise RuntimeError('Cannot verify current admission record; refusing work')
+    earlier = [run['run_number'] for run in history
+               if (worker_identity(run) or ())[:2] == identity[:2]
+               and run['run_number'] < current['run_number']]
+    # A retry must identify the latest previous attempt, not just carry a
+    # boolean escape hatch. This also suppresses duplicate manual dispatches
+    # for the same retry generation after an ambiguous API response.
+    if max(earlier, default=0) != retry_of:
+        print('Candidate already attempted or retry superseded; explicit maintainer retry required.',
+              flush=True)
+        return False
+    return True
 
 
 def prepare(n):
@@ -362,6 +526,9 @@ def prepare(n):
         output('task', None)
         return
     task, prompt = result
+    if not admission_allowed(task):
+        output('task', None)
+        return
     output('task', task)
     output('prompt', prompt)
     print(f"Prepared {task['kind']} for #{n}")
@@ -397,7 +564,7 @@ def forbidden(path):
 
 def pause(n, reason):
     api(f'issues/{n}/labels', {'labels': [PAUSED]})
-    print(f'Paused #{n}: {reason}. Review the private Actions log; remove {PAUSED!r} to retry.')
+    print(f'Paused #{n}: {reason}. Review the private Actions log; remove {PAUSED!r} and manually dispatch the issue to retry an unchanged candidate.')
 
 
 def publish():
@@ -499,6 +666,8 @@ if __name__ == '__main__':
     cmd = sys.argv[1]
     if cmd == 'discover':
         discover()
+    elif cmd == 'dispatch':
+        dispatch()
     elif cmd == 'prepare':
         prepare(int(sys.argv[2]))
     elif cmd == 'refresh':

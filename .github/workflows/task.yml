@@ -1,5 +1,5 @@
 name: Process one issue
-run-name: Process issue #${{ inputs.issue }}
+run-name: 'Process issue #${{ inputs.issue }}'
 on:
   workflow_dispatch:
     inputs:
@@ -29,6 +29,12 @@ on:
       issue:
         type: number
         required: true
+      admission_key:
+        type: string
+        default: ''
+      admission_retry_of:
+        type: number
+        default: 0
 permissions:
   contents: read
   actions: read
@@ -63,6 +69,10 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           ISSUE: ${{ inputs.issue }}
+          ADMISSION_KEY: ${{ inputs.admission_key }}
+          ADMISSION_RETRY_OF: ${{ inputs.admission_retry_of }}
+          CONTROLLER_TOKEN: ${{ github.token }}
+          CONTROLLER_REF: ${{ github.event.repository.default_branch }}
           AGENT_REVIEWERS: ${{ vars.AGENT_REVIEWERS }}
           AGENT_BOT_LOGIN: ${{ vars.AGENT_BOT_LOGIN }}
           AGENT_BASE_BRANCH: ${{ vars.AGENT_BASE_BRANCH }}

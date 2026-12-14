@@ -65,12 +65,38 @@ existing discovery logic independently checks approved issues, dependencies,
 reviews, current head, CI completion and retry limits; a wakeup never bypasses
 those checks or the AGENT_ENABLED / AGENT_STATUS_SYNC switches.
 
-Batch wakeups share the existing mrmap-dispatch concurrency group with the
-hourly catch-up scan. GitHub may replace a pending scan with a newer wakeup:
-this is intentional, because every scan reads current state for all approved
-issues rather than processing a specific payload. Active runs are not
-cancelled. Manual single-issue dispatch and the per-issue task lock are
-unchanged. A batch that is already running can delay the next scan.
+The short dispatcher shares the existing `mrmap-dispatch` concurrency group
+with manual discovery and the hourly catch-up scan. A scan starts independent
+`MrMap Agent task` workflows via the native GitHub workflow-dispatch API and
+then releases the group; it never waits for the workers. Each issue run's
+completion wakes discovery again (success, failure or cancellation). GitHub may
+replace a pending scan with a newer wakeup; every scan reads current state.
+No active worker is cancelled. The existing per-issue lock in `task.yml`
+covers preparation, coding, validation and publication, including recovery.
+
+`AGENT_PARALLEL` is the maximum number of distinct active automatic issue
+reservations across runs (including queued and hosted validation work; default
+1). `AGENT_BATCH` limits new dispatches per scan (default 10, maximum 20).
+Explicit artifact recovery retains its separate human entry point and is
+included in capacity observations. Native self-hosted runner scheduling still
+determines actual online capacity. No new queue, PAT, service or runner is
+needed. Only the hosted dispatcher has the controller repository's
+`actions: write` token; the MrMap App retains its previous scope.
+
+Admission reads native workflow run history, including pending runs before
+jobs appear, and confirms the returned run ID is visible before releasing
+the dispatcher lock. It never blindly retries an ambiguous POST. The
+existing candidate policy is unchanged. The worker revalidates the candidate
+fingerprint and earlier run records under the per-issue lock before OpenCode.
+An unchanged automatic candidate is attempted once while the Actions run
+record is retained; this prevents completion-triggered retry loops, including
+infrastructure failures. For a deliberate retry, resolve the failure, remove
+`agent: paused` if present, then run **MrMap Agent** with the issue number.
+A manual retry still needs approval, a valid candidate and a free admission
+slot. Do not invoke the internal worker workflow directly. An API error
+fails closed; native locks, candidate revalidation and the existing publication
+checks remain the final fences. The hourly scan is the recovery path for
+missed events. Deleting run records removes their historical retry evidence.
 
 ### Deployment
 
@@ -84,7 +110,17 @@ unchanged. A batch that is already running can delay the next scan.
    approved issue / CI completion triggers discovery and status without a cron.
 4. Keep AGENT_ENABLED, AGENT_CI_REPAIR and AGENT_STATUS_SYNC configured as before.
    The schedules at minute 17 and 23 each hour are catch-up only.
-5. Rollback: disable the relay variable and restore the old schedules if needed.
+5. Continuous-dispatch rollout: wait for all old matrix/manual runs to drain
+   before merging; keep the relay and existing switches unchanged. Run the
+   dispatcher once from main. While issue A is active, approve an independent
+   issue B with an available slot and verify a distinct worker run starts;
+   approve/retrigger A repeatedly and verify no second OpenCode execution.
+   Verify a completed worker wakes discovery, a full cap admits no new work,
+   an unchanged failed candidate does not loop, and a human retry still
+   respects candidate checks. Check the dashboard and existing review/CI gates.
+6. Rollback: disable AGENT_ENABLED, drain independent task and recovery runs,
+   revert the controller PR, then re-enable the previous configuration.
+   Do not cancel active coding jobs or revert while independent runs remain.
 
 No runner network or inbound webhook changes are required.
 

@@ -79,21 +79,25 @@ def pages(path, key, controller=False):
 
 def task_groups(run, jobs):
     groups = {}
-    direct = re.fullmatch(r'Process issue #(\d+)', run.get('display_title', ''))
+    direct = re.fullmatch(r'Process issue #(\d+)(?: \[[0-9a-f]{64}\] retry=\d+)?', run.get('display_title', ''))
     for job in jobs:
         match = re.fullmatch(r'task \((\d+)\) / (.+)', job['name'])
         if match:
             n, phase = int(match[1]), match[2]
         elif direct:
-            n, phase = int(direct[1]), job['name']
+            n, phase = int(direct[1]), job['name'].removeprefix('task / ')
         else:
             continue
         groups.setdefault(n, {})[phase] = job
+    if direct and not groups and run.get('status') != 'completed':
+        groups[int(direct[1])] = {}
     return groups
 
 
 def phase_of(jobs):
-    """Use actual job state; skipped candidates are not assignments."""
+    """Use actual job state; an active direct run may not have jobs yet."""
+    if not jobs:
+        return 'queued', ''
     for name, phase in [('repair', 'repairing'), ('recheck', 'validating'),
                         ('preflight', 'validating'), ('work', 'working'),
                         ('publish', 'validating')]:
@@ -130,10 +134,10 @@ def current_job_link(run, jobs):
 def discover_tasks():
     since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=2)).strftime('%Y-%m-%dT%H:%M:%SZ')
     runs = {}
-    for workflow in ('agent.yml', 'task.yml'):
+    for workflow in ('agent.yml', 'task.yml', 'agent-work.yml'):
         endpoint = f'repos/{CONTROLLER}/actions/workflows/{workflow}/runs?per_page=100'
         for suffix in ('&created=' + quote('>=' + since), '&status=in_progress',
-                       '&status=queued', '&status=pending', '&status=waiting'):
+                       '&status=queued', '&status=pending', '&status=waiting', '&status=requested'):
             for run in pages(endpoint + suffix, 'workflow_runs', controller=True):
                 runs[run['id']] = run
     tasks = {}
