@@ -250,6 +250,106 @@ class TaskSelection(unittest.TestCase):
             git.assert_not_called()
 
 
+class RestartSelection(unittest.TestCase):
+    def setUp(self):
+        self.selection = TaskSelection()
+        self.selection.setUp()
+        self.selection.issue['title'] = 'docs: document native storage baseline'
+        self.old = {'number': 99, 'state': 'closed', 'merged': False,
+                    'merged_at': None, 'head': {'ref': 'agent/issue-7',
+                                              'repo': {'full_name': agent.REPO}}}
+        self.history = [self.old]
+        self.link_nodes = [{'number': 99, 'repository': {'nameWithOwner': agent.REPO}}]
+        self.more = False
+        self.old_branch = None
+
+    def api(self, path, *args, **kwargs):
+        from urllib.parse import parse_qs, urlsplit
+        if path.startswith('pulls?'):
+            head = parse_qs(urlsplit(path).query)['head'][0]
+            if head == agent.OWNER + ':agent/issue-7':
+                return self.history
+            self.assertEqual(head, agent.OWNER + ':agent/issue-7-v2')
+            return self.selection.prs
+        if path == 'pulls/99':
+            return self.old
+        if path == 'branches/agent%2Fissue-7':
+            return self.old_branch
+        if path == '/graphql':
+            return {'data': {'repository': {'issue': {'closedByPullRequestsReferences': {
+                'totalCount': len(self.link_nodes), 'pageInfo': {'hasNextPage': self.more},
+                'nodes': self.link_nodes}}}}}
+        return self.selection.api(path, *args, **kwargs)
+
+    def candidate(self, context=False):
+        with patch.object(agent, 'RESTART_APPROVALS', {7: ('agent/issue-7-v2', (99,))}), \
+                patch.object(agent, 'api', side_effect=self.api), \
+                patch.object(agent, 'BASE', 'develop'), patch.object(agent, 'REVIEWERS', {'reviewer'}):
+            return agent.candidate(7, context=context)
+
+    def test_exact_rejected_pr_allows_fresh_branch_at_current_base(self):
+        task, prompt = self.candidate(context=True)
+        self.assertEqual((task['kind'], task['branch'], task['sha']),
+                         ('new', 'agent/issue-7-v2', self.selection.base_sha))
+        self.assertIn('Rejected PR(s): #99', prompt)
+        self.assertIn('Do not reopen, cherry-pick or continue', prompt)
+
+    def test_missing_or_additional_legacy_history_denied(self):
+        for history in ([], [self.old, {**self.old, 'number': 100}]):
+            self.history = history
+            self.assertIsNone(self.candidate())
+
+    def test_reopened_or_merged_or_unverifiable_old_pr_denied(self):
+        for fields in ({'state': 'open'}, {'merged': True}, {'merged': None},
+                       {'merged_at': '2026-12-01'}, {'head': {'ref': 'wrong', 'repo': {'full_name': agent.REPO}}},
+                       {'head': {'ref': 'agent/issue-7', 'repo': {'full_name': 'fork/mrmap'}}}):
+            with self.subTest(fields=fields), patch.dict(self.old, fields):
+                self.assertIsNone(self.candidate())
+
+    def test_unrelated_or_incomplete_link_history_denied(self):
+        for node in ({'number': 100, 'repository': {'nameWithOwner': agent.REPO}},
+                     {'number': 99, 'repository': {'nameWithOwner': 'fork/mrmap'}}):
+            self.link_nodes.append(node)
+            self.assertIsNone(self.candidate())
+            self.link_nodes.pop()
+        self.more = True
+        self.assertIsNone(self.candidate())
+
+    def test_recreated_old_or_orphaned_new_branch_denied(self):
+        self.old_branch = {'commit': {'sha': self.selection.sha}}
+        self.assertIsNone(self.candidate())
+        self.old_branch = None
+        self.selection.orphan = {'commit': {'sha': self.selection.sha}}
+        self.assertIsNone(self.candidate())
+
+    def test_normal_approval_and_dependency_gates_remain(self):
+        self.selection.issue['labels'].append({'name': agent.PAUSED})
+        self.assertIsNone(self.candidate())
+        self.selection.issue['labels'].pop()
+        self.selection.blockers = [{'state': 'open'}]
+        self.assertIsNone(self.candidate())
+
+    def test_new_generation_review_is_normal_and_closed_generation_not_reused(self):
+        self.selection.own_pr()
+        pr = self.selection.prs[0]
+        pr['head']['ref'] = 'agent/issue-7-v2'
+        self.selection.reviews = [self.selection.cr()]
+        self.link_nodes.append({'number': 8, 'repository': {'nameWithOwner': agent.REPO}})
+        self.assertEqual(self.candidate()['reviews'], [15])
+        pr['state'] = 'closed'
+        self.assertIsNone(self.candidate())
+
+    def test_untrusted_replacement_pr_cannot_be_adopted(self):
+        self.selection.own_pr()
+        self.selection.prs[0]['user']['login'] = 'stranger'
+        self.selection.reviews = [self.selection.cr()]
+        self.assertIsNone(self.candidate())
+
+    def test_no_restart_approval_means_original_guard(self):
+        self.selection.prs = [self.old]
+        self.assertIsNone(self.selection.candidate())
+
+
 class PullRequestTitle(unittest.TestCase):
     def issue(self, title, *types):
         return {'title': title, 'labels': [{'name': label} for label in types]}
