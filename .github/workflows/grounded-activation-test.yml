@@ -1,0 +1,66 @@
+name: Grounded activation test
+on:
+  pull_request:
+    paths:
+      - 'docker/grounded-docs/**'
+      - '.github/workflows/grounded-activation-test.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test container lifecycle with controlled import and probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n docker/grounded-docs/{activate,import}.sh
+          dir="$(mktemp -d)"
+          cp docker/grounded-docs/{activate.sh,hardened.json} "$dir/"
+          # Only the external import and MCP probe are substituted.
+          docker pull alpine:3.22
+          cat > "$dir/import.sh" <<'EOF'
+          docker volume create "grounded-index-$1" >/dev/null
+          echo "GROUNDED_DOCS_IMAGE=ghcr.io/arabold/docs-mcp-server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          EOF
+          real="$(command -v docker)"
+          export REAL_DOCKER="$real"
+          mkdir "$dir/bin"
+          cat > "$dir/bin/docker" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ "$1" == create ]]; then
+            args=()
+            for arg in "$@"; do
+              if [[ "$arg" == ghcr.io/arabold/docs-mcp-server@sha256:* ]]; then
+                args+=(alpine:3.22 sleep 600)
+                break
+              fi
+              args+=("$arg")
+            done
+            exec "$REAL_DOCKER" "${args[@]}"
+          fi
+          if [[ "$1" == run && "$*" == *"python:3.13-alpine python -"* ]]; then
+            cat >/dev/null
+            exit "${PROBE_EXIT:-0}"
+          fi
+          exec "$REAL_DOCKER" "$@"
+          EOF
+          chmod +x "$dir/bin/docker"
+          export PATH="$dir/bin:$PATH"
+          bash "$dir/activate.sh" 1
+          old="$(docker inspect -f '{{.Id}}' mrmap-grounded-production)"
+          if PROBE_EXIT=1 bash "$dir/activate.sh" 2; then
+            echo "Expected failed activation" >&2
+            exit 1
+          fi
+          test "$(docker inspect -f '{{.Id}}' mrmap-grounded-production)" = "$old"
+          test "$(docker inspect -f '{{.State.Running}}' mrmap-grounded-production)" = true
+          bash "$dir/activate.sh" 3
+          test "$(docker inspect -f '{{.Id}}' mrmap-grounded-production)" != "$old"
+          test "$(docker inspect -f '{{.State.Running}}' mrmap-grounded-production)" = true
+          docker volume inspect grounded-index-1 grounded-index-3 >/dev/null
+          ! docker container inspect mrmap-grounded-production-rollback >/dev/null 2>&1
