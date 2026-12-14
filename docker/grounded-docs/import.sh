@@ -15,6 +15,7 @@ server="grounded-import-server-$run_id"
 created=false
 network_created=false
 server_created=false
+config="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/hardened.json"
 validated=false
 cleanup() {
   if [[ "$server_created" == true ]]; then docker rm -f "$server" >/dev/null 2>&1 || true; fi
@@ -30,16 +31,19 @@ gh run download "$run_id" --repo "$repo" --name "grounded-index-$run_id" --dir "
 (cd "$artifact"; sha256sum -c SHA256SUMS)
 IMAGE="$(cat "$artifact/image.txt")"
 [[ "$IMAGE" =~ ^ghcr\.io/arabold/docs-mcp-server@sha256:[a-f0-9]{64}$ ]]
-docker pull "$IMAGE"
+if ! docker pull "$IMAGE"; then
+  mkdir -p "$artifact/docker-config"
+  docker --config "$artifact/docker-config" pull "$IMAGE"
+fi
 docker pull python:3.13-alpine
 docker volume create "$volume" >/dev/null
 created=true
 docker network create --internal "$network" >/dev/null
 network_created=true
 docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges -v "$volume:/data" python:3.13-alpine tar -xzf - -C /data < "$artifact/index.tar.gz"
-docker run -d --name "$server" --network "$network" --cap-drop ALL --security-opt no-new-privileges -e DOCS_MCP_TELEMETRY=false -v "$volume:/data" "$IMAGE" --protocol http --host 0.0.0.0 --port 6280 --read-only >/dev/null
+docker run -d --name "$server" --network "$network" --cap-drop ALL --security-opt no-new-privileges --memory 2g --cpus 2 -e DOCS_MCP_TELEMETRY=false -e DOCS_MCP_APP_TELEMETRY_ENABLED=false -v "$volume:/data:ro" -v "$config:/hardened.json:ro" "$IMAGE" mcp --config /hardened.json --protocol http --host 0.0.0.0 --port 6280 --read-only >/dev/null
 server_created=true
-docker run --rm -i --network "$network" --cap-drop ALL --security-opt no-new-privileges -e SERVER="$server" -v "${artifact}/exact-cases.tsv:/cases.tsv:ro" python:3.13-alpine python - <<'PY'
+docker run --rm -i --user "$(id -u):$(id -g)" --network "$network" --cap-drop ALL --security-opt no-new-privileges -e SERVER="$server" -v "${artifact}/exact-cases.tsv:/cases.tsv:ro" python:3.13-alpine python - <<'PY'
 import concurrent.futures, json, os, time, urllib.request
 url = "http://" + os.environ["SERVER"] + ":6280/mcp"
 def rpc(method, params, session=None, request_id=1):
@@ -100,6 +104,9 @@ def client(i):
     for j in range(len(cases)):
         lib, version, query, expected = cases[(i+j)%len(cases)]
         local_args = dict(args, library=lib, version=version, query=query, limit=10)
+        resolved, _ = rpc("tools/call", {"name":"find_version","arguments":{"library":lib,"targetVersion":version}}, sid)
+        assert not resolved.get("result", {}).get("isError"), resolved
+        assert resolved["result"]["content"][0]["text"] == f"Best match: {version}.", resolved
         start = time.monotonic()
         result, _ = rpc("tools/call", {"name":search["name"],"arguments":local_args}, sid, j+2)
         durations.append(time.monotonic()-start)
