@@ -147,10 +147,6 @@ jobs:
         with:
           name: prompt-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
           path: ${{ runner.temp }}/prompt-${{ github.run_id }}
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          path: controller
-          persist-credentials: false
       - name: Reuse existing patch without running OpenCode
         if: inputs.recovery_run != ''
         run: echo 'Recovery requested; no local agent execution.'
@@ -288,9 +284,10 @@ jobs:
           exit "$phase_status"
       - name: Scan publication payload
         if: inputs.recovery_run == ''
-        uses: ./controller/.github/actions/publication-gate
-        with:
-          path: ${{ runner.temp }}/mrmap-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}.patch
+        env:
+          BASE_SHA: ${{ fromJSON(needs.prepare.outputs.task).sha }}
+          PAYLOAD: ${{ runner.temp }}/mrmap-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}.patch
+        run: python3 -I /opt/mrmap-security/publication.py scan --base-sha "$BASE_SHA" "$PAYLOAD"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: inputs.recovery_run == ''
         with:
@@ -349,6 +346,7 @@ jobs:
     if: always() && !cancelled() && needs.refresh.result == 'success'
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       actions: read
     timeout-minutes: 30
     outputs:
@@ -550,6 +548,7 @@ jobs:
       - name: Scan publication payload
         uses: ./controller/.github/actions/publication-gate
         with:
+          base-sha: ${{ fromJSON(needs.refresh.outputs.task).sha }}
           path: ${{ runner.temp }}/candidate
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -581,10 +580,6 @@ jobs:
         with:
           name: prompt-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
           path: ${{ runner.temp }}/prompt-${{ github.run_id }}
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          path: controller
-          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-0
@@ -720,9 +715,10 @@ jobs:
           printf "Phase repair-5: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
           exit "$phase_status"
       - name: Scan publication payload
-        uses: ./controller/.github/actions/publication-gate
-        with:
-          path: ${{ runner.temp }}/repair-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-0.patch
+        env:
+          BASE_SHA: ${{ fromJSON(needs.refresh.outputs.task).sha }}
+          PAYLOAD: ${{ runner.temp }}/repair-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-0.patch
+        run: python3 -I /opt/mrmap-security/publication.py scan --base-sha "$BASE_SHA" "$PAYLOAD"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: repair-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-0
@@ -743,6 +739,7 @@ jobs:
     if: needs.repair.result == 'success'
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       actions: read
     timeout-minutes: 30
     outputs:
@@ -944,6 +941,7 @@ jobs:
       - name: Scan publication payload
         uses: ./controller/.github/actions/publication-gate
         with:
+          base-sha: ${{ fromJSON(needs.refresh.outputs.task).sha }}
           path: ${{ runner.temp }}/candidate
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -991,6 +989,7 @@ jobs:
         if: needs.preflight.outputs.passed == 'true' || needs.recheck.outputs.passed == 'true'
         uses: ./.github/actions/publication-gate
         with:
+          base-sha: ${{ fromJSON(needs.refresh.outputs.task || needs.prepare.outputs.task).sha }}
           path: ${{ runner.temp }}/agent-patch
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         id: app

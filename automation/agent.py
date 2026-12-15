@@ -682,6 +682,18 @@ def pause(n, reason):
     print(f'Paused #{n}: {reason}. Review the safe Actions status; remove {PAUSED!r} and manually dispatch the issue to retry an unchanged candidate.')
 
 
+def scan_for_publication(patch, base_sha):
+    from importlib.util import module_from_spec, spec_from_file_location
+    policy = Path(__file__).resolve().parents[1] / 'docker/runner/publication.py'
+    spec = spec_from_file_location('publication', policy)
+    gate = module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    with tempfile.TemporaryDirectory() as scanner_dir:
+        binary = Path(scanner_dir) / 'gitleaks'
+        gate.install(binary)
+        gate.scan([patch], binary, base_sha)
+
+
 def publish():
     task = json.loads(os.environ['TASK'])
     n = task['issue']
@@ -709,16 +721,8 @@ def publish():
     if not patch.is_file() or not 0 < patch.stat().st_size <= 5_000_000:
         pause(n, 'Missing, empty or oversized patch')
         return
-    from importlib.util import module_from_spec, spec_from_file_location
-    policy = Path(__file__).resolve().parents[1] / 'docker/runner/publication.py'
-    spec = spec_from_file_location('publication', policy)
-    gate = module_from_spec(spec)
-    spec.loader.exec_module(gate)
     try:
-        with tempfile.TemporaryDirectory() as scanner_dir:
-            binary = Path(scanner_dir) / 'gitleaks'
-            gate.install(binary)
-            gate.scan([patch], binary)
+        scan_for_publication(patch, task['sha'])
     except Exception:
         pause(n, 'Publication secret scan failed')
         return

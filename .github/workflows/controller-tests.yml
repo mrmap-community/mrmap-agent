@@ -1,7 +1,8 @@
 name: Controller tests
 on:
+  workflow_dispatch:
   pull_request:
-    branches: [main]
+    branches: [main, infra/protected-runner-registration]
   push:
     branches: [main]
 permissions:
@@ -29,3 +30,24 @@ jobs:
       issue: '2147483647'
       candidate_key: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
       retry_of: '0'
+  workflow-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Validate workflow and shell contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools=$(mktemp -d)
+          trap 'rm -rf -- "$tools"' EXIT
+          curl --fail --silent --show-error --location https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$tools/actionlint.tar.gz"
+          curl --fail --silent --show-error --location https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz -o "$tools/shellcheck.tar.xz"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $tools/actionlint.tar.gz" | sha256sum -c -
+          echo "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198  $tools/shellcheck.tar.xz" | sha256sum -c -
+          tar -xzf "$tools/actionlint.tar.gz" -C "$tools" actionlint
+          tar -xJf "$tools/shellcheck.tar.xz" -C "$tools" shellcheck-v0.11.0/shellcheck
+          "$tools/actionlint" -shellcheck="$tools/shellcheck-v0.11.0/shellcheck"
+          "$tools/shellcheck-v0.11.0/shellcheck" docker/grounded-docs/*.sh docker/grounded-docs/gate docker/runner/gate

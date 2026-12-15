@@ -1,0 +1,93 @@
+"""Workflow contracts plus executable tests for quarantined hostile output."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+import yaml
+import agent
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class WorkflowSecurity(unittest.TestCase):
+    def test_external_actions_are_pinned_and_no_target_trigger(self):
+        for path in (ROOT / '.github/workflows').glob('*.yml'):
+            data = yaml.safe_load(path.read_text())
+            triggers = data.get('on', data.get(True, {}))
+            self.assertNotIn('pull_request_target', triggers)
+            for job in data['jobs'].values():
+                for step in job.get('steps', []):
+                    if step.get('uses', '').startswith('actions/'):
+                        self.assertRegex(step['uses'], r'@[0-9a-f]{40}$')
+
+    def test_delegated_jobs_have_no_app_environment_or_token_and_no_plain_prompt(self):
+        text = (ROOT / '.github/workflows/task.yml').read_text()
+        self.assertNotIn('PROMPT_JSON', text)
+        data = yaml.safe_load(text)
+        for name in ('work', 'repair'):
+            job = data['jobs'][name]
+            self.assertNotIn('environment', job)
+            self.assertEqual(job['permissions'], {})
+            self.assertEqual(job['runs-on']['group'], 'mrmap-production')
+            self.assertNotIn('create-github-app-token', json.dumps(job))
+            self.assertIn('/opt/mrmap-security/publication.py scan', json.dumps(job))
+        for name in ('preflight', 'recheck'):
+            self.assertEqual(data['jobs'][name]['runs-on'], 'ubuntu-latest')
+            self.assertNotIn('environment', data['jobs'][name])
+
+    def test_hostile_stdout_stderr_and_commands_are_quarantined(self):
+        data = yaml.safe_load((ROOT / '.github/workflows/task.yml').read_text())
+        script = next(s['run'] for s in data['jobs']['work']['steps'] if 'phase_log=' in s.get('run', ''))
+        prefix = script.split('          (', 1)[0] if '          (' in script else script.split('\n(\n', 1)[0]
+        # YAML strips indentation; execute the actual wrapper with hostile child data.
+        prefix, rest = script.split('\n(\n', 1)
+        tail = rest.split(') > "$phase_log"', 1)[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            attack = 'printf "private-value\\n::error::injected\\n"; printf "private-stderr\\n" >&2; exit 7'
+            wrapped = prefix + '\n(\n' + attack + '\n) > "$phase_log"' + tail
+            result = subprocess.run(['bash', '-euo', 'pipefail', '-c', wrapped],
+                                    env={**os.environ, 'RUNNER_TEMP': tmp}, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 7)
+            self.assertRegex(result.stdout, r'^Phase work-[0-9]+: exit=7 elapsed=[0-9]+s\n$')
+            self.assertEqual(result.stderr, '')
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+
+class RecoverySecurity(unittest.TestCase):
+    def source(self):
+        return {'repository': {'full_name': 'mrmap-community/mrmap-agent'},
+                'head_repository': {'full_name': 'mrmap-community/mrmap-agent'},
+                'head_branch': 'main', 'path': '.github/workflows/task.yml',
+                'event': 'workflow_dispatch', 'status': 'completed', 'run_attempt': 1}
+
+    def test_forks_pull_requests_other_workflows_and_live_runs_rejected(self):
+        for changes in ({'head_repository': {'full_name': 'external/fork'}},
+                        {'head_branch': 'feature'}, {'event': 'pull_request'},
+                        {'path': '.github/workflows/smoke.yml'}, {'status': 'in_progress'}):
+            with patch.dict(os.environ, {'CONTROLLER_TOKEN': 'test'}), patch.object(agent, 'api', return_value={**self.source(), **changes}):
+                with self.assertRaises(ValueError):
+                    agent.validate_recovery_source('123', '1', 7)
+
+    def test_artifact_missing_expired_or_from_another_run_rejected(self):
+        valid = {'name': 'patch-123-1-7', 'expired': False, 'workflow_run': {'id': 123}}
+        for artifacts in ([], [dict(valid, expired=True)], [dict(valid, workflow_run={'id': 124})], [valid, valid]):
+            with patch.dict(os.environ, {'CONTROLLER_TOKEN': 'test'}), patch.object(agent, 'api', side_effect=[self.source(), {'artifacts': artifacts}]):
+                with self.assertRaises(ValueError):
+                    agent.validate_recovery_source('123', '1', 7)
+
+    def test_exact_recovery_source(self):
+        artifact = {'name': 'patch-123-1-7', 'expired': False, 'workflow_run': {'id': 123}}
+        with patch.dict(os.environ, {'CONTROLLER_TOKEN': 'test'}), patch.object(agent, 'api', side_effect=[self.source(), {'artifacts': [artifact]}]):
+            agent.validate_recovery_source('123', '1', 7)
+
+    def test_shell_metacharacters_rejected_before_api(self):
+        with patch.object(agent, 'api') as api:
+            for value in ('0', '-1', '123;id', '../123', '123\n1'):
+                with self.assertRaises(ValueError):
+                    agent.validate_recovery_source(value, '1', 7)
+            api.assert_not_called()

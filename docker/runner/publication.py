@@ -23,6 +23,7 @@ MAX_FILE = 256 * 1024 * 1024
 MAX_TOTAL = 1024 * 1024 * 1024
 MAX_MEMBERS = 50000
 RULES = Path(__file__).with_name("publication.toml")
+BASE_REPOSITORY = "https://github.com/mrmap-community/mrmap.git"
 
 
 class Rejected(ValueError):
@@ -54,7 +55,50 @@ def scanner(binary):
     require(hashlib.sha256(binary.read_bytes()).hexdigest() == BINARY_SHA256)
 
 
-def scan(paths, binary):
+def binary_contents(data, base_sha):
+    """Use Git to decode literal/delta patches against the pinned public base.
+
+    Never execute product code or consult credential helpers, hooks, local Git
+    configuration, generated scanners or attributes with configured filters.
+    """
+    require(isinstance(base_sha, str) and re.fullmatch(r"[0-9a-f]{40}", base_sha))
+    env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1"}
+    with tempfile.TemporaryDirectory(prefix="binary-scan-") as temporary:
+        root = Path(temporary)
+        repo = root / "repo"
+        repo.mkdir()
+        patch = root / "input.patch"
+        patch.write_bytes(data)
+
+        def git(*args):
+            return subprocess.run(["/usr/bin/git", "-c", "core.hooksPath=/dev/null", *args],
+                                  cwd=repo, env=env, check=True, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, timeout=120).stdout
+
+        git("init", "-q")
+        git("fetch", "--no-tags", "--depth=1", BASE_REPOSITORY, base_sha)
+        git("checkout", "--detach", "FETCH_HEAD")
+        git("apply", "--index", "--binary", str(patch))
+        paths = git("diff", "--cached", "--name-only", "--no-renames", "-z").decode().split("\0")
+        contents = []
+        total = 0
+        for name in paths:
+            if not name:
+                continue
+            file = repo / name
+            require(not file.is_symlink() and ".." not in Path(name).parts and not Path(name).is_absolute())
+            if not file.exists():
+                continue
+            require(file.is_file() and file.stat().st_size <= MAX_FILE)
+            content = file.read_bytes()
+            total += len(content)
+            require(total <= MAX_TOTAL)
+            contents.append(content)
+        return contents
+
+
+def scan(paths, binary, base_sha=None):
     scanner(binary)
     # Ignore all ambient gitleaks options and project allowlists. No report with
     # findings is ever written, even to a subsequently uploaded directory.
@@ -70,9 +114,13 @@ def scan(paths, binary):
             count += 1
             require(len(data) <= MAX_FILE and total <= MAX_TOTAL and count <= MAX_MEMBERS)
             require(depth <= 4)
-            # Git binary patches contain compressed deltas which cannot be
-            # inspected reliably without a base. Refuse them explicitly.
-            require(b"GIT binary patch" not in data)
+            # The compressed patch itself is not a sufficient scan target.
+            # Decode through Git against the exact public base, then scan the
+            # resulting bytes. Missing base or reconstruction errors fail closed.
+            if re.search(rb"^GIT binary patch$", data, re.M):
+                require(depth == 0)
+                for content in binary_contents(data, base_sha):
+                    add(content, depth + 1)
             (root / str(count)).write_bytes(data)
             # Gitleaks skips binary files. Scan ASCII and UTF-16 strings too.
             if b"\x00" in data:
@@ -84,6 +132,7 @@ def scan(paths, binary):
             if zipfile.is_zipfile(stream):
                 with zipfile.ZipFile(stream) as archive:
                     for entry in archive.infolist():
+                        add(entry.filename.encode("utf-8"), depth + 1)
                         require(not entry.flag_bits & 1 and not stat.S_ISLNK(entry.external_attr >> 16))
                         require(entry.file_size <= MAX_FILE and total + entry.file_size <= MAX_TOTAL)
                         if not entry.is_dir():
@@ -95,10 +144,11 @@ def scan(paths, binary):
                 except tarfile.ReadError:
                     # Reject opaque executable/archive formats rather than
                     # pretending that compressed or encrypted bytes were read.
-                    require(not data.startswith((b"7z\xbc\xaf\x27\x1c", b"Rar!", b"\x1f\x8b", b"\xfd7zXZ", b"BZh")))
+                    require(not data.startswith((b"7z\xbc\xaf\x27\x1c", b"Rar!", b"\x1f\x8b", b"\xfd7zXZ", b"BZh", b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")))
                     return
                 with archive:
                     for entry in archive:
+                        add(entry.name.encode("utf-8"), depth + 1)
                         require(entry.isfile() or entry.isdir())
                         require(entry.size <= MAX_FILE and total + entry.size <= MAX_TOTAL)
                         if entry.isfile():
@@ -112,6 +162,7 @@ def scan(paths, binary):
                 if file.is_dir():
                     continue
                 require(file.is_file() and file.stat().st_size <= MAX_FILE)
+                add(str(file.relative_to(path) if path.is_dir() else file.name).encode("utf-8"))
                 with file.open("rb") as stream:
                     add(stream.read(MAX_FILE + 1))
         require(count > 0)
@@ -129,6 +180,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("install", "scan"))
     parser.add_argument("paths", nargs="*")
+    parser.add_argument("--base-sha")
     parser.add_argument("--binary", type=Path, default=Path("/opt/mrmap-security/gitleaks"))
     args = parser.parse_args()
     try:
@@ -136,7 +188,7 @@ def main():
             install(args.binary)
         else:
             require(bool(args.paths))
-            scan([Path(p) for p in args.paths], args.binary)
+            scan([Path(p) for p in args.paths], args.binary, args.base_sha)
     except Exception:
         # Includes malformed archives, I/O, missing scanner, timeout and findings.
         print("Publication blocked: secret scan or input validation failed.", flush=True)

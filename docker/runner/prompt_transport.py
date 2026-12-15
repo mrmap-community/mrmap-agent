@@ -16,6 +16,7 @@ def encrypt(prompt, destination, certificate):
         root = Path(tmp)
         (root / 'certificate.pem').write_text(certificate)
         (root / 'prompt').write_text(prompt)
+        openssl('x509', '-in', root / 'certificate.pem', '-checkend', '0', '-noout')
         openssl('cms', '-encrypt', '-aes-256-cbc', '-binary', '-outform', 'DER',
                 '-in', root / 'prompt', '-out', destination, root / 'certificate.pem')
     destination.chmod(0o600)

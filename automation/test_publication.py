@@ -119,3 +119,47 @@ class ApprovalAuthorization(unittest.TestCase):
         event = {'event': 'labeled', 'label': {'name': agent.APPROVED}, 'actor': {'login': 'maintainer'}}
         with patch.object(agent, 'api', side_effect=[[event], {'permission': 'write'}]):
             self.assertTrue(agent.authorized_approval(7))
+
+    def test_binary_patch_reconstructed_and_scanned(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / 'repo'
+            repo.mkdir()
+            def git(*args):
+                return subprocess.check_output(['git', *args], cwd=repo)
+            git('init', '-q')
+            git('config', 'user.name', 'test')
+            git('config', 'user.email', 'test@example.invalid')
+            file = repo / 'payload.bin'
+            file.write_bytes(b'\x00original\x00')
+            git('add', '.')
+            git('commit', '-qm', 'base')
+            base = git('rev-parse', 'HEAD').decode().strip()
+            binary = Path(os.environ.get('GITLEAKS_TEST_BINARY', '/opt/mrmap-security/gitleaks'))
+            if not binary.exists():
+                self.skipTest('Pinned scanner unavailable')
+            for secret, allowed in ((b'clean binary contents', True), (b'gh' + b'p_' + b'Ab9kLm2Np3Qr4St5Uv6Wx7Yz8Cd9Ef0Gh1Ij', False)):
+                file.write_bytes(b'\x00' + secret + b'\x00')
+                git('add', '.')
+                patch_file = Path(tmp) / 'candidate.patch'
+                patch_file.write_bytes(git('diff', '--cached', '--binary', '--full-index', 'HEAD'))
+                with patch.object(publication, 'BASE_REPOSITORY', str(repo)):
+                    if allowed:
+                        publication.scan([patch_file], binary, base)
+                    else:
+                        with self.assertRaises(publication.Rejected):
+                            publication.scan([patch_file], binary, base)
+
+    def test_publisher_stops_before_git_when_scan_fails(self):
+        import agent
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            patch_file = Path(tmp) / 'candidate.patch'
+            patch_file.write_text('candidate')
+            task = {'issue': 7, 'kind': 'ci', 'sha': 'a' * 40}
+            with patch.dict(os.environ, {'TASK': json.dumps(task), 'WORK_RESULT': 'success', 'PATCH': str(patch_file)}), \
+                    patch.object(agent, 'candidate', return_value=task), \
+                    patch.object(agent, 'scan_for_publication', side_effect=ValueError('scanner failure')), \
+                    patch.object(agent, 'pause') as pause, patch.object(agent, 'git') as git:
+                agent.publish()
+                git.assert_not_called()
+                pause.assert_called_once_with(7, 'Publication secret scan failed')
