@@ -215,12 +215,28 @@ def harden(dest, name, version, standards, url):
     terms = terms_for(standards, name, version)
     blocks = [header(entry, name, version, url)]
     if entry["kind"] == "attribution":
-        provenance = dest / "provenance.md"
-        block = (f"\n\nPublisher: {entry['publisher']} | License: {entry['license']} | "
-                 f"Redistribution: full text permitted with attribution to {url}")
-        if provenance.is_file() and block not in provenance.read_text():
-            provenance.write_text(provenance.read_text() + block)
-        return 0
+        import html
+
+        attribution = f"Publisher: {entry['publisher']} | License: {entry['license']}"
+        block = f"{attribution} | Source: {url}"
+        changed = 0
+        for path in sorted(dest.rglob("*")):
+            if not path.is_file():
+                continue
+            raw = path.read_text(errors="replace")
+            if attribution in raw:
+                continue
+            if path.suffix.lower() in (".html", ".htm"):
+                notice = "<p>" + html.escape(block) + "</p>"
+                match = re.search(r"<body\b[^>]*>", raw, re.I)
+                if not match:
+                    raise ValueError(f"Missing HTML body: {path}")
+                raw = raw[:match.end()] + notice + raw[match.end():]
+            else:
+                raw = block + "\n\n" + raw
+            path.write_text(raw)
+            changed += 1
+        return changed
     changed = 0
     for path in sorted(dest.rglob("*")):
         if not path.is_file() or path.name == "provenance.md":
@@ -286,7 +302,9 @@ def gate(export, standards_dir, standards):
                 if url.endswith("/provenance.md"):
                     continue
                 pages.setdefault(page_id, (url, False))
-                if MARKER in content:
+                marker = (f"Publisher: {entry['publisher']} | License: {entry['license']}"
+                          if entry["kind"] == "attribution" else MARKER)
+                if marker in content:
                     pages[page_id] = (url, True)
             missing = [url for url, ok in pages.values() if not ok]
             ok_library = True
