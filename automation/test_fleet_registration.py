@@ -46,7 +46,7 @@ class FleetRegistrationTests(unittest.TestCase):
         gh = self.github("organization")
         name = "mrmap-runner-docker-123456abcdef"
         with patch.object(gh, "installation_token", return_value="app"), patch.object(
-            gh, "request", side_effect=[{"runners": [{"name": name, "id": 9, "busy": False}]}, {}]
+            gh, "request", side_effect=[{"runners": [{"name": name, "id": 9, "busy": False, "status": "offline"}]}, {}]
         ) as request:
             gh.remove(name)
             self.assertEqual(request.call_args_list, [
@@ -79,7 +79,7 @@ class FleetRegistrationTests(unittest.TestCase):
         for scope in ("organization", "repository"):
             gh = self.github(scope)
             with patch.object(gh, "installation_token", return_value="app"), patch.object(
-                gh, "request", return_value={"runners": [{"name": "foreign", "id": 9, "busy": False}]}
+                gh, "request", return_value={"runners": [{"name": "foreign", "id": 9, "busy": False, "status": "offline"}]}
             ) as request:
                 gh.remove("mrmap-runner-docker-123456abcdef")
                 self.assertEqual(request.call_count, 1)
@@ -92,3 +92,13 @@ class FleetRegistrationTests(unittest.TestCase):
             gh.installation_token()
             self.assertEqual(request.call_args.args[3], {
                 "repositories": ["mrmap-agent"], "permissions": {"administration": "write"}})
+
+    def test_idle_online_runner_is_not_removed(self):
+        gh = self.github("organization")
+        name = "mrmap-runner-docker-123456abcdef"
+        with patch.object(gh, "installation_token", return_value="app"), patch.object(
+            gh, "request", return_value={"runners": [{"name": name, "id": 9, "busy": False, "status": "online"}]}
+        ) as request:
+            with self.assertRaises(RuntimeError):
+                gh.remove(name)
+            self.assertEqual(request.call_count, 1)
