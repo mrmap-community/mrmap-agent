@@ -120,8 +120,8 @@ class GitHub:
             runners = data["runners"]
             for runner in runners:
                 if runner["name"] == name:
-                    if runner["busy"]:
-                        raise RuntimeError("Runner is busy; refusing deletion")
+                    if runner["busy"] or runner.get("status") != "offline":
+                        raise RuntimeError("Runner is busy or online; refusing deletion")
                     try:
                         self.request("DELETE", f"{base}/actions/runners/{int(runner['id'])}", token)
                     except urllib.error.HTTPError as error:
