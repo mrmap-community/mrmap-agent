@@ -52,7 +52,7 @@ class FleetTests(unittest.TestCase):
         name = "mrmap-runner-docker-0123456789ab"
         with patch.object(github, "request", side_effect=[
             {"runners": [{"id": 4, "name": "mrmap-runner-01", "busy": False},
-                         {"id": 5, "name": name, "busy": False}]}, {}
+                         {"id": 5, "name": name, "busy": False, "status": "offline"}]}, {}
         ]) as request:
             github.remove(name)
             self.assertEqual(request.call_args.args[1], "/repos/mrmap-community/mrmap-agent/actions/runners/5")
