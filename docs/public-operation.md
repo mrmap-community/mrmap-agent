@@ -92,17 +92,26 @@ Publication remains **NO-GO** until all audit blockers are resolved. Preserve th
 The private Free repository returned HTTP 403 for branch protection/rulesets during this audit. Its safe transition state is **Actions disabled plus both runner groups disconnected**, rather than assuming an unavailable rule is active. The following commands are preparation, not authorization to execute the visibility change, irreversible deletion or final reactivation:
 
 ```bash
+set -euo pipefail
 # Quiesce before transition. Preserve runner/server processes.
 gh variable set AGENT_ENABLED --repo mrmap-community/mrmap-agent --body false
 gh variable set GROUNDED_DEPLOY_ENABLED --repo mrmap-community/mrmap-agent --body false
 gh api --method PUT repos/mrmap-community/mrmap-agent/actions/permissions -F enabled=false
 for group in 4 3; do
+  gh api --method PATCH "orgs/mrmap-community/actions/runner-groups/$group" -f visibility=selected -F allows_public_repositories=false
   gh api --method PUT "orgs/mrmap-community/actions/runner-groups/$group/repositories" --input docs/runner-group-disconnected.json
+  test "$(gh api "orgs/mrmap-community/actions/runner-groups/$group/repositories" --jq .total_count)" -eq 0
 done
-# Must be empty; repeat immediately before the visibility change.
-gh run list --repo mrmap-community/mrmap-agent --status in_progress
-gh run list --repo mrmap-community/mrmap-agent --status queued
+# Each active state must be empty immediately before visibility changes.
+for status in queued in_progress waiting pending requested; do
+  test "$(gh api "repos/mrmap-community/mrmap-agent/actions/runs?status=$status" --jq .total_count)" -eq 0
+done
+```
 
+Stop here until privacy review, the frozen cleanup and explicit visibility approval are complete. Then:
+
+```bash
+set -euo pipefail
 # APPROVAL REQUIRED: visibility change.
 gh repo edit mrmap-community/mrmap-agent --visibility public --accept-visibility-change-consequences
 
@@ -115,6 +124,12 @@ gh api repos/mrmap-community/mrmap-agent/environments/agent-github/deployment-br
 gh api --method PUT repos/mrmap-community/mrmap-agent/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors
 gh api --method PUT repos/mrmap-community/mrmap-agent/private-vulnerability-reporting
 
+```
+
+Confirm protection and organization-secret exclusion before starting the hosted-only validation stage:
+
+```bash
+set -euo pipefail
 # Enable hosted CI first, with both groups disconnected and automation false.
 gh api --method PUT repos/mrmap-community/mrmap-agent/actions/permissions -F enabled=true
 gh workflow run controller-tests.yml --repo mrmap-community/mrmap-agent --ref main
@@ -129,6 +144,12 @@ gh pr checks 28 --repo mrmap-community/mrmap-agent
 # Merge #28 only after its current-head checks pass; all groups remain disconnected.
 # Check the actual run IDs and conclusions before proceeding.
 
+```
+
+Stop until the actual hosted runs have completed successfully and both reviewed PRs are merged. Only then restore reviewed runner access:
+
+```bash
+set -euo pipefail
 # Restore only reviewed access after protection and hosted CI pass.
 for group in 4 3; do
   gh api --method PUT "orgs/mrmap-community/actions/runner-groups/$group/repositories" --input docs/runner-group-controller.json
@@ -138,6 +159,12 @@ gh workflow run smoke.yml --repo mrmap-community/mrmap-agent --ref main -f pool=
 # Supply an actually approved issue number for the single controlled run.
 gh workflow run agent.yml --repo mrmap-community/mrmap-agent --ref main -f issue="$APPROVED_ISSUE"
 
+```
+
+Wait for the controlled issue run to finish and review its evidence. The following is a separate, explicitly approved production step:
+
+```bash
+set -euo pipefail
 # APPROVAL REQUIRED, only after the controlled test and all release gates:
 gh variable set AGENT_ENABLED --repo mrmap-community/mrmap-agent --body true
 # Independent acceptance and approval required for automated host deployment:
