@@ -78,7 +78,7 @@ def digest(path):
 
 
 def validate(directory):
-    require((directory / "publication-policy.txt").read_text().strip() == "mrmap-publication-v1", "Pre-hardening index requires rebuild")
+    require((directory / "publication-policy.txt").read_text().strip() == "mrmap-publication-v2-license", "Index predates license hardening; rebuild required")
     expected = {f"{digest(directory / name)}  {name}" for name in FILES}
     require(sorted(expected) == sorted((directory / "SHA256SUMS").read_text().splitlines()),
             "Invalid checksum manifest")

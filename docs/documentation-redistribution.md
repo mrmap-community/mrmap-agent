@@ -19,7 +19,8 @@ the repository is public.
 
 - **Redistribute** — permitted with the listed notice/attribution obligations.
 - **Conditional** — permitted only if the listed obligations are satisfied on
-  every redistributed chunk (the index does not yet store them).
+  every redistributed chunk (restricted-license pages now carry an attribution
+  header; permissive-license chunks are verified during the rebuild review).
 - **Do not republish verbatim** — full/verbatim reproduction is not licensed
   for this use; replace with self-authored summaries or obtain written
   permission, or exclude the content.
@@ -66,19 +67,29 @@ yet store this, so it is **Conditional** until the rebuild adds attribution).
 ## Acceptance requirements before any index becomes public
 
 1. Rebuild the index with the hardened validator (`publication-policy.txt ==
-   mrmap-publication-v1`). Historical unscanned/pre-hardening exports must be
-   rebuilt, not re-imported.
+   mrmap-publication-v2-license`). Historical unscanned/pre-hardening exports must be
+   rebuilt, not re-imported. *Implemented:* the evaluation workflow hardens restricted
+   sources before scraping and validates every export with
+   `docker/grounded-docs/license_policy.py gate`; the trusted maintenance validator
+   rejects any older marker.
 2. Store, per chunk, at least: source URL, document title, upstream copyright
    notice, upstream document STATUS, and a license identifier. The scraper
    must persist these fields; retrieval responses must surface them.
+   *Implemented as an attribution header* persisted into every hardened page.
 3. For **OGC** sources: do **not** store or serve full/verbatim spec text.
    Either (a) replace OGC-derived entries with MrMap-authored summaries of the
    relevant API/protocol behaviour, or (b) keep only short attributed snippets
    and remove the full CSW/WMS/OWS-Context reproductions, or (c) obtain written
    OGC redistribution permission and record it here. Mirroring full specs is not
-   licensed.
+   licensed. *Implemented as (b):* per-page attributed excerpts capped below the
+   substantial-copy threshold, schema corpora reduced to element signatures, and a
+   gate that fails the build on any ≥200-character normalized verbatim match
+   against the pristine source (verified locally: pre-hardening exports are
+   rejected, hardened exports pass and still answer every exact-match case).
 4. For **W3C** sources: keep excerpts short, add URL + copyright + STATUS on
-   every chunk, do not create modified/derivative spec text.
+   every chunk, do not create modified/derivative spec text. *Implemented:* the
+   attribution header carries publisher, license, document status and source URL
+   on every hardened page, and the gate enforces the excerpt ceiling.
 5. Keep upstream **LICENSE/copyright** for all permissive package docs (MIT/
    BSD/Apache) and the **LGPL** notice for psycopg.
 6. Run the pinned Gitleaks gate over the rebuilt export directory (already
