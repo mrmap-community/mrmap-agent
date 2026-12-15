@@ -566,7 +566,7 @@ jobs:
         run: docker compose down -v
   repair:
     needs: [prepare, refresh, preflight]
-    if: needs.preflight.result == 'success' && needs.preflight.outputs.passed == 'false' && needs.preflight.outputs.repairable == 'true'
+    if: always() && !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.passed == 'false' && needs.preflight.outputs.repairable == 'true'
     runs-on:
       group: mrmap-production
       labels: [self-hosted, linux, mrmap-agent, opencode]
@@ -736,7 +736,7 @@ jobs:
         run: rm -rf -- "$INPUT_DIR" "$PATCH"
   recheck:
     needs: [prepare, refresh, repair]
-    if: needs.repair.result == 'success'
+    if: always() && !cancelled() && needs.repair.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -966,7 +966,8 @@ jobs:
         (needs.preflight.result == 'success' && needs.preflight.outputs.passed == 'true') ||
         (needs.recheck.result == 'success' && needs.recheck.outputs.passed == 'true') ||
         needs.work.result == 'failure' ||
-        needs.work.result == 'success'
+        needs.work.result == 'success' ||
+        (inputs.recovery_run != '' && needs.refresh.result == 'success')
       )
     runs-on: ubuntu-latest
     environment: agent-github
@@ -1007,7 +1008,7 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           TASK: ${{ needs.refresh.outputs.task || needs.prepare.outputs.task }}
           VALIDATED_TREE: ${{ needs.preflight.outputs.passed == 'true' && needs.preflight.outputs.tree || needs.recheck.outputs.tree }}
-          WORK_RESULT: ${{ ((needs.preflight.result == 'success' && needs.preflight.outputs.passed == 'true') || (needs.recheck.result == 'success' && needs.recheck.outputs.passed == 'true')) && 'success' || (needs.work.result == 'success' && 'preflight_failed' || 'failure') }}
+          WORK_RESULT: ${{ ((needs.preflight.result == 'success' && needs.preflight.outputs.passed == 'true') || (needs.recheck.result == 'success' && needs.recheck.outputs.passed == 'true')) && 'success' || ((needs.work.result == 'success' || inputs.recovery_run != '') && 'preflight_failed' || 'failure') }}
           PATCH: ${{ runner.temp }}/agent-patch/candidate.patch
           AGENT_REVIEWERS: ${{ vars.AGENT_REVIEWERS }}
           AGENT_BOT_LOGIN: ${{ vars.AGENT_BOT_LOGIN }}
@@ -1020,7 +1021,7 @@ jobs:
     needs: [prepare, refresh, work, preflight, repair, recheck]
     if: >-
       always() && !cancelled() && needs.prepare.result == 'success' &&
-      needs.work.result == 'success' &&
+      (needs.work.result == 'success' || (inputs.recovery_run != '' && needs.refresh.result == 'success')) &&
       !(
         (needs.preflight.result == 'success' && needs.preflight.outputs.passed == 'true') ||
         (needs.recheck.result == 'success' && needs.recheck.outputs.passed == 'true')
