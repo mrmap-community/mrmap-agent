@@ -112,6 +112,7 @@ def scan(paths, binary, base_sha=None):
             nonlocal total, count
             total += len(data)
             count += 1
+            index = count
             require(len(data) <= MAX_FILE and total <= MAX_TOTAL and count <= MAX_MEMBERS)
             require(depth <= 4)
             # The compressed patch itself is not a sufficient scan target.
@@ -121,13 +122,19 @@ def scan(paths, binary, base_sha=None):
                 require(depth == 0)
                 for content in binary_contents(data, base_sha):
                     add(content, depth + 1)
-            (root / str(count)).write_bytes(data)
-            # Gitleaks skips binary files. Scan ASCII and UTF-16 strings too.
-            if b"\x00" in data:
+            (root / str(index)).write_bytes(data)
+            # Gitleaks skips binary files. Invalid UTF-8 also requires a
+            # printable-string view, even when there is no NUL byte.
+            try:
+                data.decode("utf-8")
+                is_binary = b"\x00" in data
+            except UnicodeDecodeError:
+                is_binary = True
+            if is_binary:
                 for encoding in ("utf-16-le", "utf-16-be"):
                     text = data.decode(encoding, errors="ignore").encode("utf-8")
-                    (root / f"{count}-{encoding}").write_bytes(text)
-                (root / f"{count}-strings").write_bytes(b"\n".join(re.findall(rb"[\x20-\x7e]{4,}", data)))
+                    (root / f"{index}-{encoding}").write_bytes(text)
+                (root / f"{index}-strings").write_bytes(b"\n".join(re.findall(rb"[\x20-\x7e]{4,}", data)))
             stream = io.BytesIO(data)
             if zipfile.is_zipfile(stream):
                 with zipfile.ZipFile(stream) as archive:

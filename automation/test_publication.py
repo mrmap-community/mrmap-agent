@@ -60,7 +60,7 @@ class ActualScanner(unittest.TestCase):
         self.scan(b'ordinary patch and useful diagnostic: frontend-lint exit 1')
 
     def test_plain_encoded_and_binary_secrets(self):
-        for data in (self.secret, base64.b64encode(self.secret), b'\x00\x01' + self.secret + b'\x00', self.secret.decode().encode('utf-16-le')):
+        for data in (self.secret, base64.b64encode(self.secret), b'\x00\x01' + self.secret + b'\x00', b'\xff' + self.secret, self.secret.decode().encode('utf-16-le')):
             with self.subTest(kind=len(data)), self.assertRaises(publication.Rejected):
                 self.scan(data)
 
@@ -163,3 +163,15 @@ class ApprovalAuthorization(unittest.TestCase):
                 agent.publish()
                 git.assert_not_called()
                 pause.assert_called_once_with(7, 'Publication secret scan failed')
+
+    def test_decoded_binary_content_is_not_overwritten_by_parent_patch(self):
+        binary = Path(os.environ.get('GITLEAKS_TEST_BINARY', '/opt/mrmap-security/gitleaks'))
+        if not binary.exists():
+            self.skipTest('Pinned scanner unavailable')
+        with tempfile.TemporaryDirectory() as tmp:
+            patch_file = Path(tmp) / 'candidate.patch'
+            patch_file.write_text('GIT binary patch\nliteral 1\nencoded\n')
+            synthetic = b'gh' + b'p_' + b'Ab9kLm2Np3Qr4St5Uv6Wx7Yz8Cd9Ef0Gh1Ij'
+            # No NUL: this catches parent/child scratch-file collisions too.
+            with patch.object(publication, 'binary_contents', return_value=[synthetic]), self.assertRaises(publication.Rejected):
+                publication.scan([patch_file], binary, 'a' * 40)
