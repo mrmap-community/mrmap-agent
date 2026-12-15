@@ -23,7 +23,7 @@ class SonarDiagnostics(unittest.TestCase):
 
 class TaskSelection(unittest.TestCase):
     def setUp(self):
-        self.issue = {'state': 'open', 'labels': [{'name': agent.APPROVED}], 'updated_at': 'time', 'title': 'Example', 'body': 'Test'}
+        self.issue = {'state': 'open', 'labels': [{'name': agent.APPROVED}], 'updated_at': 'time', 'title': 'feat: Example', 'body': 'Test'}
         self.blockers, self.children, self.prs, self.commits, self.reviews, self.runs = [], [], [], [], [], []
         self.linked, self.orphan = 0, None
         self.sha = 'a' * 40
@@ -72,6 +72,15 @@ class TaskSelection(unittest.TestCase):
     def test_new(self):
         self.assertEqual(self.candidate()['kind'], 'new')
         self.assertEqual(self.candidate()['branch'], 'agent/issue-7')
+
+    def test_invalid_new_title_is_rejected_before_fetching_base(self):
+        self.issue['title'] = 'mapctx: ambiguous story title'
+        self.issue['labels'].append({'name': 'type: story'})
+        with patch.object(self, 'api', wraps=self.api) as calls:
+            self.assertIsNone(self.candidate())
+            self.assertFalse(any(c.args[0] == 'branches/develop' for c in calls.call_args_list))
+        self.issue['title'] = 'docs(mapctx): specify authorization'
+        self.assertEqual(self.candidate()['kind'], 'new')
 
     def test_paused(self):
         self.issue['labels'].append({'name': agent.PAUSED})

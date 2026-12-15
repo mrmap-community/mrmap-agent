@@ -15,7 +15,7 @@ on:
     types: [completed]
   # Recovery only: normal dispatch comes from MrMap events and task completion.
   schedule:
-    - cron: '17 * * * *'
+    - cron: '7,22,37,52 * * * *'
 permissions:
   contents: read
   actions: read

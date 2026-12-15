@@ -285,6 +285,11 @@ def candidate(n, context=False):
     if not open_prs:
         if n in ADOPTED_PRS or all_prs or (not restart and linked_prs(n)) or api(f'branches/{quote(branch, safe="")}', missing=True):
             return skip('existing or orphaned work requires human recovery')
+        # Reject unpublishable new tasks before consuming inference capacity.
+        try:
+            pr_title(issue)
+        except ValueError as exc:
+            return skip(f'invalid PR title: {exc}')
         start = api(f'branches/{quote(base, safe="")}')['commit']['sha']
         task = {'issue': n, 'kind': 'new', 'branch': branch, 'base': base, 'sha': start,
                 'issue_updated': issue_revision(issue), 'reviews': [], 'pr': None}
