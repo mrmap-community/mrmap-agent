@@ -146,7 +146,7 @@ jobs:
             node --version
             python3 --version
             if command -v k6; then k6 version; else echo 'k6 not installed (old image)'; fi
-            df -h "$RUNNER_TEMP"
+            df --output=avail -B1 "$RUNNER_TEMP" | tail -1
             for metric in memory.current memory.max memory.events cpu.stat; do
               if [[ -r "/sys/fs/cgroup/$metric" ]]; then
                 echo "$metric"
