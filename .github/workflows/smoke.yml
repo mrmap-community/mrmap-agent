@@ -41,11 +41,13 @@ jobs:
     if: ${{ !inputs.development_load && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     name: Test ${{ matrix.runner }}
     runs-on:
-      - self-hosted
-      - linux
-      - ${{ inputs.pool }}
-      - opencode
-      - ${{ matrix.runner }}
+      group: mrmap-production
+      labels:
+        - self-hosted
+        - linux
+        - ${{ inputs.pool }}
+        - opencode
+        - ${{ matrix.runner }}
 
     timeout-minutes: 25
 
@@ -241,11 +243,13 @@ jobs:
     if: inputs.development_load && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     name: Repair ${{ matrix.module }} on ${{ inputs.load_profile }}
     runs-on:
-      - self-hosted
-      - linux
-      - mrmap-agent-pilot
-      - opencode
-      - mrmap-profile-${{ inputs.load_profile }}
+      group: mrmap-production
+      labels:
+        - self-hosted
+        - linux
+        - mrmap-agent-pilot
+        - opencode
+        - mrmap-profile-${{ inputs.load_profile }}
     permissions: {}
     timeout-minutes: 75
     strategy:

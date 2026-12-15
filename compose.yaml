@@ -9,6 +9,7 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     environment:
+      RUNNER_REGISTRATION_SCOPE: ${RUNNER_REGISTRATION_SCOPE:-repository}
       REGISTRAR_APP_CLIENT_ID: ${REGISTRAR_APP_CLIENT_ID:?Set the dedicated registrar App client ID}
       REGISTRAR_INSTALLATION_ID: ${REGISTRAR_INSTALLATION_ID:?Set the registrar installation ID}
     secrets:
@@ -36,6 +37,7 @@ services:
     cap_add: [SETUID, SETGID, KILL]
     security_opt: ["no-new-privileges:true"]
     environment:
+      RUNNER_REGISTRATION_SCOPE: ${RUNNER_REGISTRATION_SCOPE:-repository}
       RUNNER_POOL: ${RUNNER_POOL:-mrmap-agent-pilot}
       RUNNER_PROFILE: ${RUNNER_PROFILE:-default}
       OPENCODE_DISABLE_FREE_MODELS: "1"

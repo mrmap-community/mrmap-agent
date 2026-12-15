@@ -21,6 +21,17 @@ import urllib.error
 import urllib.request
 
 REPO = "mrmap-community/mrmap-agent"
+ORG = "mrmap-community"
+GROUP = "mrmap-production"
+GROUP_ID = 4
+
+
+def registration_scope():
+    scope = os.environ.get("RUNNER_REGISTRATION_SCOPE", "repository")
+    if scope not in {"repository", "organization"}:
+        raise ValueError("Invalid registration scope")
+    return scope
+
 SOCKET = "/run/mrmap-registrar/registrar.sock"
 HOME = "/home/runner"
 NAME = re.compile(r"mrmap-runner-docker-[0-9a-f]{12}")
@@ -54,6 +65,7 @@ class GitHub:
             raise ValueError("Invalid App installation ID")
         self.client_id = client_id
         self.installation_id = installation_id
+        self.scope = registration_scope()
         self.token = None
         self.refresh_at = 0
 
@@ -77,7 +89,9 @@ class GitHub:
             token = jwt(self.client_id, int(time.time()), sign)
             data = self.request(
                 "POST", "/app/installations/" + self.installation_id + "/access_tokens", token,
-                {"repositories": ["mrmap-agent"], "permissions": {"administration": "write"}},
+                ({"permissions": {"organization_self_hosted_runners": "write"}}
+                 if self.scope == "organization" else
+                 {"repositories": ["mrmap-agent"], "permissions": {"administration": "write"}}),
             )
             self.token = data["token"]
             self.refresh_at = time.monotonic() + 2700
@@ -85,25 +99,31 @@ class GitHub:
 
     def registration(self):
         return self.request(
-            "POST", "/repos/" + REPO + "/actions/runners/registration-token",
+            "POST", (f"/orgs/{ORG}" if self.scope == "organization" else f"/repos/{REPO}")
+            + "/actions/runners/registration-token",
             self.installation_token(),
         )["token"]
 
     def remove(self, name):
+        if not isinstance(name, str) or not NAME.fullmatch(name):
+            raise ValueError("Invalid runner name")
         # Names are unique to containers. Do not remove busy runners.
         token = self.installation_token()
+        base = f"/orgs/{ORG}" if self.scope == "organization" else f"/repos/{REPO}"
+        listing = (f"{base}/actions/runner-groups/{GROUP_ID}/runners"
+                   if self.scope == "organization" else f"{base}/actions/runners")
         page = 1
         while True:
             data = self.request(
-                "GET", f"/repos/{REPO}/actions/runners?per_page=100&page={page}", token,
+                "GET", f"{listing}?per_page=100&page={page}", token,
             )
             runners = data["runners"]
             for runner in runners:
                 if runner["name"] == name:
-                    if runner["busy"]:
-                        raise RuntimeError("Runner is busy; refusing deletion")
+                    if runner["busy"] or runner.get("status") != "offline":
+                        raise RuntimeError("Runner is busy or online; refusing deletion")
                     try:
-                        self.request("DELETE", f"/repos/{REPO}/actions/runners/{int(runner['id'])}", token)
+                        self.request("DELETE", f"{base}/actions/runners/{int(runner['id'])}", token)
                     except urllib.error.HTTPError as error:
                         if error.code != 404:
                             raise
@@ -141,7 +161,8 @@ class Handler(socketserver.StreamRequestHandler):
                     raise RuntimeError("Registration rate limited")
                 recent.append(now)
             if action == "register":
-                response = {"ok": True, "token": self.server.github.registration()}
+                response = {"ok": True, "token": self.server.github.registration(),
+                            "scope": self.server.github.scope}
             elif action == "remove":
                 self.server.github.remove(name)
                 response = {"ok": True}
@@ -256,7 +277,10 @@ def runner():
             if stopping:
                 return 130
             try:
-                token = call("register", name)["token"]
+                registration = call("register", name)
+                if registration.get("scope", "repository") != registration_scope():
+                    raise RuntimeError("Registrar and runner scopes differ")
+                token = registration["token"]
                 break
             except (OSError, RuntimeError, ValueError):
                 time.sleep(min(2 ** attempt, 15))
@@ -268,8 +292,10 @@ def runner():
         # The short-lived token is used only before any GitHub job starts.
         config_env = dict(env, ACTIONS_RUNNER_INPUT_TOKEN=token)
         code = run_as_runner(
-            [HOME + "/config.sh", "--url", "https://github.com/" + REPO,
-             "--unattended", "--replace", "--disableupdate", "--name", name,
+            [HOME + "/config.sh", "--url", "https://github.com/" +
+             (ORG if registration_scope() == "organization" else REPO),
+             *(["--runnergroup", GROUP] if registration_scope() == "organization" else []),
+             "--unattended", "--disableupdate", "--name", name,
              "--labels", ",".join(labels), "--work", "_work"],
             config_env,
         )
