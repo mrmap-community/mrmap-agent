@@ -10,7 +10,7 @@ on:
     types: [mrmap-agent-wakeup]
   # Recovery only: CI/review/issue events and agent completion update status.
   schedule:
-    - cron: '23 * * * *'
+    - cron: '11,26,41,56 * * * *'
   workflow_run:
     workflows: [MrMap Agent, MrMap Agent task, Process one issue]
     types: [completed]
