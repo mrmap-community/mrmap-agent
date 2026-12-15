@@ -13,7 +13,7 @@ import zipfile
 
 REPO = "mrmap-community/mrmap-agent"
 WORKFLOW = ".github/workflows/grounded-docs-eval.yml"
-FILES = {"index.tar.gz", "image.txt", "mrmap-commit.txt", "dependencies.sha256", "exact-cases.tsv"}
+FILES = {"index.tar.gz", "image.txt", "mrmap-commit.txt", "dependencies.sha256", "exact-cases.tsv", "publication-policy.txt"}
 IMAGE = re.compile(r"ghcr\.io/arabold/docs-mcp-server@sha256:[0-9a-f]{64}")
 
 
@@ -57,13 +57,15 @@ def artifact(run_id, prefix="grounded-index"):
 
 
 def download(item, directory, files):
+    require(item.get("size_in_bytes", 0) <= 512 * 1024 * 1024, "Oversized artifact")
     archive = directory / "candidate.zip"
     with archive.open("wb") as target:
         subprocess.run(["gh", "api", f"repos/{REPO}/actions/artifacts/{int(item['id'])}/zip"],
-                       stdout=target, check=True)
+                       stdout=target, stderr=subprocess.DEVNULL, check=True, timeout=180)
     require("sha256:" + digest(archive) == item["digest"], "Artifact digest mismatch")
     with zipfile.ZipFile(archive) as source:
         require(sorted(source.namelist()) == sorted(files), "Unexpected artifact members")
+        require(sum(entry.file_size for entry in source.infolist()) <= 1024 * 1024 * 1024, "Oversized artifact contents")
         for name in files:
             with source.open(name) as src, (directory / name).open("wb") as dest:
                 shutil.copyfileobj(src, dest)
@@ -76,14 +78,20 @@ def digest(path):
 
 
 def validate(directory):
+    require((directory / "publication-policy.txt").read_text().strip() == "mrmap-publication-v1", "Pre-hardening index requires rebuild")
     expected = {f"{digest(directory / name)}  {name}" for name in FILES}
     require(sorted(expected) == sorted((directory / "SHA256SUMS").read_text().splitlines()),
             "Invalid checksum manifest")
     image = (directory / "image.txt").read_text().strip()
     require(IMAGE.fullmatch(image), "Unexpected image digest")
+    seen = set()
+    size = 0
     with tarfile.open(directory / "index.tar.gz") as archive:
         for member in archive:
             path = Path(member.name)
+            size += member.size
+            require(str(path) not in seen and len(seen) < 50000 and size <= 1024 * 1024 * 1024, "Invalid index size or duplicate member")
+            seen.add(str(path))
             require(not path.is_absolute() and ".." not in path.parts
                     and (member.isfile() or member.isdir()), "Unsafe index archive")
     return image

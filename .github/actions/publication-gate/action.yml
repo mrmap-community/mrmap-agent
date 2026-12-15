@@ -1,0 +1,40 @@
+name: Publication gate
+description: Scan a bounded publication payload using pinned Gitleaks and trusted policy
+inputs:
+  path:
+    description: Exact file or directory to publish
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PAYLOAD: ${{ inputs.path }}
+        POLICY: ${{ github.action_path }}/../../../docker/runner
+      run: |
+        set -euo pipefail
+        if [[ "$RUNNER_ENVIRONMENT" == self-hosted ]]; then
+          # Both files and binary are image-owned, outside generated code.
+          python3 -I /opt/mrmap-security/publication.py scan "$PAYLOAD"
+        else
+          scanner=$(mktemp "$RUNNER_TEMP/gitleaks.XXXXXXXX")
+          trap 'rm -f -- "$scanner"' EXIT
+          python3 -I "$POLICY/publication.py" install --binary "$scanner"
+          python3 -I "$POLICY/publication.py" scan --binary "$scanner" "$PAYLOAD"
+        fi
+    - shell: bash
+      env:
+        PAYLOAD: ${{ inputs.path }}
+      run: |
+        # Only bounded, fixed-schema check results may enter public logs.
+        python3 - "$PAYLOAD" <<'PY'
+        from pathlib import Path
+        import re, sys
+        path = Path(sys.argv[1]) / 'status.txt'
+        if path.is_file():
+            lines = path.read_text().splitlines()
+            assert len(lines) <= 5
+            assert all(re.fullmatch(r'(eslint-autofix|whitespace|backend|frontend-lint|frontend-types): exit [0-9]{1,3}', line) for line in lines)
+            for line in lines:
+                print(line)
+        PY

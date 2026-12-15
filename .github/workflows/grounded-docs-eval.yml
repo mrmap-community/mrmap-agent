@@ -17,7 +17,9 @@ jobs:
     env:
       IMAGE: ghcr.io/arabold/docs-mcp-server:3.6.1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Validate host import script syntax
         run: bash -n docker/grounded-docs/import.sh
       - name: Resolve dependency snapshot and check existing candidate
@@ -589,7 +591,8 @@ jobs:
           git -C "$root/mrmap" rev-parse HEAD > "$RUNNER_TEMP/grounded-export/mrmap-commit.txt"
           cp "$RUNNER_TEMP/current-dependencies.sha256" "$RUNNER_TEMP/grounded-export/dependencies.sha256"
           cp "$RUNNER_TEMP/exact-cases.tsv" "$RUNNER_TEMP/grounded-export/"
-          (cd "$RUNNER_TEMP/grounded-export"; sha256sum index.tar.gz image.txt mrmap-commit.txt dependencies.sha256 exact-cases.tsv > SHA256SUMS)
+          printf 'mrmap-publication-v1\n' > "$RUNNER_TEMP/grounded-export/publication-policy.txt"
+          (cd "$RUNNER_TEMP/grounded-export"; sha256sum index.tar.gz image.txt mrmap-commit.txt dependencies.sha256 exact-cases.tsv publication-policy.txt > SHA256SUMS)
       - name: Restore exported index into fresh volume and verify retrieval
         if: steps.snapshot.outputs.build == 'true'
         shell: bash
@@ -680,18 +683,28 @@ jobs:
           print(f"requests={len(times)} p95={p95:.3f}s max={max(times):.3f}s")
           assert p95 < 1.0, p95
           PY
+      - name: Scan publication payload
+        if: steps.snapshot.outputs.build == 'true'
+        uses: ./.github/actions/publication-gate
+        with:
+          path: ${{ runner.temp }}/grounded-export/
       - name: Upload validated index candidate
         if: steps.snapshot.outputs.build == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: grounded-index-${{ github.run_id }}
           path: ${{ runner.temp }}/grounded-export/
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      - name: Scan publication payload
+        if: steps.snapshot.outputs.build == 'false'
+        uses: ./.github/actions/publication-gate
+        with:
+          path: ${{ runner.temp }}/run-id
       - name: Record unchanged candidate for deferred deployment retries
         if: steps.snapshot.outputs.build == 'false'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: grounded-reuse-${{ github.run_id }}
           path: ${{ runner.temp }}/run-id

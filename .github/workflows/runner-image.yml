@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - run: python3 -m unittest discover -s docker/runner -p 'test_*.py'
@@ -114,7 +114,7 @@ jobs:
       - name: Save exact tested image
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         run: docker save mrmap-runner:test | gzip -1 > "${{ runner.temp }}/tested-runner.tar.gz"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
           name: tested-runner-image
@@ -134,10 +134,10 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: tested-runner-image
           path: ${{ runner.temp }}

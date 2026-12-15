@@ -37,7 +37,34 @@ on:
 permissions: {}
 
 jobs:
+  admission:
+    if: github.repository == 'mrmap-community/mrmap-agent' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      labels: ${{ steps.inputs.outputs.labels }}
+    steps:
+      - id: inputs
+        env:
+          LABELS: ${{ inputs.runner_labels }}
+          PROFILE: ${{ inputs.load_profile }}
+          POOL: ${{ inputs.pool }}
+          ROLE: ${{ inputs.model_role }}
+        run: |
+          python3 - <<'PYTHON'
+          import json, os, re
+          labels = json.loads(os.environ['LABELS'])
+          assert isinstance(labels, list) and 1 <= len(labels) <= 4
+          assert all(isinstance(x, str) and (x == 'opencode' or re.fullmatch(r'mrmap-runner-docker-[0-9a-f]{12}', x)) for x in labels)
+          assert len(set(labels)) == len(labels)
+          assert re.fullmatch(r'[a-z0-9][a-z0-9-]{0,39}', os.environ['PROFILE'])
+          assert os.environ['POOL'] in ('mrmap-agent', 'mrmap-agent-pilot')
+          assert os.environ['ROLE'] in ('build', 'repair')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as stream:
+              stream.write('labels=' + json.dumps(labels) + '\n')
+          PYTHON
   runner:
+    needs: admission
     if: ${{ !inputs.development_load && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     name: Test ${{ matrix.runner }}
     runs-on:
@@ -55,20 +82,38 @@ jobs:
       fail-fast: false
       max-parallel: ${{ fromJSON(vars.AGENT_PARALLEL || '1') }}
       matrix:
-        runner: ${{ fromJSON(inputs.runner_labels) }}
+        runner: ${{ fromJSON(needs.admission.outputs.labels) }}
 
     steps:
       - name: Check environment
         run: |
+          set +e
+          umask 077
+          phase_log=$(mktemp "$RUNNER_TEMP/private-phase.XXXXXXXX")
+          trap 'rm -f -- "$phase_log"' EXIT
+          phase_started=$SECONDS
+          (
+          set -e
           whoami
           echo "$HOME"
           command -v opencode
           opencode --version
-
+          ) > "$phase_log" 2>&1
+          phase_status=$?
+          rm -f -- "$phase_log"
+          printf "Phase runner-1: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          exit "$phase_status"
       - name: Verify runner tools and filesystem
         if: inputs.tool_diagnostics
         shell: bash
         run: |
+          set +e
+          umask 077
+          phase_log=$(mktemp "$RUNNER_TEMP/private-phase.XXXXXXXX")
+          trap 'rm -f -- "$phase_log"' EXIT
+          phase_started=$SECONDS
+          (
+          set -e
           set -euo pipefail
           test "$(id -u)" -eq 1001
           test ! -S /var/run/docker.sock
@@ -110,7 +155,11 @@ jobs:
             done
             echo '~~~'
           } >> "$GITHUB_STEP_SUMMARY"
-
+          ) > "$phase_log" 2>&1
+          phase_status=$?
+          rm -f -- "$phase_log"
+          printf "Phase runner-2: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          exit "$phase_status"
       - name: Verify OpenCode read, write, edit and shell against random fixtures
         if: inputs.tool_diagnostics
         shell: bash
@@ -119,6 +168,13 @@ jobs:
           MODEL_ROLE: ${{ inputs.model_role }}
           OPENCODE_DISABLE_FREE_MODELS: '1'
         run: |
+          set +e
+          umask 077
+          phase_log=$(mktemp "$RUNNER_TEMP/private-phase.XXXXXXXX")
+          trap 'rm -f -- "$phase_log"' EXIT
+          phase_started=$SECONDS
+          (
+          set -e
           set -euo pipefail
           if [[ "$MODEL_ROLE" == repair ]]; then
             AGENT_MODEL="${MRMAP_RUNNER_REPAIR_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
@@ -139,7 +195,7 @@ jobs:
             rc=0
             marker=$(cat /proc/sys/kernel/random/uuid)
             echo "::stop-commands::$marker"
-            timeout --kill-after=10s 4m opencode run --standalone --auto --model "$AGENT_MODEL" \
+            timeout --kill-after=10s 4m env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --model "$AGENT_MODEL" \
               'Use Read to read input.txt. Use Write to create proof.txt containing exactly the token value followed by a newline. Use Edit to change only state=before to state=after in input.txt. Use Bash to run sha256sum proof.txt. Do not use network, MCPs or other files. Finish immediately.' > "$work/$trial.log" 2>&1 || rc=$?
             echo "::$marker::"
             result=FAIL
@@ -157,23 +213,34 @@ jobs:
             done
           done
           test "$failures" -eq 0
-
+          ) > "$phase_log" 2>&1
+          phase_status=$?
+          rm -f -- "$phase_log"
+          printf "Phase runner-3: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          exit "$phase_status"
       - name: Test OpenCode and LLM
         if: ${{ !inputs.mcp_rollout && !inputs.tool_diagnostics }}
         env:
           AGENT_MODEL: ${{ inputs.model_role == 'repair' && (vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL) || (vars.AGENT_BUILD_MODEL || vars.AGENT_MODEL) }}
           MODEL_ROLE: ${{ inputs.model_role }}
         run: |
+          set +e
+          umask 077
+          phase_log=$(mktemp "$RUNNER_TEMP/private-phase.XXXXXXXX")
+          trap 'rm -f -- "$phase_log"' EXIT
+          phase_started=$SECONDS
+          (
+          set -e
           set -euo pipefail
           # Runner-local profile overrides repository defaults; legacy runners keep defaults.
           if [[ "$MODEL_ROLE" == repair ]]; then
             AGENT_MODEL="${MRMAP_RUNNER_REPAIR_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
             : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
-            printf 'Runner profile: %s; selected model: %s\n' "${RUNNER_PROFILE:-legacy}" "$AGENT_MODEL"
+            echo 'Runner model configured.'
           else
             AGENT_MODEL="${MRMAP_RUNNER_BUILD_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
             : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
-            printf 'Runner profile: %s; selected model: %s\n' "${RUNNER_PROFILE:-legacy}" "$AGENT_MODEL"
+            echo 'Runner model configured.'
           fi
 
           tmp=$(mktemp -d "$RUNNER_TEMP/smoke.XXXXXXXX")
@@ -182,7 +249,7 @@ jobs:
           cd "$tmp"
           git init -q
 
-          opencode run \
+          env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run \
             --standalone \
             --auto \
             --model "$AGENT_MODEL" \
@@ -191,8 +258,12 @@ jobs:
           test "$(cat proof.txt)" = MRMAP_OK
 
           echo "SUCCESS"
-
-      - uses: actions/setup-node@v6
+          ) > "$phase_log" 2>&1
+          phase_status=$?
+          rm -f -- "$phase_log"
+          printf "Phase runner-4: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          exit "$phase_status"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         if: inputs.mcp_rollout && !inputs.tool_diagnostics
         with:
           node-version: '24'
@@ -203,16 +274,23 @@ jobs:
           AGENT_MODEL: ${{ inputs.model_role == 'repair' && (vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL) || (vars.AGENT_BUILD_MODEL || vars.AGENT_MODEL) }}
           MODEL_ROLE: ${{ inputs.model_role }}
         run: |
+          set +e
+          umask 077
+          phase_log=$(mktemp "$RUNNER_TEMP/private-phase.XXXXXXXX")
+          trap 'rm -f -- "$phase_log"' EXIT
+          phase_started=$SECONDS
+          (
+          set -e
           set -euo pipefail
           # Runner-local profile overrides repository defaults; legacy runners keep defaults.
           if [[ "$MODEL_ROLE" == repair ]]; then
             AGENT_MODEL="${MRMAP_RUNNER_REPAIR_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
             : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
-            printf 'Runner profile: %s; selected model: %s\n' "${RUNNER_PROFILE:-legacy}" "$AGENT_MODEL"
+            echo 'Runner model configured.'
           else
             AGENT_MODEL="${MRMAP_RUNNER_BUILD_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
             : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
-            printf 'Runner profile: %s; selected model: %s\n' "${RUNNER_PROFILE:-legacy}" "$AGENT_MODEL"
+            echo 'Runner model configured.'
           fi
           node --version
           npm --version
@@ -235,11 +313,16 @@ jobs:
           export OPENCODE_CONFIG="$work/opencode.json"
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"
-          opencode run --standalone --auto --model "$AGENT_MODEL" 'Do not edit files, run shell commands, use memory, or invoke prohibited tools. Enumerate the tool catalog after all MCP servers have loaded. The explicitly prohibited tools are every GitHub, postgres and sonarqube MCP tool, and mui-mcp.generateReactCode. Verify these are absent, without invoking them. Playwright and ORM Lens are permitted; their capability descriptions alone are not evidence of configured credentials. Actually call Context7 resolve-library-id and query-docs for Django 6.0 select_related, and mui-mcp useMuiDocs and fetchDocs for Button. Retry documentation calls once if needed. Load the exact react-admin skill. Recheck the catalog after the calls, including any late tool catalog updates. Report actual results, documentation versions and catalog limitations. Print MCP_ROLLOUT_OK on its own line only if all three documentation checks succeed and none of the explicitly prohibited tools are visible. If the catalog cannot be inspected or any prohibited tool is visible, report that limitation and do not print the marker.' 2>&1 | tee "$work/smoke.log"
+          env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --model "$AGENT_MODEL" 'Do not edit files, run shell commands, use memory, or invoke prohibited tools. Enumerate the tool catalog after all MCP servers have loaded. The explicitly prohibited tools are every GitHub, postgres and sonarqube MCP tool, and mui-mcp.generateReactCode. Verify these are absent, without invoking them. Playwright and ORM Lens are permitted; their capability descriptions alone are not evidence of configured credentials. Actually call Context7 resolve-library-id and query-docs for Django 6.0 select_related, and mui-mcp useMuiDocs and fetchDocs for Button. Retry documentation calls once if needed. Load the exact react-admin skill. Recheck the catalog after the calls, including any late tool catalog updates. Report actual results, documentation versions and catalog limitations. Print MCP_ROLLOUT_OK on its own line only if all three documentation checks succeed and none of the explicitly prohibited tools are visible. If the catalog cannot be inspected or any prohibited tool is visible, report that limitation and do not print the marker.' 2>&1 | tee "$work/smoke.log"
           echo "::$marker::"
           grep -Eq '^MCP_ROLLOUT_OK[[:space:]]*$' "$work/smoke.log"
-
+          ) > "$phase_log" 2>&1
+          phase_status=$?
+          rm -f -- "$phase_log"
+          printf "Phase runner-5: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          exit "$phase_status"
   development:
+    needs: admission
     if: inputs.development_load && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     name: Repair ${{ matrix.module }} on ${{ inputs.load_profile }}
     runs-on:
@@ -294,6 +377,13 @@ jobs:
           GIT_LFS_SKIP_SMUDGE: '1'
           OPENCODE_DISABLE_FREE_MODELS: '1'
         run: |
+          set +e
+          umask 077
+          phase_log=$(mktemp "$RUNNER_TEMP/private-phase.XXXXXXXX")
+          trap 'rm -f -- "$phase_log"' EXIT
+          phase_started=$SECONDS
+          (
+          set -e
           set -euo pipefail
           test "${RUNNER_POOL:-}" = mrmap-agent-pilot
           test "$(id -u)" -eq 1001
@@ -311,25 +401,8 @@ jobs:
           printf 'Profile: %s; selected model: %s\n' "$RUNNER_PROFILE" "$AGENT_MODEL"
           [[ "$MODULE" =~ ^[a-z_]+$ && "$FUNCTION" =~ ^[a-z_]+$ ]]
           work=$(mktemp -d "$RUNNER_TEMP/development-load.XXXXXXXX")
-          started=$SECONDS
           phase=setup
-          finish() {
-            status=$?
-            cd "$RUNNER_TEMP"
-            rm -rf -- "$work"
-            {
-              printf '### %s\n\n' "$MODULE"
-              printf 'Exit: %s; last phase: %s; elapsed: %s s\n\n' "$status" "$phase" "$((SECONDS-started))"
-              for metric in memory.current memory.peak memory.swap.current memory.events memory.pressure; do
-                if [[ -r "/sys/fs/cgroup/$metric" ]]; then
-                  printf '\n%s:\n' "$metric"
-                  cat "/sys/fs/cgroup/$metric"
-                fi
-              done
-            } >> "$GITHUB_STEP_SUMMARY"
-            return "$status"
-          }
-          trap finish EXIT
+          trap 'cd "$RUNNER_TEMP"; rm -rf -- "$work"; printf "Benchmark last phase: %s\n" "$phase" >> "$GITHUB_STEP_SUMMARY"' EXIT
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"
           target="scripts/$MODULE.py"
@@ -388,7 +461,7 @@ jobs:
           phase=agent
           agent_start=$SECONDS
           agent_rc=0
-          timeout --kill-after=20s 35m opencode run --standalone --auto --model "$AGENT_MODEL" \
+          timeout --kill-after=20s 35m env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --model "$AGENT_MODEL" \
             "Repair the intentionally missing implementation of $FUNCTION in $target. $TASK_DESCRIPTION Read AGENTS.md, the surrounding implementation, documentation and existing tests. Edit only $target. Run the existing suite: python3 $suite. Do not fetch or recover an upstream solution, alter tests or configuration, commit, push, use credentials or contact GitHub. Solve from the checked-out source and test contract." || agent_rc=$?
           printf 'Agent elapsed: %s s; exit: %s\n' "$((SECONDS-agent_start))" "$agent_rc"
           test "$agent_rc" -eq 0
@@ -402,3 +475,8 @@ jobs:
           phase=passed
           echo "::$marker::"
           echo "DEVELOPMENT_LOAD_OK"
+          ) > "$phase_log" 2>&1
+          phase_status=$?
+          rm -f -- "$phase_log"
+          printf "Phase development-6: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          exit "$phase_status"

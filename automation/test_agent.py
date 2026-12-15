@@ -32,6 +32,8 @@ class TaskSelection(unittest.TestCase):
     def api(self, path, *args, **kwargs):
         path = path.split('?')[0]
         if path == 'issues/7': return self.issue
+        if path == 'issues/7/events': return [{'event': 'labeled', 'label': {'name': agent.APPROVED}, 'actor': {'login': 'maintainer'}}]
+        if path == 'collaborators/maintainer/permission': return {'permission': 'write'}
         if path.endswith('/blocked_by'): return self.blockers
         if path.endswith('/sub_issues'): return self.children
         if path == 'pulls':

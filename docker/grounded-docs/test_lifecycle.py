@@ -93,7 +93,7 @@ class LifecycleTests(unittest.TestCase):
             member.size = len(data)
             archive.addfile(member, io.BytesIO(data))
         for name in files - {"SHA256SUMS", "index.tar.gz"}:
-            (path / name).write_text(self.image if name == "image.txt" else "test")
+            (path / name).write_text(self.image if name == "image.txt" else ("mrmap-publication-v1" if name == "publication-policy.txt" else "test"))
         (path / "SHA256SUMS").write_text("".join(
             f"{candidate.digest(path / name)}  {name}\n" for name in candidate.FILES))
         if self.fail_import:

@@ -30,9 +30,15 @@ class PatchSalvageTests(unittest.TestCase):
         self.patch = self.root / 'output.patch'
         self.input = self.root / 'candidate.patch'
         self.input.write_text('not the same patch\n')
-        self.blocks = re.findall(
-            r'^          echo "OpenCode exit code: \$status"\n.*?(?=^      - uses: actions/upload-artifact@v7)',
-            WORKFLOW.read_text(), re.M | re.S)
+        import yaml
+        workflow = yaml.safe_load(WORKFLOW.read_text())
+        self.blocks = []
+        for job in ('work', 'repair'):
+            script = next(step['run'] for step in workflow['jobs'][job]['steps']
+                          if 'echo "OpenCode exit code: $status"' in step.get('run', ''))
+            body = script.split('echo "OpenCode exit code: $status"', 1)[1]
+            body = body.split(') > "$phase_log"', 1)[0]
+            self.blocks.append(textwrap.dedent(body))
         self.assertEqual(len(self.blocks), 2)
 
     def git(self, *args):
