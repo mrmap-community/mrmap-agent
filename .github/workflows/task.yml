@@ -224,13 +224,13 @@ jobs:
             printf 'Runner profile: %s; selected model: %s\n' "${RUNNER_PROFILE:-legacy}" "$AGENT_MODEL"
           fi
           status=0
-          # Disable workflow command parsing while streaming untrusted agent output.
+          # Never publish raw model output; it may contain local credentials.
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"
           timeout --kill-after=20s 180m \
             opencode run --standalone --auto --log-level warn \
               --model "$AGENT_MODEL" "$prompt" 2>&1 \
-            | sed -u 's/^/agent: /' || status=$?
+            > /dev/null || status=$?
           echo "::$marker::"
           echo "OpenCode exit code: $status"
           # Only normally completed implementations may proceed to preflight.
@@ -588,7 +588,7 @@ jobs:
             opencode run --standalone --auto --log-level warn \
               --model "$AGENT_MODEL" --file "$work/prompt.txt" -- \
               'Read the attached original task and preflight diagnostics, then repair the candidate as instructed.' 2>&1 \
-            | sed -u 's/^/agent: /' || status=$?
+            > /dev/null || status=$?
           echo "::$marker::"
           echo "OpenCode exit code: $status"
           # Only normally completed repairs may proceed to recheck.
