@@ -285,3 +285,36 @@ previous image digest; verify registration and smoke results before advancing.
 Keep host update privileges separate from agent containers. Do not mount the
 Docker socket or expose registry/registrar credentials to jobs. Until the
 pilot proves safe draining, use the existing manual drain procedure.
+
+
+## Protected organization registration
+
+Production uses `RUNNER_REGISTRATION_SCOPE=organization` in both registrar and
+runner environments. The GitHub App needs organization self-hosted-runners write;
+its installation token requests only that permission. The compatibility default
+`repository` uses administration write restricted to this controller repository.
+Do not use repository registration for public production.
+
+Create `mrmap-production` with selected repository access limited to
+`mrmap-community/mrmap-agent` and selected workflow definitions limited to
+`.github/workflows/{task,preflight,smoke}.yml@refs/heads/main` (three explicit
+entries, not a wildcard). Keep public access off until the separate publication
+security gates are satisfied. Registration explicitly names this group; the
+registrar cleans only group ID 4 and verifies the exact generated container name.
+There is no `--replace`: a collision fails instead of replacing another runner.
+Cleanup refuses busy or online runners; a not-yet-offline registration is left
+for operator inspection. The root socket and Linux peer-UID check remain the
+only registrar transport; do not share the registrar key with runners.
+
+Task inference uses a fixed `runs-on.group` mapping. Recovery has its own hosted
+job and never selects a group through a user-supplied expression. Runner-group
+workflow restrictions apply to directly defined jobs, including reusable
+workflows; both caller context and callee definition must be trusted.
+
+Before rollout, compare both configured group name and ID with GitHub, verify
+selected repositories/workflows, build the image, run registrar/UID-drop probes,
+and test one deliberately isolated pilot. The live audited fleet has four
+production replicas as of 2026-12-15; scale is an operator setting. For rollback,
+drain workloads first and keep automation disabled. Restore a tested image and
+registration scope only while the repository is private; never recreate
+unprotected repository runners for an already public controller.

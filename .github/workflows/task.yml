@@ -71,7 +71,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/create-github-app-token@v3
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         id: app
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
@@ -282,7 +282,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/create-github-app-token@v3
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         id: app
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
@@ -836,7 +836,7 @@ jobs:
         with:
           name: candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-${{ (needs.preflight.result == 'success' && needs.preflight.outputs.passed == 'true') && '0' || '1' }}
           path: ${{ runner.temp }}/agent-patch
-      - uses: actions/create-github-app-token@v3
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         id: app
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}

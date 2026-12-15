@@ -1,0 +1,6 @@
+self-hosted-runner:
+  labels:
+    - mrmap-agent
+    - mrmap-agent-pilot
+    - opencode
+    - grounded-maintenance
