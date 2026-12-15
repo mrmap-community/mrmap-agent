@@ -115,8 +115,10 @@ jobs:
           jq -e -n --argjson original "$ORIGINAL" --argjson current "$CURRENT" '$original != null and $original == $current' >/dev/null
   work:
     needs: prepare
-    if: needs.prepare.outputs.task != '' && needs.prepare.outputs.task != 'null' && needs.prepare.outputs.prompt != ''
-    runs-on: ${{ fromJSON(inputs.recovery_run != '' && '"ubuntu-latest"' || '{"group":"mrmap-production","labels":["self-hosted","linux","mrmap-agent","opencode"]}') }}
+    if: inputs.recovery_run == '' && needs.prepare.outputs.task != '' && needs.prepare.outputs.task != 'null' && needs.prepare.outputs.prompt != ''
+    runs-on:
+      group: mrmap-production
+      labels: [self-hosted, linux, mrmap-agent, opencode]
     permissions: {}
     timeout-minutes: 195
     steps:
@@ -259,9 +261,18 @@ jobs:
         env:
           PATCH: ${{ runner.temp }}/mrmap-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}.patch
         run: rm -f -- "$PATCH"
+  recovery:
+    needs: prepare
+    if: inputs.recovery_run != '' && needs.prepare.outputs.task != '' && needs.prepare.outputs.task != 'null'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - run: echo 'Recovery admitted without local model execution.'
   refresh:
-    needs: [prepare, work]
-    if: needs.prepare.result == 'success' && needs.work.result == 'success'
+    needs: [prepare, work, recovery]
+    if: >-
+      always() && !cancelled() && needs.prepare.result == 'success' &&
+      (needs.work.result == 'success' || needs.recovery.result == 'success')
     runs-on: ubuntu-latest
     environment: agent-github
     timeout-minutes: 10
@@ -292,8 +303,8 @@ jobs:
           AGENT_CI_REPAIR: ${{ vars.AGENT_CI_REPAIR }}
         run: python3 automation/agent.py refresh
   preflight:
-    needs: [prepare, refresh, work]
-    if: needs.refresh.result == 'success' && needs.work.result == 'success'
+    needs: [prepare, refresh]
+    if: always() && !cancelled() && needs.refresh.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       actions: read

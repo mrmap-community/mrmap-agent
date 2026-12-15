@@ -105,6 +105,8 @@ class GitHub:
         )["token"]
 
     def remove(self, name):
+        if not isinstance(name, str) or not NAME.fullmatch(name):
+            raise ValueError("Invalid runner name")
         # Names are unique to containers. Do not remove busy runners.
         token = self.installation_token()
         base = f"/orgs/{ORG}" if self.scope == "organization" else f"/repos/{REPO}"
@@ -293,7 +295,7 @@ def runner():
             [HOME + "/config.sh", "--url", "https://github.com/" +
              (ORG if registration_scope() == "organization" else REPO),
              *(["--runnergroup", GROUP] if registration_scope() == "organization" else []),
-             "--unattended", "--replace", "--disableupdate", "--name", name,
+             "--unattended", "--disableupdate", "--name", name,
              "--labels", ",".join(labels), "--work", "_work"],
             config_env,
         )

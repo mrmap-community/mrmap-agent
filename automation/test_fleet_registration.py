@@ -67,3 +67,28 @@ class FleetRegistrationTests(unittest.TestCase):
     def test_invalid_scope_rejected(self):
         with self.assertRaises(ValueError):
             self.github("invalid")
+
+    def test_foreign_name_never_reaches_api(self):
+        gh = self.github("organization")
+        with patch.object(gh, "request") as request:
+            with self.assertRaises(ValueError):
+                gh.remove("foreign-runner")
+            request.assert_not_called()
+
+    def test_absent_runner_never_removed(self):
+        for scope in ("organization", "repository"):
+            gh = self.github(scope)
+            with patch.object(gh, "installation_token", return_value="app"), patch.object(
+                gh, "request", return_value={"runners": [{"name": "foreign", "id": 9, "busy": False}]}
+            ) as request:
+                gh.remove("mrmap-runner-docker-123456abcdef")
+                self.assertEqual(request.call_count, 1)
+
+    def test_repository_token_scope_preserved(self):
+        gh = self.github("repository")
+        with patch.object(fleet, "jwt", return_value="jwt"), patch.object(
+            gh, "request", return_value={"token": "app"}
+        ) as request:
+            gh.installation_token()
+            self.assertEqual(request.call_args.args[3], {
+                "repositories": ["mrmap-agent"], "permissions": {"administration": "write"}})
