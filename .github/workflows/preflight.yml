@@ -198,7 +198,9 @@ jobs:
   repair:
     needs: validate
     if: inputs.repair && needs.validate.outputs.passed == 'false' && needs.validate.outputs.repairable == 'true'
-    runs-on: [self-hosted, linux, mrmap-agent, opencode]
+    runs-on:
+      group: mrmap-production
+      labels: [self-hosted, linux, mrmap-agent, opencode]
     permissions: {}
     timeout-minutes: 35
     outputs:
