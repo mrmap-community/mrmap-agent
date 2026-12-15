@@ -31,7 +31,7 @@ class PatchSalvageTests(unittest.TestCase):
         self.input = self.root / 'candidate.patch'
         self.input.write_text('not the same patch\n')
         self.blocks = re.findall(
-            r'^          echo "OpenCode exit code: \$status"\n.*?(?=^      - uses: actions/upload-artifact@v7)',
+            r'^          echo "OpenCode exit code: \$status"\n.*?(?=^      - uses: actions/upload-artifact@[0-9a-f]{40})',
             WORKFLOW.read_text(), re.M | re.S)
         self.assertEqual(len(self.blocks), 2)
 
