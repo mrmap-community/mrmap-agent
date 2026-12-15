@@ -116,7 +116,7 @@ jobs:
   work:
     needs: prepare
     if: needs.prepare.outputs.task != '' && needs.prepare.outputs.task != 'null' && needs.prepare.outputs.prompt != ''
-    runs-on: ${{ fromJSON(inputs.recovery_run != '' && '["ubuntu-latest"]' || '["self-hosted","linux","mrmap-agent","opencode"]') }}
+    runs-on: ${{ fromJSON(inputs.recovery_run != '' && '"ubuntu-latest"' || '{"group":"mrmap-production","labels":["self-hosted","linux","mrmap-agent","opencode"]}') }}
     permissions: {}
     timeout-minutes: 195
     steps:
@@ -471,7 +471,9 @@ jobs:
   repair:
     needs: [prepare, refresh, preflight]
     if: needs.preflight.result == 'success' && needs.preflight.outputs.passed == 'false' && needs.preflight.outputs.repairable == 'true'
-    runs-on: [self-hosted, linux, mrmap-agent, opencode]
+    runs-on:
+      group: mrmap-production
+      labels: [self-hosted, linux, mrmap-agent, opencode]
     permissions: {}
     timeout-minutes: 75
     outputs:
