@@ -167,24 +167,32 @@ def excerpt_text(text, terms):
 
 
 def signature_text(raw):
+    # XML namespace URIs, not lexical prefixes or attribute quoting, identify XSD.
+    import xml.etree.ElementTree as ET
+
+    root = ET.fromstring(raw)
+    namespace = "{http://www.w3.org/2001/XMLSchema}"
     entries, seen = [], set()
-    for match in re.finditer(r"<(?:xs|xsd):(element|complexType|simpleType|attribute)\b[^>]*>", raw):
-        tag = match.group(1)
-        name = re.search(r'\bname="([^"]+)"', match.group(0))
-        if not name:
+    for node in root.iter():
+        if not node.tag.startswith(namespace):
             continue
-        key = (tag, name.group(1))
-        if key in seen or len(entries) >= 400:
+        tag = node.tag[len(namespace):]
+        if tag not in ("element", "complexType", "simpleType", "attribute"):
             continue
-        seen.add(key)
-        tail = raw[match.end():match.end() + 1200]
-        note = re.search(r"<(?:xs|xsd):documentation[^>]*>(.*?)</(?:xs|xsd):documentation>", tail, re.S)
-        line = f"- {tag} {name.group(1)}"
-        if note:
-            note_text = re.sub(r"<[^>]+>|\s+", " ", note.group(1)).strip()
-            if note_text:
-                line += " — " + note_text[:140]
+        name = node.get("name") or node.get("ref")
+        if not name or (tag, name) in seen:
+            continue
+        seen.add((tag, name))
+        words = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+        words = re.sub(r"[_:-]+", " ", words)
+        line = f"- {tag} {name}"
+        if words != name:
+            line += f" ({words})"
+        if node.get("type"):
+            line += f"; type: {node.get('type')}"
         entries.append(line)
+    if not entries:
+        raise ValueError("No XSD declarations found")
     return "\n".join(entries)
 
 
