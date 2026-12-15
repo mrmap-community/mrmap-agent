@@ -79,12 +79,12 @@ Recovery uses immutable run/attempt/issue artifact names, validates the source r
 
 Publication remains **NO-GO** until all audit blockers are resolved. Preserve these gates in order; do not make the repository public to experiment with protection settings while Actions remain enabled.
 
-1. Review and merge #27, retarget #28 to main, then review and merge #28 only after required checks actually pass. Do not bypass billing-failed checks. An upgrade or billing resolution can provide private CI before visibility changes.
+1. Complete code review and local validation of both stacked PRs. Prefer resolving billing, passing private CI and merging #27 then #28 before changing visibility. If public visibility is needed to obtain hosted CI, keep both PRs unmerged and use only the disconnected staging path below. Billing-failed checks never authorize a merge.
 2. Install recipient keys, the tested runner image and trusted maintenance code. Verify required controller variables, environment secret, provider credential scope, host isolation and documentation redistribution rights. Keep both automation flags false.
 3. Archive and review historical data, finish or explicitly abandon the three pending agent PR recovery paths, preserve the active/rollback indices, and obtain approval for the frozen cleanup manifest. Revoke/rotate a historical credential if private inspection confirms exposure. Delete only the approved IDs.
 4. Disable repository Actions and disconnect group repository access during the transition. Verify zero active/queued runs. Keep runner processes and the Grounded server available. Group public access remains false.
 5. Obtain explicit visibility-change approval. Change visibility with Actions still disabled. Immediately install branch protection and recheck environment branch policy, organization-secret exclusion, restricted group repository/workflow lists and private vulnerability reporting.
-6. Re-enable Actions while the runner groups remain disconnected. Run hosted CI on exact current main; inspect conclusions and annotations. If any protection step fails, keep Actions disabled. No inference is needed for hosted CI.
+6. Re-enable Actions while both groups remain disconnected. If the PRs are still unmerged, rerun #27’s hosted checks and merge only after they pass; retarget #28 to main, wait for its current-head checks and merge only after they pass. Then run hosted CI on exact current main and inspect conclusions/annotations. If any protection step fails, keep Actions disabled. No inference is needed for hosted CI.
 7. Only after hosted CI passes, reconnect each group to only the controller repository and enable public access for that group. Verify selected-workflow restrictions survived. Test external/feature/reusable admission safely by inspecting rejected jobs; never temporarily widen group access.
 8. Run one bounded smoke per production runner, then a single explicit authorized issue. Keep scheduled inference and Grounded deployment disabled. Verify scans, artifact integrity, logs, publication and dashboard behavior.
 9. Obtain the separate final production-reactivation approval. Enable automation only after that controlled run succeeds; enable automatic Grounded deployment independently after a fresh licensed/scanned index passes activation and rollback acceptance.
@@ -119,6 +119,14 @@ gh api --method PUT repos/mrmap-community/mrmap-agent/private-vulnerability-repo
 gh api --method PUT repos/mrmap-community/mrmap-agent/actions/permissions -F enabled=true
 gh workflow run controller-tests.yml --repo mrmap-community/mrmap-agent --ref main
 # If no workflow_dispatch is available, use the normal main/PR trigger instead.
+# If publication was needed to unblock CI before the code could be merged:
+# rerun only the reviewed failed PR check runs, using actual current-head IDs.
+gh pr checks 27 --repo mrmap-community/mrmap-agent
+gh pr checks 28 --repo mrmap-community/mrmap-agent
+# gh run rerun "$REVIEWED_PR_RUN_ID" --repo mrmap-community/mrmap-agent
+# Merge #27 only after its checks pass, then retarget #28 and validate it:
+# gh pr edit 28 --repo mrmap-community/mrmap-agent --base main
+# Merge #28 only after its current-head checks pass; all groups remain disconnected.
 # Check the actual run IDs and conclusions before proceeding.
 
 # Restore only reviewed access after protection and hosted CI pass.
