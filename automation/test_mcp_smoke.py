@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -18,6 +19,16 @@ PINS = {"django": "5.2", "mui": "9", "react-admin": "5"}
 def call(tool, **args):
     return json.dumps({"type": "tool_use", "part": {
         "tool": tool, "state": {"status": "completed", "input": args}}})
+
+
+PATHS = ["tools.grounded_docs.find_version", "tools.grounded_docs.search_docs",
+         'tools["orm-lens"].models', "tools.playwright.browser_snapshot", "tools.opencode.session.move"]
+
+
+def execute(calls, output="", **extra):
+    return json.dumps({"type": "tool_use", "part": {"tool": "execute", "state": {
+        "status": "completed", "input": {"code": smoke.INVENTORY_JS}, "output": output,
+        "metadata": {"metadata": {"toolCalls": calls, **extra}, "content": []}}}})
 
 
 class Smoke(unittest.TestCase):
@@ -44,7 +55,7 @@ class Smoke(unittest.TestCase):
         self.assertEqual(smoke.outcome([0], 1), 16)
         self.assertEqual(smoke.outcome([], 0), 15)
 
-    @patch.object(smoke, "DELAYS", (0, 0))
+    @patch.object(smoke.time, "sleep", lambda _: None)
     def test_loopback_provider(self):
         def probe(prompt, env):
             self.assertEqual(env["LLM_API_KEY"], "inventory")
@@ -63,15 +74,14 @@ class Smoke(unittest.TestCase):
 
             self.assertEqual(request([], False)["content"], "OK")
             for index in range(2):
-                call = request(["read"] + TOOLS[:index * 2], bool(index))["tool_calls"][0]
-                self.assertEqual(call["function"]["name"], "read")
+                call = request(["read", "execute", "skill"], bool(index))["tool_calls"][0]
+                self.assertEqual(call["function"]["name"], "execute")
                 args = json.loads(call["function"]["arguments"])
-                self.assertEqual(args["offset"], index + 1)
-                with open(args["filePath"]) as fixture:
-                    self.assertEqual(fixture.read(), "inventory\ninventory\n")
-            self.assertEqual(request(["read"], False)["content"], "OK")
-            self.assertEqual(request(TOOLS, True)["content"], "OK")
-            return MagicMock(returncode=0)
+                self.assertEqual(args, {"code": smoke.INVENTORY_JS})
+            self.assertEqual(request(["execute"], False)["content"], "OK")
+            snapshots = [execute([{"tool": "search", "status": "completed"}], json.dumps(paths))
+                         for paths in ([], PATHS)]
+            return MagicMock(returncode=0, stdout="\n".join(snapshots).encode())
 
         policy = [{"action": "mcp.use", "resource": name, "effect": "deny"}
                   for name in ("github", "postgres", "sonarqube", "context7", "mui-mcp")]
@@ -84,6 +94,53 @@ class Smoke(unittest.TestCase):
             self.assertEqual(smoke.catalog(), 0)
             model.side_effect = None
             self.assertEqual(smoke.catalog(), 15)
+
+    def test_runtime_search_pagination(self):
+        # Exercise the actual fixed JS with OpenCode's paged search result shape.
+        program = """
+        const pages = JSON.parse(process.argv[1]);
+        async function search({offset}) {
+          const paths = pages[offset];
+          const more = offset < pages.length - 1;
+          return {items: paths.map(path => ({path})), remaining: more ? 1 : 0,
+                  next: more ? {offset: offset + 1} : null};
+        }
+        (async () => {""" + smoke.INVENTORY_JS + """})().then(console.log);
+        """
+        out = subprocess.check_output(["node", "-e", program, json.dumps([PATHS[:2], PATHS[2:]])])
+        self.assertEqual(json.loads(out), PATHS)
+
+    def test_runtime_catalog(self):
+        check = lambda paths: smoke.code_mode_tools(json.dumps(paths))
+        self.assertEqual(check(PATHS), 0)
+        self.assertEqual(check(PATHS[1:]), 12)
+        self.assertEqual(check(PATHS[:2]), 13)
+        for extra in ["tools.grounded_docs.fetch_url", "tools.context7.docs",
+                      'tools["mui-mcp"].lookup', "tools.unknown.lookup", "tools.github.read"]:
+            self.assertEqual(check(PATHS + [extra]), 11)
+        bad = execute([], json.dumps(PATHS + ["tools.github.read"]))
+        good = execute([], json.dumps(PATHS))
+        self.assertEqual(smoke.snapshots([bad, good]), [11])
+        self.assertEqual(smoke.snapshots([execute([], "not a catalog")]), [17])
+        self.assertEqual(smoke.snapshots([execute([], json.dumps(PATHS), error=True)]), [17])
+
+    def test_nested_evidence(self):
+        skill = call("skill", id="react-admin")
+        calls = [{"tool": "search", "status": "completed"}]
+        for line in self.events[1:]:
+            part = json.loads(line)["part"]
+            calls.append(dict(part["state"], tool=part["tool"].replace("docs_", "docs.")))
+        self.assertEqual(smoke.evidence([skill, execute(calls)], PINS), 0)
+        self.assertEqual(smoke.evidence([skill, execute(calls, error=True)], PINS), 33)
+        self.assertEqual(smoke.evidence([skill, execute([], json.dumps(calls))], PINS), 33)
+        self.assertEqual(smoke.evidence([skill, execute(calls[:1])], PINS), 36)
+        for name in ("fetch", "grounded_docs.fetch_url", "github.read", "shell"):
+            bad = {"tool": name, "status": "completed"}
+            self.assertEqual(smoke.evidence([skill, execute(calls + [bad])], PINS), 32)
+        calls[1]["input"]["targetVersion"] = "wrong"
+        self.assertEqual(smoke.evidence([skill, execute(calls)], PINS), 35)
+        calls[1]["status"] = "error"
+        self.assertEqual(smoke.evidence([skill, execute(calls)], PINS), 33)
 
     def test_json_evidence(self):
         self.assertEqual(smoke.evidence(self.events, PINS), 0)

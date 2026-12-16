@@ -6,7 +6,6 @@ import re
 import secrets
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.request
@@ -91,6 +90,78 @@ def run_model(prompt, env):
     )
 
 
+# OpenCode 2.5.1 packages/codemode/src/codemode/tool-runtime.ts:
+# search({}) enumerates the runtime inventory, even when instructions are partial.
+# Only this constant program is sent to execute. No call to a discovered tool.
+INVENTORY_JS = """
+const paths = [];
+for (let offset = 0; offset < 2048;) {
+  const page = await search({offset, limit: 128});
+  paths.push(...page.items.map(item => item.path));
+  if (page.remaining === 0 && page.next === null) return JSON.stringify(paths);
+  if (!page.next || page.next.offset <= offset) break;
+  offset = page.next.offset;
+}
+throw new Error("Incomplete inventory");
+""".strip()
+
+
+def code_mode_tools(output):
+    paths = json.loads(output)
+    if not isinstance(paths, list):
+        raise ValueError("Invalid catalog")
+    names = []
+    for path in paths:
+        # The runtime uses bracket notation for hyphenated identifiers.
+        path = re.sub(r'\["([A-Za-z0-9_-]+)"\]', r'.\1', path)
+        if not re.fullmatch(r'tools(?:\.[A-Za-z0-9_-]+)+', path):
+            raise ValueError("Invalid tool path")
+        parts = path.split(".")[1:]
+        if len(parts) == 1 or parts[0] == "opencode":
+            # Built-in session utilities, not delegated MCP servers.
+            continue
+        if len(parts) != 2 or parts[0] not in {"grounded_docs", "orm-lens", "orm_lens", "playwright"}:
+            return 11
+        names.append(".".join(parts))
+    return check_tools(names)
+
+
+def nested_metadata(state):
+    # CLI noninteractive.ts wraps event.data.metadata with provider details.
+    meta = state.get("metadata") or {}
+    return meta.get("metadata", meta) or {}
+
+
+def snapshots(lines):
+    results = []
+    for line in lines:
+        if not line.strip():
+            continue
+        event = json.loads(line)
+        if event["type"] == "error":
+            return [16]
+        if event["type"] != "tool_use":
+            continue
+        part = event["part"]
+        state = part["state"]
+        if part["tool"] != "execute" or state["status"] != "completed":
+            return [17]
+        meta = nested_metadata(state)
+        if meta.get("error") or state["input"].get("code") != INVENTORY_JS:
+            return [17]
+        if any(c["tool"] != "search" or c["status"] != "completed"
+               for c in meta.get("toolCalls", [])):
+            return [11]
+        try:
+            status = code_mode_tools(state["output"])
+        except (KeyError, TypeError, ValueError):
+            return [17]
+        if status == 11:
+            return [11]
+        results.append(status)
+    return results
+
+
 class Inventory(BaseHTTPRequestHandler):
     """Inspect only function names at the local provider boundary. Never relay requests."""
     def log_message(self, *args):
@@ -108,17 +179,15 @@ class Inventory(BaseHTTPRequestHandler):
         if names:
             status = check_tools(names)
             self.server.results.append(status)
-            reader = next((name for name in names if name.lower() == "read"), None)
-            # A request already in flight cannot acquire new tools by waiting.
-            # Trigger a fresh turn in this same session, using only our fixture.
-            if status in (12, 13) and reader and self.server.pending < len(DELAYS) and 11 not in self.server.results:
-                turn = self.server.pending
+            if "execute" in names and 11 not in self.server.results and self.server.pending < 2:
+                # The first turn can predate asynchronous MCP registration.
+                # A second snapshot observes later arrivals in the same session.
+                if self.server.pending == 0:
+                    time.sleep(3)
                 self.server.pending += 1
-                time.sleep(DELAYS[turn])
-                args = {"filePath": self.server.fixture, "offset": turn + 1, "limit": 1}
                 message = {"role": "assistant", "tool_calls": [{
-                    "id": f"call_inventory_{turn}", "type": "function",
-                    "function": {"name": reader, "arguments": json.dumps(args)},
+                    "id": f"call_inventory_{self.server.pending}", "type": "function",
+                    "function": {"name": "execute", "arguments": json.dumps({"code": INVENTORY_JS})},
                 }]}
         self.reply(message, request.get("stream", False))
 
@@ -143,9 +212,6 @@ class Inventory(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-
-
-DELAYS = (2, 4, 8, 16)
 
 
 def outcome(results, returncode):
@@ -186,17 +252,22 @@ def catalog():
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            with tempfile.NamedTemporaryFile(dir=Path.cwd(), prefix="inventory-", suffix=".txt") as fixture:
-                fixture.write(b"inventory\n" * len(DELAYS))
-                fixture.flush()
-                server.fixture = fixture.name
-                result = run_model("Read only the inventory fixture if needed, then reply OK.", dict(
-                    os.environ, OPENCODE_CONFIG=str(probe), LLM_BASE_URL=url,
-                    LLM_API_KEY="inventory", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"))
+            result = run_model("Inspect only the available tool catalog.", dict(
+                os.environ, OPENCODE_CONFIG=str(probe), LLM_BASE_URL=url,
+                LLM_API_KEY="inventory", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"))
         finally:
             server.shutdown()
             thread.join()
-        return outcome(server.results, result.returncode)
+        if 11 in server.results or not server.pending:
+            return outcome(server.results, result.returncode)
+        statuses = snapshots(result.stdout.splitlines())
+        if 11 in statuses:
+            return 11
+        if result.returncode:
+            return 16
+        if len(statuses) != 2 or server.pending != 2:
+            return 17
+        return statuses[-1]
 
 
 def evidence(lines, pins):
@@ -212,29 +283,43 @@ def evidence(lines, pins):
         if event["type"] != "tool_use":
             continue
         part = event["part"]
-        tool = normalize(part["tool"])
         state = part["state"]
-        if tool not in ("grounded_docs_find_version", "grounded_docs_search_docs", "skill"):
-            return 32
         if state["status"] != "completed":
             return 33
-        args = state["input"]
-        if tool == "skill":
-            if args.get("name") != "react-admin":
+        if part["tool"] == "skill":
+            args = state["input"]
+            if args.get("id", args.get("name")) != "react-admin":
                 return 34
             skill = True
             continue
-        lib = args.get("library")
-        if lib not in pins:
-            return 35
-        if tool == "grounded_docs_find_version":
-            if args.get("targetVersion") != pins[lib]:
-                return 35
-            found.add(lib)
-        elif lib in found and args.get("version") == pins[lib] and args.get("query", "").strip():
-            searched.add(lib)
+        if part["tool"] == "execute":
+            meta = nested_metadata(state)
+            calls = meta.get("toolCalls")
+            if meta.get("error") or not isinstance(calls, list) or not calls:
+                return 33
         else:
-            return 35
+            calls = [dict(state, tool=part["tool"])]
+        for call in calls:
+            if call.get("status") != "completed":
+                return 33
+            name = call["tool"]
+            if name == "search" and part["tool"] == "execute":
+                continue
+            if name not in ("grounded_docs.find_version", "grounded_docs.search_docs",
+                            "grounded_docs_find_version", "grounded_docs_search_docs"):
+                return 32
+            args = call.get("input") or {}
+            lib = args.get("library")
+            if lib not in pins:
+                return 35
+            if name.endswith("find_version"):
+                if args.get("targetVersion") != pins[lib]:
+                    return 35
+                found.add(lib)
+            elif lib in found and args.get("version") == pins[lib] and args.get("query", "").strip():
+                searched.add(lib)
+            else:
+                return 35
     if not skill:
         return 34
     return 0 if searched == set(pins) else 36
@@ -243,10 +328,12 @@ def evidence(lines, pins):
 def integration():
     pins = versions()
     prompt = (
-        "Load the react-admin skill using skill. For EACH library in " + json.dumps(pins)
-        + " call grounded_docs.find_version with library and targetVersion exactly as supplied, "
-        "then grounded_docs.search_docs with that same library and version and a relevant query. "
-        "Use only these tools. Do not edit files. Finish after these calls."
+        'Call skill directly with {"id":"react-admin"}. Then use execute (Code Mode). '
+        "For EACH library in " + json.dumps(pins)
+        + " await tools.grounded_docs.find_version({library, targetVersion}) with the supplied pin, "
+        "then await tools.grounded_docs.search_docs({library, version, query}) with the same pin "
+        "and a relevant query. If necessary use search({namespace: 'grounded_docs'}) for discovery. "
+        "Only use these tools. Do not edit files. Finish after these calls."
     )
     result = run_model(prompt, os.environ)
     if result.returncode:

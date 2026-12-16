@@ -153,21 +153,24 @@ server, and apply the additional named denies from the system-policy example.
 Run `smoke.yml` with `mcp_rollout=true` on each runner. Tool diagnostics can
 also run in the same dispatch. The three checks report only exit codes and time:
 
-- Catalog: a temporary loopback Chat Completions endpoint inspects tool names
-  offered by the local OpenCode profile. During startup it can request up to
-  four reads of a temporary fixture (2/4/8/16 seconds backoff) to obtain fresh
-  tool lists in the same session. A forbidden tool fails any round. The final
-  tool list must be complete and the CLI must exit cleanly (16 on failure). No request is forwarded or logged. Codes 11–15 mean disallowed
-  tool, missing docs tools, missing ORM/Playwright, policy/config drift, or
-  unsupported provider/no tool request respectively. New namespaced built-ins
-  require review. The inventory is a startup snapshot.
+- Catalog: the loopback provider checks direct tools on every request.
+  With OpenCode 2.5.1 Code Mode, it requests two read-only inventories using
+  the built-in paginated `search` inside `execute`. It waits three seconds
+  before the first call for MCP startup. No discovered function is invoked.
+  A forbidden tool fails either snapshot. The final snapshot must include both
+  docs functions, ORM Lens and Playwright. No request is forwarded or logged.
+  Codes 11–17 mean disallowed tool, missing docs tools, missing ORM/Playwright,
+  policy/config drift, unsupported provider/no tool request, CLI failure, or
+  incomplete/invalid Code Mode evidence. The inventory is a startup snapshot.
 - Docs: the active index is queried directly for pinned Django, MUI and
   React Admin versions. Codes 20/21/22 mean initialization, version or search
   mismatch. This check can run even if inventory fails.
 - Integration: after both checks pass, the real model must complete version
   lookup and search for each pin and load the react-admin skill. Codes 31–36
   mean CLI/event error, unexpected tool, incomplete call, missing/wrong skill,
-  version/order mismatch or incomplete coverage. Free-form prose cannot pass.
+  version/order mismatch or incomplete coverage. The CLI's structured
+  `state.metadata.metadata.toolCalls` records are checked for nested calls.
+  Neither JavaScript source nor prose counts as evidence of a docs call.
 
 Timeouts return 40 or 124. Code 41 indicates a probe exception (including
 unexpected JSON, file or transport errors). Diagnose locally without publishing
