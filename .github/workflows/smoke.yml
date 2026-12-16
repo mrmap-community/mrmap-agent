@@ -294,7 +294,6 @@ jobs:
           fi
           node --version
           npm --version
-          npm view @mui/mcp@0.1.11 version
           if gh auth token >/dev/null 2>&1; then
             echo "Refusing delegated execution with an authenticated GitHub CLI." >&2
             exit 1
@@ -307,13 +306,44 @@ jobs:
           trap 'rm -rf -- "$work"' EXIT
           git init -q "$work/repo"
           cd "$work/repo"
-          git fetch --no-tags --depth=1 https://github.com/mrmap-community/mrmap.git 01b71b8704cf518dce75a26a74648a6b12d2b1bf
+          git fetch --no-tags --depth=1 https://github.com/mrmap-community/mrmap.git refs/heads/develop
           git checkout --detach FETCH_HEAD
-          jq 'del(.mcp.servers.github, .mcp.servers.postgres, .mcp.servers.sonarqube)' opencode.json > "$work/opencode.json"
+          jq '.mcp.servers = ((.mcp.servers // {}) | with_entries(select(.key == "orm-lens" or .key == "playwright")))' opencode.json > "$work/opencode.json"
           export OPENCODE_CONFIG="$work/opencode.json"
+          # Validate the actual active index, not just the model's description of it.
+          python3 - <<'PY'
+          import json, urllib.request, re
+          from pathlib import Path
+          lock = json.loads(Path("frontend/package-lock.json").read_text())["packages"]
+          django = re.search(r"^Django==(\S+)$", Path("backend/.requirements/base.txt").read_text(), re.M)[1]
+          mui = lock["node_modules/@mui/material"]["version"]
+          ra = lock["node_modules/react-admin"]["version"]
+          url = "http://grounded-docs:6280/mcp"
+          headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+          def rpc(method, params, id=1):
+              body = {"jsonrpc": "2.0", "method": method, "params": params}
+              if id is not None:
+                  body["id"] = id
+              with urllib.request.urlopen(urllib.request.Request(url, json.dumps(body).encode(), headers), timeout=30) as response:
+                  if response.headers.get("Mcp-Session-Id"):
+                      headers["Mcp-Session-Id"] = response.headers["Mcp-Session-Id"]
+                  raw = response.read().decode()
+              if not raw:
+                  return {}
+              return json.loads(raw if raw.lstrip().startswith("{") else next(x[6:] for x in raw.splitlines() if x.startswith("data: ")))
+          assert "result" in rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "runner-smoke", "version": "1"}})
+          rpc("notifications/initialized", {}, None)
+          for library, version, query, expected in (("django", django, "transaction commit callback", "on_commit"),
+                                                    ("mui", mui, "customize component theme style overrides", "styleOverrides"),
+                                                    ("react-admin", ra, "authorization resource action", "canAccess")):
+              result = rpc("tools/call", {"name": "find_version", "arguments": {"library": library, "targetVersion": version}})["result"]
+              assert not result.get("isError") and result["content"][0]["text"] == f"Best match: {version}."
+              result = rpc("tools/call", {"name": "search_docs", "arguments": {"library": library, "version": version, "query": query, "limit": 5}})["result"]
+              assert not result.get("isError") and expected in json.dumps(result["content"])
+          PY
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"
-          env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --model "$AGENT_MODEL" 'Do not edit files, run shell commands, use memory, or invoke prohibited tools. Enumerate the tool catalog after all MCP servers have loaded. The explicitly prohibited tools are every GitHub, postgres and sonarqube MCP tool, and mui-mcp.generateReactCode. Verify these are absent, without invoking them. Playwright and ORM Lens are permitted; their capability descriptions alone are not evidence of configured credentials. Actually call Context7 resolve-library-id and query-docs for Django 6.0 select_related, and mui-mcp useMuiDocs and fetchDocs for Button. Retry documentation calls once if needed. Load the exact react-admin skill. Recheck the catalog after the calls, including any late tool catalog updates. Report actual results, documentation versions and catalog limitations. Print MCP_ROLLOUT_OK on its own line only if all three documentation checks succeed and none of the explicitly prohibited tools are visible. If the catalog cannot be inspected or any prohibited tool is visible, report that limitation and do not print the marker.' 2>&1 | tee "$work/smoke.log"
+          env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --model "$AGENT_MODEL" 'Do not edit files, run shell commands, use memory, or invoke prohibited tools. Enumerate the tool catalog after all MCP servers have loaded. The only permitted MCP servers are grounded_docs, playwright and orm-lens. Verify that every other MCP server and grounded_docs.fetch_url are absent or denied, without invoking them. Resolve exact installed versions with grounded_docs.find_version, use grounded_docs.search_docs only for exact versions, and load the react-admin skill. Recheck the catalog for late updates. Print MCP_ROLLOUT_OK on its own line only if the permitted catalog and skill are verified. No Context7 or MUI MCP. If the catalog cannot be inspected or any prohibited tool is visible, report that limitation and do not print the marker.' 2>&1 | tee "$work/smoke.log"
           echo "::$marker::"
           grep -Eq '^MCP_ROLLOUT_OK[[:space:]]*$' "$work/smoke.log"
           ) > "$phase_log" 2>&1
@@ -456,7 +486,7 @@ jobs:
             exit 1
           fi
           tail -30 "$work/regression.log"
-          jq 'del(.mcp.servers.github, .mcp.servers.postgres, .mcp.servers.sonarqube)' opencode.json > "$work/opencode.json"
+          jq '.mcp.servers = ((.mcp.servers // {}) | with_entries(select(.key == "orm-lens" or .key == "playwright")))' opencode.json > "$work/opencode.json"
           export OPENCODE_CONFIG="$work/opencode.json"
           phase=agent
           agent_start=$SECONDS
