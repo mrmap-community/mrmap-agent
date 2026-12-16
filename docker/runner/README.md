@@ -154,8 +154,10 @@ Run `smoke.yml` with `mcp_rollout=true` on each runner. Tool diagnostics can
 also run in the same dispatch. The three checks report only exit codes and time:
 
 - Catalog: a temporary loopback Chat Completions endpoint inspects tool names
-  offered by the local OpenCode profile and deliberately returns HTTP 400 before
-  generation. No request is forwarded or logged. Codes 11–15 mean disallowed
+  offered by the local OpenCode profile. During startup it can request up to
+  four reads of a temporary fixture (2/4/8/16 seconds backoff) to obtain fresh
+  tool lists in the same session. A forbidden tool fails any round. The final
+  tool list must be complete and the CLI must exit cleanly (16 on failure). No request is forwarded or logged. Codes 11–15 mean disallowed
   tool, missing docs tools, missing ORM/Playwright, policy/config drift, or
   unsupported provider/no tool request respectively. New namespaced built-ins
   require review. The inventory is a startup snapshot.
