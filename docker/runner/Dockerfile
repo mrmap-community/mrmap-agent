@@ -10,7 +10,6 @@ ARG OPENCODE_VERSION=2.5.1
 # Match the pinned MCP versions in MrMap develop's opencode.json.
 ARG ORMLENS_VERSION=1.18.0
 ARG PLAYWRIGHT_MCP_VERSION=0.0.85
-ARG MUI_MCP_VERSION=0.1.11
 ENV DEBIAN_FRONTEND=noninteractive \
     HOME=/home/runner \
     ImageOS=ubuntu24 \
@@ -47,7 +46,7 @@ RUN test "$(dpkg --print-architecture)" = amd64 \
 # Browser binaries live in shared immutable image layers, not a per-runner cache.
 RUN python3 -m venv /home/runner/.venvs/orm-lens \
  && /home/runner/.venvs/orm-lens/bin/pip install --no-cache-dir "orm-lens[mcp]==${ORMLENS_VERSION}" \
- && npm install --global --no-audit --no-fund "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "@mui/mcp@${MUI_MCP_VERSION}" \
+ && npm install --global --no-audit --no-fund "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" \
  && pwcli="$(node -p "require('path').join(require('path').dirname(require.resolve('playwright/package.json',{paths:[process.argv[1]]})),'cli.js')" "$(npm root -g)/@playwright/mcp")" \
  && node "$pwcli" install --with-deps chromium \
  && chmod -R a+rX /opt/mrmap-browsers \
