@@ -5,6 +5,8 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import re
+import shlex
 import subprocess
 import tarfile
 import tempfile
@@ -27,6 +29,33 @@ class PublicationPolicy(unittest.TestCase):
             binary.chmod(0o755)
             with self.assertRaises(publication.Rejected):
                 publication.scan([], binary)
+
+    def test_workflow_scan_commands_parse_with_paths_and_options(self):
+        root = Path(__file__).resolve().parents[1]
+        paths = ('.github/workflows/task.yml',
+                 '.github/workflows/preflight.yml',
+                 '.github/actions/publication-gate/action.yml')
+        values = {'$PAYLOAD': '/tmp/payload with spaces', '$BASE_SHA': 'a' * 40,
+                  '$scanner': '/tmp/test scanner'}
+        count = 0
+        for path in paths:
+            for line in (root / path).read_text().splitlines():
+                match = re.search(r'publication\.py"? scan (.*)$', line)
+                if not match:
+                    continue
+                count += 1
+                argv = ['publication', 'scan', *[values.get(arg, arg)
+                                                for arg in shlex.split(match[1])]]
+                with self.subTest(path=path, line=line), \
+                        patch('sys.argv', argv), \
+                        patch.object(publication, 'scan') as scan, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(publication.main(), 0)
+                    binary = (Path(values['$scanner']) if '--binary' in argv
+                              else Path('/opt/mrmap-security/gitleaks'))
+                    scan.assert_called_once_with([Path(values['$PAYLOAD'])], binary,
+                                                 values['$BASE_SHA'])
+        self.assertEqual(count, 5)
 
     def test_cli_never_discloses_error_or_secret(self):
         output = io.StringIO()
@@ -58,6 +87,13 @@ class ActualScanner(unittest.TestCase):
 
     def test_negative_control(self):
         self.scan(b'ordinary patch and useful diagnostic: frontend-lint exit 1')
+
+    def test_cli_scan_with_payload_and_options(self):
+        (self.payload / 'file.txt').write_text('ordinary patch')
+        with patch('sys.argv', ['publication', 'scan', str(self.payload),
+                                '--binary', str(self.binary), '--base-sha', 'a' * 40]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(publication.main(), 0)
 
     def test_plain_encoded_and_binary_secrets(self):
         for data in (self.secret, base64.b64encode(self.secret), b'\x00\x01' + self.secret + b'\x00', b'\xff' + self.secret, self.secret.decode().encode('utf-16-le')):
