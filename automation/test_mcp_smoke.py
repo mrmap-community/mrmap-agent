@@ -146,6 +146,35 @@ class Smoke(unittest.TestCase):
         self.assertIn({"action": "tool.use", "resource": "grounded_docs_fetch_url:*", "effect": "deny"},
                       profile["policies"])
 
+    def test_initial_code_error_requires_full_recovery(self):
+        skill = self.events[0]
+        parts = [json.loads(line)["part"] for line in self.events[1:]]
+        calls = [dict(p["state"], tool=p["tool"].replace("docs_", "docs.")) for p in parts]
+        discovery = execute([{"tool": "search", "status": "completed"}])
+        docs = [execute(calls[::2]), execute(calls[1::2])]
+        for message, retry in [("Error: Unknown tool: docs", [discovery]),
+                               ("SyntaxError: Unexpected token ')'", [])]:
+            failure = execute([], message, error=True)
+            prefix = [skill, failure] + retry
+            self.assertEqual(smoke.evidence(prefix + docs, PINS), 0)
+            self.assertEqual(smoke.evidence(prefix + docs[:1], PINS), 36)
+            self.assertEqual(smoke.evidence(prefix + [failure] + docs, PINS), 33)
+            self.assertEqual(smoke.evidence([skill, discovery, failure] + docs, PINS), 33)
+            self.assertEqual(smoke.evidence(prefix + docs + [call("shell")], PINS), 38)
+            self.assertEqual(smoke.evidence(prefix + docs, dict(PINS, mui="8")), 35)
+
+    def test_other_failures_remain_fatal(self):
+        message = "Unknown tool: docs"
+        for failure in [execute([], text, error=True) for text in
+                        ("", "Timeout", "Permission denied", "Unknown tool: blocked",
+                         "TypeError", "SyntaxError: other", "example Unknown tool")] + [
+                execute(None, message, error=True), execute([], message),
+                execute([{"tool": "shell", "status": "error"}], message, error=True)]:
+            self.assertEqual(smoke.evidence(self.events[:1] + [failure] + self.events[1:], PINS), 33)
+        failure = execute([], message, error=True)
+        self.assertEqual(smoke.evidence([failure] + self.events, PINS), 33)
+        self.assertEqual(smoke.evidence(self.events + [failure], PINS), 33)
+
     def test_nested_evidence(self):
         skill = call("skill", id="react-admin")
         calls = [{"tool": "search", "status": "completed"}]
