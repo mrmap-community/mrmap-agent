@@ -135,7 +135,7 @@ class Smoke(unittest.TestCase):
             self.assertEqual(smoke.code_mode_tools(json.dumps(paths + [extra])), 11)
         for path in native:
             event = execute([{"tool": path[6:], "status": "completed"}])
-            self.assertEqual(smoke.evidence([event], PINS), 32)
+            self.assertEqual(smoke.evidence([event], PINS), 39)
             self.assertEqual(smoke.snapshots([event]), [11])
 
     def test_host_profile_denies_fetch_url(self):
@@ -158,11 +158,41 @@ class Smoke(unittest.TestCase):
         self.assertEqual(smoke.evidence([skill, execute(calls[:1])], PINS), 36)
         for name in ("fetch", "grounded_docs.fetch_url", "github.read", "shell"):
             bad = {"tool": name, "status": "completed"}
-            self.assertEqual(smoke.evidence([skill, execute(calls + [bad])], PINS), 32)
+            self.assertEqual(smoke.evidence([skill, execute(calls + [bad])], PINS),
+                             38 if name == "shell" else 39)
         calls[1]["input"]["targetVersion"] = "wrong"
         self.assertEqual(smoke.evidence([skill, execute(calls)], PINS), 35)
         calls[1]["status"] = "error"
         self.assertEqual(smoke.evidence([skill, execute(calls)], PINS), 33)
+
+    def test_local_reads_are_optional_and_never_supply_evidence(self):
+        for name in ("read", "grep", "glob"):
+            nested = execute([{"tool": name, "status": "completed"}])
+            for event in (call(name), nested):
+                with self.subTest(name=name, event=event):
+                    self.assertEqual(smoke.evidence(self.events[:2] + [event] + self.events[2:], PINS), 0)
+                    self.assertEqual(smoke.evidence(self.events[:-1] + [event], PINS), 36)
+                    self.assertEqual(smoke.evidence([event] + self.events[1:], PINS), 34)
+                    self.assertEqual(smoke.evidence(self.events + [event.replace("completed", "error")], PINS), 33)
+        self.assertEqual(smoke.evidence(self.events + [execute([{"tool": "grep", "status": "error"}])], PINS), 33)
+
+    def test_grep_between_batches_does_not_hide_late_errors(self):
+        docs = [json.loads(line)["part"] for line in self.events[1:]]
+        calls = [dict(part["state"], tool=part["tool"].replace("docs_", "docs.")) for part in docs]
+        # Observed sequence in run 49813056012, using synthetic version pins.
+        events = [call("skill", id="react-admin"), execute(calls[::2]), execute(calls),
+                  call("grep"), execute(calls[:4])]
+        self.assertEqual(smoke.evidence(events, PINS), 0)
+        calls[0]["input"]["targetVersion"] = "wrong"
+        self.assertEqual(smoke.evidence(events + [execute(calls)], PINS), 35)
+
+    def test_unexpected_tools_after_complete_coverage(self):
+        for name, code in (("edit", 37), ("write", 37), ("apply_patch", 37), ("shell", 38),
+                           ("bash", 38), ("webfetch", 32), ("mcp.grep", 32), ("read_file", 32)):
+            with self.subTest(name=name):
+                self.assertEqual(smoke.evidence(self.events + [call(name)], PINS), code)
+                nested = execute([{"tool": name, "status": "completed"}])
+                self.assertEqual(smoke.evidence(self.events + [nested], PINS), 39 if code == 32 else code)
 
     def test_json_evidence(self):
         self.assertEqual(smoke.evidence(self.events, PINS), 0)
@@ -170,7 +200,7 @@ class Smoke(unittest.TestCase):
         self.assertEqual(smoke.evidence([marker], PINS), 34)
         self.assertEqual(smoke.evidence(self.events[:-1], PINS), 36)
         self.assertEqual(smoke.evidence(self.events[1:], PINS), 34)
-        self.assertEqual(smoke.evidence(self.events + [call("bash")], PINS), 32)
+        self.assertEqual(smoke.evidence(self.events + [call("bash")], PINS), 38)
         self.assertEqual(smoke.evidence([self.events[2]], PINS), 35)
         self.assertEqual(smoke.evidence(self.events, dict(PINS, mui="8")), 35)
         self.assertEqual(smoke.evidence([self.events[0].replace("completed", "error")], PINS), 33)

@@ -173,10 +173,15 @@ also run in the same dispatch. The three checks report only exit codes and time:
   mismatch. This check can run even if inventory fails.
 - Integration: after both checks pass, the real model must complete version
   lookup and search for each pin and load the react-admin skill. Codes 31–36
-  mean CLI/event error, unexpected tool, incomplete call, missing/wrong skill,
+  mean CLI/event error, unexpected direct tool, incomplete call, missing/wrong skill,
   version/order mismatch or incomplete coverage. The CLI's structured
   `state.metadata.metadata.toolCalls` records are checked for nested calls.
-  Neither JavaScript source nor prose counts as evidence of a docs call.
+  Completed local `read`, `grep` and `glob` calls are optional at any point.
+  They cannot replace a lookup, a versioned search or the skill. Validation
+  continues through the final event. Codes 37/38/39 flag an edit or write,
+  a shell call, or another unexpected nested call. These are post-run checks,
+  not access grants or preventative controls. Neither JavaScript source nor
+  prose counts as evidence of a docs call.
 
 Timeouts return 40 or 124. Code 41 indicates a probe exception (including
 unexpected JSON, file or transport errors). Diagnose locally without publishing
