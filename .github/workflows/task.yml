@@ -25,6 +25,9 @@ on:
         type: string
         required: true
   workflow_call:
+    secrets:
+      APP_PRIVATE_KEY:
+        required: true
     inputs:
       issue:
         type: number

@@ -25,6 +25,29 @@ class WorkflowSecurity(unittest.TestCase):
                     if step.get('uses', '').startswith('actions/'):
                         self.assertRegex(step['uses'], r'@[0-9a-f]{40}$')
 
+    def test_reusable_task_only_maps_the_protected_environment_secret(self):
+        workflows = ROOT / '.github/workflows'
+        wrapper = yaml.safe_load((workflows / 'agent-work.yml').read_text())
+        task = yaml.safe_load((workflows / 'task.yml').read_text())
+        ci = yaml.safe_load((workflows / 'controller-tests.yml').read_text())
+        self.assertEqual(wrapper[True]['workflow_call']['secrets'],
+                         {'APP_PRIVATE_KEY': {'required': False}})
+        self.assertEqual(wrapper['jobs']['task']['secrets'],
+                         {'APP_PRIVATE_KEY': '${{ secrets.APP_PRIVATE_KEY }}'})
+        self.assertEqual(task[True]['workflow_call']['secrets'],
+                         {'APP_PRIVATE_KEY': {'required': True}})
+        self.assertNotIn('secrets', ci['jobs']['dispatch-input-contract'])
+        trusted = {'prepare', 'refresh', 'publish'}
+        for name, job in task['jobs'].items():
+            with self.subTest(job=name):
+                if name in trusted:
+                    self.assertEqual(job['environment'], 'agent-github')
+                    self.assertEqual(job['runs-on'], 'ubuntu-latest')
+                    self.assertIn('secrets.APP_PRIVATE_KEY', json.dumps(job))
+                else:
+                    self.assertNotIn('environment', job)
+                    self.assertNotIn('secrets.', json.dumps(job))
+
     def test_delegated_jobs_have_no_app_environment_or_token_and_no_plain_prompt(self):
         text = (ROOT / '.github/workflows/task.yml').read_text()
         self.assertNotIn('PROMPT_JSON', text)
