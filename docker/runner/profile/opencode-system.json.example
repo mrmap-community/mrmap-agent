@@ -5,6 +5,11 @@
       "action": "mui-mcp_generateReactCode",
       "resource": "*",
       "effect": "deny"
+    },
+    {
+      "action": "grounded_docs_fetch_url",
+      "resource": "*",
+      "effect": "deny"
     }
   ],
   "policies": [
@@ -36,6 +41,11 @@
     {
       "action": "mcp.use",
       "resource": "mui-mcp",
+      "effect": "deny"
+    },
+    {
+      "action": "tool.use",
+      "resource": "grounded_docs_fetch_url:*",
       "effect": "deny"
     }
   ]
