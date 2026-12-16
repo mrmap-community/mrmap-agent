@@ -169,7 +169,7 @@ jobs:
         env:
           TASK: ${{ needs.prepare.outputs.task }}
           MERGE_HELPER: ${{ runner.temp }}/merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}/merge_conflict.py
-          PROMPT_DIGEST: ${{ needs.prepare.outputs.prompt_digest }}
+          PROMPT_DIGEST: ${{ fromJSON(needs.prepare.outputs.prompt_digest) }}
           PROMPT_ARCHIVE: ${{ runner.temp }}/prompt-${{ github.run_id }}/prompt.cms
           PATCH: ${{ runner.temp }}/mrmap-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}.patch
           AGENT_MODEL: ${{ (fromJSON(needs.prepare.outputs.task).kind == 'ci' || fromJSON(needs.prepare.outputs.task).kind == 'conflict') && (vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL) || (vars.AGENT_BUILD_MODEL || vars.AGENT_MODEL) }}
@@ -601,7 +601,7 @@ jobs:
         env:
           TASK: ${{ needs.refresh.outputs.task }}
           MERGE_HELPER: ${{ runner.temp }}/merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}/merge_conflict.py
-          PROMPT_DIGEST: ${{ needs.prepare.outputs.prompt_digest }}
+          PROMPT_DIGEST: ${{ fromJSON(needs.prepare.outputs.prompt_digest) }}
           PROMPT_ARCHIVE: ${{ runner.temp }}/prompt-${{ github.run_id }}/prompt.cms
           INPUT_DIR: ${{ runner.temp }}/repair-input-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-0
           PATCH: ${{ runner.temp }}/repair-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-0.patch
