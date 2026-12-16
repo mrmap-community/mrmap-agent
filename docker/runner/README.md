@@ -150,8 +150,26 @@ Grounded Docs server is supplied by the host. Context7 and MUI MCP are retired.
 Before a new production rollout, drain workloads, remove any retired server entries
 from local user/system overrides without touching credentials or the Grounded Docs
 server, and apply the additional named denies from the system-policy example.
-Run the `smoke.yml` MCP rollout on every runner: it verifies current lockfile
-versions against the active index and checks the effective catalog. Missing indexed
+Run `smoke.yml` with `mcp_rollout=true` on each runner. Tool diagnostics can
+also run in the same dispatch. The three checks report only exit codes and time:
+
+- Catalog: a temporary loopback Chat Completions endpoint inspects tool names
+  offered by the local OpenCode profile and deliberately returns HTTP 400 before
+  generation. No request is forwarded or logged. Codes 11–15 mean disallowed
+  tool, missing docs tools, missing ORM/Playwright, policy/config drift, or
+  unsupported provider/no tool request respectively. New namespaced built-ins
+  require review. The inventory is a startup snapshot.
+- Docs: the active index is queried directly for pinned Django, MUI and
+  React Admin versions. Codes 20/21/22 mean initialization, version or search
+  mismatch. This check can run even if inventory fails.
+- Integration: after both checks pass, the real model must complete version
+  lookup and search for each pin and load the react-admin skill. Codes 31–36
+  mean CLI/event error, unexpected tool, incomplete call, missing/wrong skill,
+  version/order mismatch or incomplete coverage. Free-form prose cannot pass.
+
+Timeouts return 40 or 124. Code 41 indicates a probe exception (including
+unexpected JSON, file or transport errors). Diagnose locally without publishing
+raw data. Missing indexed
 versions fall back to installed source/tests for ordinary tasks, not another MCP.
 
 MrMap's backend and frontend production-matching toolchains (currently
@@ -196,10 +214,9 @@ or model definitions. Never put secrets into Git or the registrar env file.
 Copy `docker/runner/profile/opencode-system.json.example` to
 `runtime/<profile>/opencode/opencode.json` (merge its rules if that file
 already exists). This OpenCode V2 system config is mounted read-only and
-denies GitHub, Postgres and SonarQube MCP servers plus the MUI Recipes
+denies GitHub, Postgres, SonarQube, Context7 and MUI MCP plus the MUI Recipes
 `generateReactCode` tool. Its explicit tool permission hides the codegen
-tool while the policy denies invocation; keep MUI documentation tools
-enabled. Do not configure `MUI_RECIPES_API_KEY` in delegated profiles.
+tool while the policy denies invocation. Use Grounded Docs for MUI. Do not configure `MUI_RECIPES_API_KEY` in delegated profiles.
 The mounted system directory must be traversable by UID 1001 and the
 secret-free policy and instructions readable (directory 0755, files 0644).
 Verify inside each runner as UID 1001; never relax credential-file modes.
@@ -209,8 +226,7 @@ A matching file is a configuration check, not proof of enforcement.
 These policies are defense in depth, not an OS/network sandbox. Drain the
 pool before changing configuration and validate the actual tool catalog in
 a new smoke session. Apply equivalent rules to any remaining legacy workers.
-The smoke marker is an agent-reported integration check, not an independent
-security attestation. Persistent workers share the runner account, local
+Smoke checks are integration evidence, not an independent security attestation. Persistent workers share the runner account, local
 session/cache state and inference credentials between jobs on that worker.
 Use only trusted, maintainer-approved tasks and controlled workflow access;
 do not schedule untrusted PR workflows or treat the worker as an adversarial

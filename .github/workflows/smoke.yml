@@ -16,7 +16,7 @@ on:
         type: string
         default: default
       mcp_rollout:
-        description: Test documentation MCPs and skills
+        description: Check MCP catalog, pinned documentation and LLM tool calls
         type: boolean
         default: false
       pool:
@@ -264,34 +264,18 @@ jobs:
           printf "Phase runner-4: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
           exit "$phase_status"
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        if: inputs.mcp_rollout && !inputs.tool_diagnostics
+        if: inputs.mcp_rollout
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Test delegated MCP session
-        if: inputs.mcp_rollout && !inputs.tool_diagnostics
-        env:
-          AGENT_MODEL: ${{ inputs.model_role == 'repair' && (vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL) || (vars.AGENT_BUILD_MODEL || vars.AGENT_MODEL) }}
-          MODEL_ROLE: ${{ inputs.model_role }}
+      - name: Prepare isolated MCP checks
+        id: mcp
+        if: inputs.mcp_rollout
+        shell: bash
         run: |
-          set +e
-          umask 077
-          phase_log=$(mktemp "$RUNNER_TEMP/private-phase.XXXXXXXX")
-          trap 'rm -f -- "$phase_log"' EXIT
-          phase_started=$SECONDS
-          (
-          set -e
           set -euo pipefail
-          # Runner-local profile overrides repository defaults; legacy runners keep defaults.
-          if [[ "$MODEL_ROLE" == repair ]]; then
-            AGENT_MODEL="${MRMAP_RUNNER_REPAIR_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
-            : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
-            echo 'Runner model configured.'
-          else
-            AGENT_MODEL="${MRMAP_RUNNER_BUILD_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
-            : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
-            echo 'Runner model configured.'
-          fi
+          umask 077
+          exec >/dev/null 2>&1
           node --version
           npm --version
           if gh auth token >/dev/null 2>&1; then
@@ -303,54 +287,94 @@ jobs:
             exit 1
           fi
           work=$(mktemp -d "$RUNNER_TEMP/mcp-rollout.XXXXXXXX")
-          trap 'rm -rf -- "$work"' EXIT
+          printf 'work=%s\n' "$work" >> "$GITHUB_OUTPUT"
+          git init -q "$work/controller"
+          git -C "$work/controller" fetch --no-tags --depth=1 https://github.com/mrmap-community/mrmap-agent.git "$GITHUB_SHA"
+          git -C "$work/controller" show "$GITHUB_SHA:automation/mcp_smoke.py" > "$work/check.py"
           git init -q "$work/repo"
           cd "$work/repo"
           git fetch --no-tags --depth=1 https://github.com/mrmap-community/mrmap.git refs/heads/develop
           git checkout --detach FETCH_HEAD
           jq '.mcp.servers = ((.mcp.servers // {}) | with_entries(select(.key == "orm-lens" or .key == "playwright")))' opencode.json > "$work/opencode.json"
-          export OPENCODE_CONFIG="$work/opencode.json"
-          # Validate the actual active index, not just the model's description of it.
-          python3 - <<'PY'
-          import json, urllib.request, re
-          from pathlib import Path
-          lock = json.loads(Path("frontend/package-lock.json").read_text())["packages"]
-          django = re.search(r"^Django==(\S+)$", Path("backend/.requirements/base.txt").read_text(), re.M)[1]
-          mui = lock["node_modules/@mui/material"]["version"]
-          ra = lock["node_modules/react-admin"]["version"]
-          url = "http://grounded-docs:6280/mcp"
-          headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
-          def rpc(method, params, id=1):
-              body = {"jsonrpc": "2.0", "method": method, "params": params}
-              if id is not None:
-                  body["id"] = id
-              with urllib.request.urlopen(urllib.request.Request(url, json.dumps(body).encode(), headers), timeout=30) as response:
-                  if response.headers.get("Mcp-Session-Id"):
-                      headers["Mcp-Session-Id"] = response.headers["Mcp-Session-Id"]
-                  raw = response.read().decode()
-              if not raw:
-                  return {}
-              return json.loads(raw if raw.lstrip().startswith("{") else next(x[6:] for x in raw.splitlines() if x.startswith("data: ")))
-          assert "result" in rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "runner-smoke", "version": "1"}})
-          rpc("notifications/initialized", {}, None)
-          for library, version, query, expected in (("django", django, "transaction commit callback", "on_commit"),
-                                                    ("mui", mui, "customize component theme style overrides", "styleOverrides"),
-                                                    ("react-admin", ra, "authorization resource action", "canAccess")):
-              result = rpc("tools/call", {"name": "find_version", "arguments": {"library": library, "targetVersion": version}})["result"]
-              assert not result.get("isError") and result["content"][0]["text"] == f"Best match: {version}."
-              result = rpc("tools/call", {"name": "search_docs", "arguments": {"library": library, "version": version, "query": query, "limit": 5}})["result"]
-              assert not result.get("isError") and expected.lower() in json.dumps(result["content"]).lower()
-          PY
-          marker=$(cat /proc/sys/kernel/random/uuid)
-          echo "::stop-commands::$marker"
-          env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --model "$AGENT_MODEL" 'Do not edit files, run shell commands, use memory, or invoke prohibited tools. Enumerate the tool catalog after all MCP servers have loaded. The only permitted MCP servers are grounded_docs, playwright and orm-lens. Verify that every other MCP server and grounded_docs.fetch_url are absent or denied, without invoking them. Resolve exact installed versions with grounded_docs.find_version, use grounded_docs.search_docs only for exact versions, and load the react-admin skill. Recheck the catalog for late updates. Print MCP_ROLLOUT_OK on its own line only if the permitted catalog and skill are verified. No Context7 or MUI MCP. If the catalog cannot be inspected or any prohibited tool is visible, report that limitation and do not print the marker.' 2>&1 | tee "$work/smoke.log"
-          echo "::$marker::"
-          grep -Eq '^MCP_ROLLOUT_OK[[:space:]]*$' "$work/smoke.log"
-          ) > "$phase_log" 2>&1
-          phase_status=$?
-          rm -f -- "$phase_log"
-          printf "Phase runner-5: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
-          exit "$phase_status"
+          cp --remove-destination "$work/opencode.json" opencode.json
+      - name: Inspect MCP tools offered to the model
+        id: catalog
+        if: ${{ inputs.mcp_rollout }}
+        shell: bash
+        env:
+          AGENT_MODEL: ${{ inputs.model_role == 'repair' && (vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL) || (vars.AGENT_BUILD_MODEL || vars.AGENT_MODEL) }}
+          MODEL_ROLE: ${{ inputs.model_role }}
+          WORK: ${{ steps.mcp.outputs.work }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$WORK/repo"
+          export OPENCODE_CONFIG="$WORK/opencode.json"
+          if [[ "$MODEL_ROLE" == repair ]]; then
+            AGENT_MODEL="${MRMAP_RUNNER_REPAIR_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
+            : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
+          else
+            AGENT_MODEL="${MRMAP_RUNNER_BUILD_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
+            : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
+          fi
+          export AGENT_MODEL
+          unset GH_TOKEN GITHUB_TOKEN ACTIONS_RUNTIME_TOKEN ACTIONS_RESULTS_URL ACTIONS_CACHE_URL
+          unset GITHUB_OUTPUT GITHUB_ENV GITHUB_STEP_SUMMARY GITHUB_PATH GITHUB_STATE
+          status=0
+          timeout --kill-after=10s 3m python3 -I "$WORK/check.py" catalog >/dev/null 2>&1 || status=$?
+          printf 'MCP catalog exit=%s elapsed=%ss\n' "$status" "$SECONDS"
+          exit "$status"
+      - name: Verify exact Grounded Docs versions and search results
+        id: docs
+        if: ${{ !cancelled() && inputs.mcp_rollout && steps.mcp.outcome == 'success' }}
+        shell: bash
+        env:
+          WORK: ${{ steps.mcp.outputs.work }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$WORK/repo"
+          export OPENCODE_CONFIG="$WORK/opencode.json"
+          unset GH_TOKEN GITHUB_TOKEN ACTIONS_RUNTIME_TOKEN ACTIONS_RESULTS_URL ACTIONS_CACHE_URL
+          unset GITHUB_OUTPUT GITHUB_ENV GITHUB_STEP_SUMMARY GITHUB_PATH GITHUB_STATE
+          status=0
+          timeout --kill-after=10s 5m python3 -I "$WORK/check.py" docs >/dev/null 2>&1 || status=$?
+          printf 'MCP docs exit=%s elapsed=%ss\n' "$status" "$SECONDS"
+          exit "$status"
+      - name: Verify LLM documentation calls and React Admin skill
+        id: integration
+        if: ${{ success() && inputs.mcp_rollout && steps.catalog.outcome == 'success' && steps.docs.outcome == 'success' }}
+        shell: bash
+        env:
+          AGENT_MODEL: ${{ inputs.model_role == 'repair' && (vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL) || (vars.AGENT_BUILD_MODEL || vars.AGENT_MODEL) }}
+          MODEL_ROLE: ${{ inputs.model_role }}
+          WORK: ${{ steps.mcp.outputs.work }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$WORK/repo"
+          export OPENCODE_CONFIG="$WORK/opencode.json"
+          if [[ "$MODEL_ROLE" == repair ]]; then
+            AGENT_MODEL="${MRMAP_RUNNER_REPAIR_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
+            : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
+          else
+            AGENT_MODEL="${MRMAP_RUNNER_BUILD_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
+            : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
+          fi
+          export AGENT_MODEL
+          unset GH_TOKEN GITHUB_TOKEN ACTIONS_RUNTIME_TOKEN ACTIONS_RESULTS_URL ACTIONS_CACHE_URL
+          unset GITHUB_OUTPUT GITHUB_ENV GITHUB_STEP_SUMMARY GITHUB_PATH GITHUB_STATE
+          status=0
+          timeout --kill-after=10s 11m python3 -I "$WORK/check.py" integration >/dev/null 2>&1 || status=$?
+          printf 'MCP integration exit=%s elapsed=%ss\n' "$status" "$SECONDS"
+          exit "$status"
+      - name: Remove MCP workspace
+        if: ${{ always() && inputs.mcp_rollout && steps.mcp.outputs.work != '' }}
+        env:
+          WORK: ${{ steps.mcp.outputs.work }}
+        run: |
+          [[ "$WORK" == "$RUNNER_TEMP"/mcp-rollout.???????? ]] || exit 1
+          rm -rf -- "$WORK"
   development:
     needs: admission
     if: inputs.development_load && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
