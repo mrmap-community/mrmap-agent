@@ -176,6 +176,10 @@ also run in the same dispatch. The three checks report only exit codes and time:
   mean CLI/event error, unexpected direct tool, incomplete call, missing/wrong skill,
   version/order mismatch or incomplete coverage. The CLI's structured
   `state.metadata.metadata.toolCalls` records are checked for nested calls.
+  Only the first completed execute after skill loading and before any lookup
+  may report an unknown tool or unexpected-token syntax error with an explicit
+  empty call list. It contributes no evidence. All pinned lookups and searches
+  must still succeed. Repeated errors and failed nested calls fail the check.
   Completed local `read`, `grep` and `glob` calls are optional at any point.
   They cannot replace a lookup, a versioned search or the skill. Validation
   continues through the final event. Codes 37/38/39 flag an edit or write,

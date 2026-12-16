@@ -278,10 +278,23 @@ def catalog():
         return statuses[-1]
 
 
+def initial_code_error(state):
+    """Recognize only pre-call diagnostics. Never count output as docs evidence."""
+    output = state.get("output")
+    if not isinstance(output, str):
+        return False
+    if re.search(r"denied|forbidden|permission|timeout|timed out|cancelled|blocked", output, re.I):
+        return False
+    return bool(re.match(
+        r"^\s*(?:Error:\s*)?(?:Unknown tool\b|SyntaxError:\s*Unexpected token\b)",
+        output, re.I))
+
+
 def evidence(lines, pins):
     found = set()
     searched = set()
     skill = False
+    first_execute = True
     for line in lines:
         if not line.strip():
             continue
@@ -303,6 +316,11 @@ def evidence(lines, pins):
         if part["tool"] == "execute":
             meta = nested_metadata(state)
             calls = meta.get("toolCalls")
+            initial = first_execute
+            first_execute = False
+            if (initial and skill and not found and meta.get("error") is True
+                    and calls == [] and initial_code_error(state)):
+                continue
             if meta.get("error") or not isinstance(calls, list) or not calls:
                 return 33
         else:
