@@ -217,8 +217,9 @@ anonymous runner volumes. A registrar instance per project intentionally
 keeps lifecycle operations independent; the same dedicated App key may be
 mounted into each registrar, never the workers.
 
-For each profile copy the three example files from docker/runner/profile/
-into runtime/<profile>/ (remove the .example suffix), and create its
+For each profile copy `compose.env.example`, `runner.env.example` and
+`opencode-user.json.example` from `docker/runner/profile/` into
+`runtime/<profile>/` (remove the `.example` suffix), and create its
 opencode/ system config directory containing the reviewed common instructions
 and security settings. Set the profile name, config directory, image digest
 and registrar IDs in compose.env; set LLM_BASE_URL, exact served model ID,
@@ -282,6 +283,33 @@ Before enabling each profile, validate the actual endpoint /v1/models,
 tools capability, selected model and limits in OpenCode, and run a real
 isolated LLM/MCP smoke. The template is not proof every endpoint supports
 tool calls or the configured context length.
+
+### Optional reasoning profile
+
+For an OpenAI-compatible endpoint that accepts `reasoning_effort`, use
+[the reasoning example](profile/opencode-user-reasoning.json.example) as
+`runtime/<profile>/opencode-user.json` in place of the generic example.
+For an existing deployment, merge the relevant settings and preserve local
+instructions and security policies. Keep the system config described above.
+
+All four aliases use the same served model. Set these selectors in the
+profile's local `runner.env` so repair jobs use their own limits:
+
+```dotenv
+MRMAP_RUNNER_MODEL=local/build
+MRMAP_RUNNER_BUILD_MODEL=local/build
+MRMAP_RUNNER_REPAIR_MODEL=local/repair
+```
+
+OpenCode selects the compaction and explore aliases via `agents`. The
+example sets `body.reasoning_effort` to `medium` for build and repair and
+`low` for compaction and explore. It leaves sampling to the endpoint.
+Adjust token limits to the served model before use.
+
+With OpenCode 2.5.1, a local mock received the expected effort for each
+explicitly selected alias. Verify backend support separately. Keep the
+endpoint, model ID and scoped key in the local environment. Avoid posting
+debug dumps, authorization headers or request bodies.
 
 ## Isolated eight-worker development benchmark
 
