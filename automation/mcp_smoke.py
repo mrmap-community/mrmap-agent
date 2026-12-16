@@ -311,11 +311,18 @@ def evidence(lines, pins):
             if call.get("status") != "completed":
                 return 33
             name = call["tool"]
+            # Optional local reads never satisfy any skill or documentation check.
+            if name in ("read", "grep", "glob"):
+                continue
             if name == "search" and part["tool"] == "execute":
                 continue
             if name not in ("grounded_docs.find_version", "grounded_docs.search_docs",
                             "grounded_docs_find_version", "grounded_docs_search_docs"):
-                return 32
+                if name in ("write", "edit", "apply_patch", "multi_edit"):
+                    return 37
+                if name in ("shell", "bash"):
+                    return 38
+                return 39 if part["tool"] == "execute" else 32
             args = call.get("input") or {}
             lib = args.get("library")
             if lib not in pins:
@@ -341,7 +348,8 @@ def integration():
         + " await tools.grounded_docs.find_version({library, targetVersion}) with the supplied pin, "
         "then await tools.grounded_docs.search_docs({library, version, query}) with the same pin "
         "and a relevant query. If necessary use search({namespace: 'grounded_docs'}) for discovery. "
-        "Only use these tools. Do not edit files. Finish after these calls."
+        "Optional local checks may use read, grep or glob in the checkout. "
+        "Use no other tools. Do not edit files. Finish once all three searches succeed."
     )
     result = run_model(prompt, os.environ)
     if result.returncode:
