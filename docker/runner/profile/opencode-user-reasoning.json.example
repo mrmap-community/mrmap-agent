@@ -1,0 +1,118 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "local/build",
+  "providers": {
+    "local": {
+      "name": "Local inference",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "{env:LLM_BASE_URL}",
+        "apiKey": "{env:LLM_API_KEY}",
+        "timeout": 600000
+      },
+      "models": {
+        "build": {
+          "modelID": "{env:LLM_MODEL_ID}",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 131072,
+            "input": 114688,
+            "output": 16384
+          },
+          "body": {
+            "reasoning_effort": "medium"
+          }
+        },
+        "repair": {
+          "modelID": "{env:LLM_MODEL_ID}",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 65536,
+            "input": 57344,
+            "output": 8192
+          },
+          "body": {
+            "reasoning_effort": "medium"
+          }
+        },
+        "compaction": {
+          "modelID": "{env:LLM_MODEL_ID}",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 212992,
+            "input": 196608,
+            "output": 16384
+          },
+          "body": {
+            "reasoning_effort": "low"
+          }
+        },
+        "explore": {
+          "modelID": "{env:LLM_MODEL_ID}",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 131072,
+            "input": 114688,
+            "output": 16384
+          },
+          "body": {
+            "reasoning_effort": "low"
+          }
+        }
+      }
+    }
+  },
+  "agents": {
+    "compaction": {
+      "model": "local/compaction"
+    },
+    "explore": {
+      "model": "local/explore"
+    }
+  },
+  "compaction": {
+    "auto": true,
+    "keep": {
+      "tokens": 15000
+    },
+    "buffer": "40%"
+  },
+  "tool_output": {
+    "max_lines": 500,
+    "max_bytes": 20480
+  },
+  "snapshots": false,
+  "update": "disable"
+}
