@@ -321,9 +321,9 @@ jobs:
             test ! -S /var/run/docker.sock
             jq -e 'any(.permissions[]?; .action == "mui-mcp_generateReactCode" and .resource == "*" and .effect == "deny") and ([.policies[]? | select(.action == "mcp.use" and .effect == "deny") | .resource] | contains(["github", "postgres", "sonarqube"])) and any(.policies[]?; .action == "tool.use" and .resource == "mui-mcp_generateReactCode:*" and .effect == "deny")' /etc/opencode/opencode.json >/dev/null
           fi
-          # Exclude credential-bearing project MCPs from delegated sessions.
+          # Allow only the two non-documentation project MCPs; Grounded Docs is host-managed.
           if [[ -f opencode.json ]]; then
-            jq 'del(.mcp.servers.github, .mcp.servers.postgres, .mcp.servers.sonarqube)' opencode.json > "$work/opencode.json"
+            jq '.mcp.servers = ((.mcp.servers // {}) | with_entries(select(.key == "orm-lens" or .key == "playwright")))' opencode.json > "$work/opencode.json"
             export OPENCODE_CONFIG="$work/opencode.json"
           fi
           AGENT_MODEL="${MRMAP_RUNNER_REPAIR_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"

@@ -142,10 +142,17 @@ The runner is a development/analysis worker, not a second application stack.
 It includes Git, gh (unauthenticated), Bash, curl, jq, ripgrep, standard
 filesystem/process/archive tools, Python 3 with pip/venv, PyYAML/lxml, Node/npm/npx,
 gettext, make, shellcheck, the pinned ORM Lens MCP virtualenv at
-~/.venvs/orm-lens, pinned MUI and Playwright MCP packages and Chromium with
+~/.venvs/orm-lens, the pinned Playwright MCP package and Chromium with
 its OS dependencies. Browser files are shared through immutable image layers;
-the MCP defaults to Chromium via PLAYWRIGHT_MCP_BROWSER. Remote Context7 and
-project skills remain project/config driven and need the actual deployment smoke.
+the MCP defaults to Chromium via PLAYWRIGHT_MCP_BROWSER. The delegated project
+MCP allowlist contains only ORM Lens and Playwright; the read-only, exact-version
+Grounded Docs server is supplied by the host. Context7 and MUI MCP are retired.
+Before a new production rollout, drain workloads, remove any retired server entries
+from local user/system overrides without touching credentials or the Grounded Docs
+server, and apply the additional named denies from the system-policy example.
+Run the `smoke.yml` MCP rollout on every runner: it verifies current lockfile
+versions against the active index and checks the effective catalog. Missing indexed
+versions fall back to installed source/tests for ordinary tasks, not another MCP.
 
 MrMap's backend and frontend production-matching toolchains (currently
 Python 3.15/Alpine with GDAL/GEOS/PostGIS and Node 26/Alpine) and full Django,

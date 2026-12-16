@@ -27,6 +27,16 @@
       "action": "tool.use",
       "resource": "mui-mcp_generateReactCode:*",
       "effect": "deny"
+    },
+    {
+      "action": "mcp.use",
+      "resource": "context7",
+      "effect": "deny"
+    },
+    {
+      "action": "mcp.use",
+      "resource": "mui-mcp",
+      "effect": "deny"
     }
   ]
 }

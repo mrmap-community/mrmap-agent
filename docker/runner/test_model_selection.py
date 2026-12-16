@@ -37,7 +37,13 @@ class ModelSelectionTests(unittest.TestCase):
             self.assertEqual(text.count('test ! -w /etc/opencode/opencode.json'), count)
             self.assertEqual(text.count('test ! -S /var/run/docker.sock'), count)
             self.assertEqual(text.count('Refusing delegated execution with a MUI code-generation credential.'), count)
-            self.assertEqual(text.count('del(.mcp.servers.github, .mcp.servers.postgres, .mcp.servers.sonarqube)'), count)
+            self.assertEqual(
+                text.count(
+                    'jq \'.mcp.servers = ((.mcp.servers // {}) | '
+                    'with_entries(select(.key == "orm-lens" or .key == "playwright")))\' '
+                    'opencode.json > "$work/opencode.json"'
+                ), count
+            )
             self.assertEqual(text.count('mui-mcp_generateReactCode:*'), count)
 
 

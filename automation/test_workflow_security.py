@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -47,6 +48,35 @@ class WorkflowSecurity(unittest.TestCase):
                 else:
                     self.assertNotIn('environment', job)
                     self.assertNotIn('secrets.', json.dumps(job))
+
+    def test_all_delegated_project_mcp_configs_use_a_positive_allowlist(self):
+        workflows = ROOT / '.github/workflows'
+        fixture = {'mcp': {'timeout': {'startup': 90000},
+                           'servers': {name: {'type': 'local'} for name in
+                                       ('orm-lens', 'playwright', 'context7', 'mui-mcp',
+                                        'github', 'postgres', 'sonarqube', 'unknown',
+                                        'grounded_docs')}},
+                   'other': {'setting': True}}
+        count = 0
+        for filename in ('task.yml', 'preflight.yml', 'smoke.yml'):
+            for line in (workflows / filename).read_text().splitlines():
+                if 'opencode.json > "$work/opencode.json"' not in line:
+                    continue
+                count += 1
+                command = shlex.split(line.strip())
+                self.assertEqual(command[0], 'jq')
+                result = subprocess.run(['jq', command[1]], input=json.dumps(fixture),
+                                        text=True, capture_output=True, check=True)
+                self.assertEqual(json.loads(result.stdout),
+                                 {'mcp': {'timeout': {'startup': 90000},
+                                          'servers': {'orm-lens': {'type': 'local'},
+                                                      'playwright': {'type': 'local'}}},
+                                  'other': {'setting': True}})
+        self.assertEqual(count, 5)
+        profile = json.loads((ROOT / 'docker/runner/profile/opencode-system.json.example').read_text())
+        denied = {rule['resource'] for rule in profile['policies']
+                  if rule['action'] == 'mcp.use' and rule['effect'] == 'deny'}
+        self.assertTrue({'context7', 'mui-mcp', 'github', 'postgres', 'sonarqube'} <= denied)
 
     def test_delegated_jobs_have_no_app_environment_or_token_and_no_plain_prompt(self):
         text = (ROOT / '.github/workflows/task.yml').read_text()
