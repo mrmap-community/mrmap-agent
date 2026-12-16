@@ -124,6 +124,28 @@ class Smoke(unittest.TestCase):
         self.assertEqual(smoke.snapshots([execute([], "not a catalog")]), [17])
         self.assertEqual(smoke.snapshots([execute([], json.dumps(PATHS), error=True)]), [17])
 
+    def test_native_automation_inventory_is_not_invocation_permission(self):
+        native = ["tools.automation." + name for name in
+                  ("create", "delete", "list", "pause", "resume")]
+        paths = native + PATHS
+        self.assertEqual(smoke.code_mode_tools(json.dumps(paths)), 0)
+        self.assertEqual(smoke.code_mode_tools(json.dumps(native)), 12)
+        for extra in ("tools.automation.run", "tools.automation.list.extra",
+                      "tools.grounded_docs.fetch_url", "tools.unknown.lookup"):
+            self.assertEqual(smoke.code_mode_tools(json.dumps(paths + [extra])), 11)
+        for path in native:
+            event = execute([{"tool": path[6:], "status": "completed"}])
+            self.assertEqual(smoke.evidence([event], PINS), 32)
+            self.assertEqual(smoke.snapshots([event]), [11])
+
+    def test_host_profile_denies_fetch_url(self):
+        root = Path(__file__).resolve().parents[1]
+        profile = json.loads((root / "docker/runner/profile/opencode-system.json.example").read_text())
+        self.assertIn({"action": "grounded_docs_fetch_url", "resource": "*", "effect": "deny"},
+                      profile["permissions"])
+        self.assertIn({"action": "tool.use", "resource": "grounded_docs_fetch_url:*", "effect": "deny"},
+                      profile["policies"])
+
     def test_nested_evidence(self):
         skill = call("skill", id="react-admin")
         calls = [{"tool": "search", "status": "completed"}]

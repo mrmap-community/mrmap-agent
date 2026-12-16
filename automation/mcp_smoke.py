@@ -106,6 +106,14 @@ throw new Error("Incomplete inventory");
 """.strip()
 
 
+# OpenCode 2.5.1 registers these itself (core/src/tool/plugin/automation.ts).
+# Recognition in search results never authorizes invocation in either probe.
+AUTOMATION_BUILTINS = frozenset({
+    "tools.automation.create", "tools.automation.delete", "tools.automation.list",
+    "tools.automation.pause", "tools.automation.resume",
+})
+
+
 def code_mode_tools(output):
     paths = json.loads(output)
     if not isinstance(paths, list):
@@ -117,7 +125,7 @@ def code_mode_tools(output):
         if not re.fullmatch(r'tools(?:\.[A-Za-z0-9_-]+)+', path):
             raise ValueError("Invalid tool path")
         parts = path.split(".")[1:]
-        if len(parts) == 1 or parts[0] == "opencode":
+        if len(parts) == 1 or parts[0] == "opencode" or path in AUTOMATION_BUILTINS:
             # Built-in session utilities, not delegated MCP servers.
             continue
         if len(parts) != 2 or parts[0] not in {"grounded_docs", "orm-lens", "orm_lens", "playwright"}:

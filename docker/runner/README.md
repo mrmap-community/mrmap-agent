@@ -150,6 +150,12 @@ Grounded Docs server is supplied by the host. Context7 and MUI MCP are retired.
 Before a new production rollout, drain workloads, remove any retired server entries
 from local user/system overrides without touching credentials or the Grounded Docs
 server, and apply the additional named denies from the system-policy example.
+Merge both `grounded_docs_fetch_url` denies from the example into the mounted
+system profile (permission plus tool policy). Do not replace credentials or the
+Grounded Docs server entry. Updating this repository alone cannot update a bind
+mount. A connected server can still advertise six tools, but the model-facing
+catalog must exclude `fetch_url`. The five native OpenCode 2.5.1 automation
+entries are recognized only in inventory. Calling them fails the smoke check.
 Run `smoke.yml` with `mcp_rollout=true` on each runner. Tool diagnostics can
 also run in the same dispatch. The three checks report only exit codes and time:
 
