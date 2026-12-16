@@ -7,19 +7,23 @@ permissions: {}
 
 jobs:
   test:
+    if: github.repository == 'mrmap-community/mrmap-agent' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: agent-github
     timeout-minutes: 5
 
     steps:
       - name: Generate GitHub App token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         id: app-token
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: mrmap-community
           repositories: mrmap
+          permission-contents: read
+          permission-issues: read
+          permission-pull-requests: read
 
       - name: Check repository access
         env:

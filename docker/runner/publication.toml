@@ -1,0 +1,20 @@
+title = "MrMap publication policy"
+[extend]
+useDefault = true
+
+[[rules]]
+id = "authorization-header"
+description = "Authorization values are never public diagnostics"
+regex = '''(?i)authorization\s*[:=]\s*["']?(?:bearer|basic)\s+([a-z0-9+/_.=-]{8,})'''
+secretGroup = 1
+
+[[rules]]
+id = "internal-endpoint"
+description = "Local service URLs require private diagnostics"
+regex = '''https?://(?:localhost|127\.[0-9.]+|10\.[0-9.]+|192\.168\.[0-9.]+|172\.(?:1[6-9]|2[0-9]|3[01])\.[0-9.]+|[a-z0-9.-]+\.(?:internal|local))(?::[0-9]+)?(?:/[^\s"']*)?'''
+
+[[rules]]
+id = "credential-assignment"
+description = "Credential assignments in patches and logs"
+regex = '''(?i)(?:api[_-]?key|access[_-]?token|client[_-]?secret|password|private[_-]?key)\s*["']?\s*[:=]\s*["']?([a-z0-9_+/=.-]{16,})'''
+secretGroup = 1

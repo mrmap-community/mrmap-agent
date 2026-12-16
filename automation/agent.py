@@ -258,6 +258,25 @@ def sonar_diagnostics(run_id):
     return ''
 
 
+def authorized_approval(n):
+    """Only a current write-capable collaborator may approve local inference.
+
+    GitHub enforces label mutation permissions too; timeline verification also
+    fails closed for historical labels applied by integrations or former users.
+    Comments and issue text never grant execution authorization.
+    """
+    events = api(query(f'issues/{n}/events', per_page=100), pages=True)
+    approvals = [event for event in events if event.get('event') in {'labeled', 'unlabeled'}
+                 and event.get('label', {}).get('name') == APPROVED]
+    if not approvals or approvals[-1]['event'] != 'labeled':
+        return False
+    actor = approvals[-1].get('actor', {}).get('login', '')
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?', actor):
+        return False
+    permission = api(f'collaborators/{quote(actor, safe="")}/permission', missing=True)
+    return bool(permission and permission.get('permission') in {'write', 'maintain', 'admin'})
+
+
 def candidate(n, context=False):
     def skip(reason):
         print(f'Skipping #{n}: {reason}', flush=True)
@@ -266,6 +285,8 @@ def candidate(n, context=False):
     issue = api(f'issues/{n}')
     if not valid_issue(issue):
         return skip('issue not approved/open or paused')
+    if not authorized_approval(n):
+        return skip('approval actor is not an authorized collaborator')
     blockers = api(query(f'issues/{n}/dependencies/blocked_by'), pages=True)
     if any(b['state'] != 'closed' for b in blockers):
         return skip('open dependency')
@@ -589,6 +610,26 @@ def admission_allowed(task):
     return True
 
 
+def validate_recovery_source(run, attempt, issue):
+    if not re.fullmatch(r'[1-9][0-9]*', run) or not re.fullmatch(r'[1-9][0-9]*', attempt):
+        raise ValueError('Invalid recovery identity')
+    prefix = '/repos/mrmap-community/mrmap-agent/'
+    token = os.environ['CONTROLLER_TOKEN']
+    source = api(prefix + f'actions/runs/{run}/attempts/{attempt}', token=token)
+    if not (source.get('repository', {}).get('full_name') == 'mrmap-community/mrmap-agent'
+            and source.get('head_repository', {}).get('full_name') == 'mrmap-community/mrmap-agent'
+            and source.get('head_branch') == 'main'
+            and source.get('path') in {'.github/workflows/task.yml', '.github/workflows/agent-work.yml'}
+            and source.get('event') in {'workflow_dispatch', 'repository_dispatch', 'schedule', 'workflow_run'}
+            and source.get('status') == 'completed' and source.get('run_attempt') == int(attempt)):
+        raise ValueError('Untrusted recovery source')
+    listing = api(prefix + f'actions/runs/{run}/artifacts?per_page=100', token=token)
+    expected = f'patch-{run}-{attempt}-{issue}'
+    found = [a for a in listing.get('artifacts', []) if a.get('name') == expected and not a.get('expired')]
+    if len(found) != 1 or found[0].get('workflow_run', {}).get('id') != int(run):
+        raise ValueError('Recovery artifact absent or ambiguous')
+
+
 def prepare(n):
     result = candidate(n, context=True)
     if result is None:
@@ -599,7 +640,11 @@ def prepare(n):
         output('task', None)
         return
     output('task', task)
-    output('prompt', prompt)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'docker/runner'))
+    from prompt_transport import encrypt
+    destination = Path(os.environ['RUNNER_TEMP']) / 'prompt.cms'
+    digest = encrypt(prompt, destination, os.environ['AGENT_PROMPT_CERT'])
+    output('prompt_digest', digest)
     print(f"Prepared {task['kind']} for #{n}")
 
 
@@ -623,7 +668,8 @@ def refresh():
 
 def git(*args, cwd=None, capture=False):
     return subprocess.run(['git', '-c', 'core.hooksPath=/dev/null', *args], cwd=cwd,
-                          check=True, stdout=subprocess.PIPE if capture else None).stdout
+                          check=True, stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).stdout
 
 
 def forbidden(path):
@@ -633,7 +679,19 @@ def forbidden(path):
 
 def pause(n, reason):
     api(f'issues/{n}/labels', {'labels': [PAUSED]})
-    print(f'Paused #{n}: {reason}. Review the private Actions log; remove {PAUSED!r} and manually dispatch the issue to retry an unchanged candidate.')
+    print(f'Paused #{n}: {reason}. Review the safe Actions status; remove {PAUSED!r} and manually dispatch the issue to retry an unchanged candidate.')
+
+
+def scan_for_publication(patch, base_sha):
+    from importlib.util import module_from_spec, spec_from_file_location
+    policy = Path(__file__).resolve().parents[1] / 'docker/runner/publication.py'
+    spec = spec_from_file_location('publication', policy)
+    gate = module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    with tempfile.TemporaryDirectory() as scanner_dir:
+        binary = Path(scanner_dir) / 'gitleaks'
+        gate.install(binary)
+        gate.scan([patch], binary, base_sha)
 
 
 def publish():
@@ -663,6 +721,11 @@ def publish():
     if not patch.is_file() or not 0 < patch.stat().st_size <= 5_000_000:
         pause(n, 'Missing, empty or oversized patch')
         return
+    try:
+        scan_for_publication(patch, task['sha'])
+    except Exception:
+        pause(n, 'Publication secret scan failed')
+        return
     with tempfile.TemporaryDirectory() as work:
         try:
             if task['kind'] == 'conflict':
@@ -685,7 +748,7 @@ def publish():
             if tree != os.getenv('VALIDATED_TREE'):
                 raise ValueError('Candidate tree differs from the preflight-tested tree')
         except (subprocess.CalledProcessError, ValueError) as exc:
-            pause(n, f'Patch or merge validation failed: {exc}')
+            pause(n, 'Patch or merge validation failed')
             return
         git('config', 'user.name', 'MrMap OpenCode', cwd=work)
         git('config', 'user.email', 'mrmap-opencode@users.noreply.github.com', cwd=work)

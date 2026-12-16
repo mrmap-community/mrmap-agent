@@ -12,7 +12,7 @@ http-semantics|9110|https://www.rfc-editor.org/rfc/rfc9110.txt|conditional reque
 atom|4287|https://www.rfc-editor.org/rfc/rfc4287.txt|entry identifier|atom:id
 dcat|3|https://www.w3.org/TR/2024/REC-vocab-dcat-3-20240822/|dataset distribution|dcat:Distribution
 ogc-wfs-schema|2.0|https://schemas.opengis.net/wfs/2.0/wfs.xsd|GetFeature|GetFeature
-ogc-wms-schema|1.3.0|https://schemas.opengis.net/wms/1.3.0/capabilities_1_3_0.xsd|WMS capabilities|WMS_Capabilities
+ogc-wms-schema|1.3.0|https://schemas.opengis.net/wms/1.3.0/capabilities_1_3_0.xsd|WMS capabilities|WMS\\*_Capabilities
 ogc-filter-schema|2.0|https://schemas.opengis.net/filter/2.0/filter.xsd|Filter|Filter
 ogc-gml-schema|3.2.1|https://schemas.opengis.net/gml/3.2.1/geometryBasic0d1d.xsd|Point coordinate position|Point
 ogc-ows-schema|1.1.0|https://schemas.opengis.net/ows/1.1.0/owsCommon.xsd|OWS common schema|ows

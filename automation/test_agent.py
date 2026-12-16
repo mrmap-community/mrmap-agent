@@ -32,6 +32,8 @@ class TaskSelection(unittest.TestCase):
     def api(self, path, *args, **kwargs):
         path = path.split('?')[0]
         if path == 'issues/7': return self.issue
+        if path == 'issues/7/events': return [{'event': 'labeled', 'label': {'name': agent.APPROVED}, 'actor': {'login': 'maintainer'}}]
+        if path == 'collaborators/maintainer/permission': return {'permission': 'write'}
         if path.endswith('/blocked_by'): return self.blockers
         if path.endswith('/sub_issues'): return self.children
         if path == 'pulls':
@@ -428,6 +430,7 @@ class PullRequestTitle(unittest.TestCase):
             with patch.dict(os.environ, {'TASK': json.dumps(task), 'WORK_RESULT': 'success',
                                         'PATCH': str(patch_file), 'VALIDATED_TREE': 'b' * 40}), \
                     patch.object(agent, 'candidate', return_value=task), \
+                    patch.object(agent, 'scan_for_publication'), \
                     patch.object(agent, 'api', side_effect=[issue, {'html_url': 'https://example.test/pr'}]) as api, \
                     patch.object(agent, 'git', side_effect=lambda *args, **kwargs: (b'b' * 40 + b'\n' if args[0] == 'write-tree' else b'backend/example.py\0')):
                 agent.publish()

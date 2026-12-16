@@ -60,13 +60,13 @@ jobs:
           test "$RETRY_JSON" = 0
           test "$KEY" = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
   prepare:
-    if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: github.repository == 'mrmap-community/mrmap-agent' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'repository_dispatch' || github.event_name == 'schedule' || github.event_name == 'workflow_run')
     runs-on: ubuntu-latest
     environment: agent-github
     timeout-minutes: 10
     outputs:
       task: ${{ steps.prepare.outputs.task }}
-      prompt: ${{ steps.prepare.outputs.prompt }}
+      prompt_digest: ${{ steps.prepare.outputs.prompt_digest }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -94,7 +94,24 @@ jobs:
           AGENT_BOT_LOGIN: ${{ vars.AGENT_BOT_LOGIN }}
           AGENT_BASE_BRANCH: ${{ vars.AGENT_BASE_BRANCH }}
           AGENT_CI_REPAIR: ${{ vars.AGENT_CI_REPAIR }}
+          AGENT_PROMPT_CERT: ${{ vars.AGENT_PROMPT_CERT }}
         run: python3 automation/agent.py prepare "$ISSUE"
+      - name: Scan encrypted prompt envelope
+        if: steps.prepare.outputs.prompt_digest != ''
+        uses: ./.github/actions/publication-gate
+        with:
+          path: ${{ runner.temp }}/prompt.cms
+      - name: Transfer encrypted prompt
+        if: steps.prepare.outputs.prompt_digest != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: prompt-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
+          path: ${{ runner.temp }}/prompt.cms
+          retention-days: 1
+          if-no-files-found: error
+      - name: Remove local prompt envelope
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/prompt.cms"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: steps.prepare.outputs.task != '' && steps.prepare.outputs.task != 'null' && fromJSON(steps.prepare.outputs.task).kind == 'conflict'
         with:
@@ -109,19 +126,27 @@ jobs:
           CURRENT: ${{ steps.prepare.outputs.task }}
           SOURCE_RUN: ${{ inputs.recovery_run }}
           SOURCE_ATTEMPT: ${{ inputs.recovery_attempt }}
+          CONTROLLER_TOKEN: ${{ github.token }}
+          ISSUE: ${{ inputs.issue }}
         run: |
           set -euo pipefail
           [[ "$SOURCE_RUN" =~ ^[0-9]+$ && "$SOURCE_ATTEMPT" =~ ^[0-9]+$ ]]
           jq -e -n --argjson original "$ORIGINAL" --argjson current "$CURRENT" '$original != null and $original == $current' >/dev/null
+          PYTHONPATH=automation python3 -c 'import agent, os; agent.validate_recovery_source(os.environ["SOURCE_RUN"], os.environ["SOURCE_ATTEMPT"], int(os.environ["ISSUE"]))' 
   work:
     needs: prepare
-    if: inputs.recovery_run == '' && needs.prepare.outputs.task != '' && needs.prepare.outputs.task != 'null' && needs.prepare.outputs.prompt != ''
+    if: inputs.recovery_run == '' && needs.prepare.outputs.task != '' && needs.prepare.outputs.task != 'null' && needs.prepare.outputs.prompt_digest != ''
     runs-on:
       group: mrmap-production
       labels: [self-hosted, linux, mrmap-agent, opencode]
     permissions: {}
     timeout-minutes: 195
     steps:
+      - name: Download encrypted task prompt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: prompt-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
+          path: ${{ runner.temp }}/prompt-${{ github.run_id }}
       - name: Reuse existing patch without running OpenCode
         if: inputs.recovery_run != ''
         run: echo 'Recovery requested; no local agent execution.'
@@ -130,7 +155,7 @@ jobs:
         with:
           name: merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
           path: ${{ runner.temp }}/merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         if: inputs.recovery_run == ''
         with:
           node-version: '24'
@@ -141,19 +166,28 @@ jobs:
         env:
           TASK: ${{ needs.prepare.outputs.task }}
           MERGE_HELPER: ${{ runner.temp }}/merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}/merge_conflict.py
-          PROMPT_JSON: ${{ needs.prepare.outputs.prompt }}
+          PROMPT_DIGEST: ${{ needs.prepare.outputs.prompt_digest }}
+          PROMPT_ARCHIVE: ${{ runner.temp }}/prompt-${{ github.run_id }}/prompt.cms
           PATCH: ${{ runner.temp }}/mrmap-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}.patch
           AGENT_MODEL: ${{ (fromJSON(needs.prepare.outputs.task).kind == 'ci' || fromJSON(needs.prepare.outputs.task).kind == 'conflict') && (vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL) || (vars.AGENT_BUILD_MODEL || vars.AGENT_MODEL) }}
           OPENCODE_DISABLE_FREE_MODELS: '1'
           GIT_LFS_SKIP_SMUDGE: '1'
           GIT_TERMINAL_PROMPT: '0'
         run: |
+          set +e
+          umask 077
+          phase_log=$(mktemp "$RUNNER_TEMP/private-phase.XXXXXXXX")
+          trap 'rm -f -- "$phase_log"' EXIT
+          phase_started=$SECONDS
+          (
+          set -e
           set -euo pipefail
           work=$(mktemp -d "$RUNNER_TEMP/mrmap.XXXXXXXX")
           trap 'rm -rf -- "$work"' EXIT
           sha=$(jq -er '.sha' <<< "$TASK")
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
-          prompt=$(jq -er '.' <<< "$PROMPT_JSON")
+          python3 -I /opt/mrmap-security/prompt_transport.py "$PROMPT_ARCHIVE" "$work/original-prompt.txt"
+          prompt=$(cat "$work/original-prompt.txt")
           if [[ "$(jq -er '.kind' <<< "$TASK")" == conflict ]]; then
             conflicts=$(python3 "$MERGE_HELPER" checkout "$work/repo")
             cd "$work/repo"
@@ -167,13 +201,7 @@ jobs:
               git init --bare -q "$cache"
             fi
             git --git-dir="$cache" config core.hooksPath /dev/null
-            cleanup() {
-              cd "$RUNNER_TEMP"
-              git --git-dir="$cache" worktree remove --force "$work/repo" 2>/dev/null || true
-              rm -rf -- "$work"
-              git --git-dir="$cache" worktree prune
-            }
-            trap cleanup EXIT
+            trap 'cd "$RUNNER_TEMP"; git --git-dir="$cache" worktree remove --force "$work/repo" 2>/dev/null || true; rm -rf -- "$work"; git --git-dir="$cache" worktree prune' EXIT
             git --git-dir="$cache" worktree prune
             if git --git-dir="$cache" cat-file -e "$sha^{commit}" 2>/dev/null; then
               echo "Git cache hit: $sha"
@@ -219,24 +247,24 @@ jobs:
           if [[ "$(jq -er '.kind' <<< "$TASK")" == ci || "$(jq -er '.kind' <<< "$TASK")" == conflict ]]; then
             AGENT_MODEL="${MRMAP_RUNNER_REPAIR_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
             : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
-            printf 'Runner profile: %s; selected model: %s\n' "${RUNNER_PROFILE:-legacy}" "$AGENT_MODEL"
+            echo 'Runner model configured.'
           else
             AGENT_MODEL="${MRMAP_RUNNER_BUILD_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
             : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
-            printf 'Runner profile: %s; selected model: %s\n' "${RUNNER_PROFILE:-legacy}" "$AGENT_MODEL"
+            echo 'Runner model configured.'
           fi
           status=0
-          # Disable workflow command parsing while streaming untrusted agent output.
+          # Never publish raw model output; it may contain local credentials.
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"
           timeout --kill-after=20s 180m \
-            opencode run --standalone --auto --log-level warn \
-              --model "$AGENT_MODEL" "$prompt" 2>&1 \
-            | sed -u 's/^/agent: /' || status=$?
+            env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --log-level warn \
+              --model "$AGENT_MODEL" "$prompt" \
+            > /dev/null 2>&1 || status=$?
           echo "::$marker::"
           echo "OpenCode exit code: $status"
           # Only normally completed implementations may proceed to preflight.
-          test "$status" -eq 0
+          if ((status != 0)); then exit "$status"; fi
           test "$(git rev-parse HEAD)" = "$sha"
           git add -A
           if [[ "$(jq -er '.kind' <<< "$TASK")" == conflict ]]; then
@@ -249,6 +277,17 @@ jobs:
             exit 1
           fi
           test "$(stat -c %s "$PATCH")" -le 5000000
+          ) > "$phase_log" 2>&1
+          phase_status=$?
+          rm -f -- "$phase_log"
+          printf "Phase work-1: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          exit "$phase_status"
+      - name: Scan publication payload
+        if: inputs.recovery_run == ''
+        env:
+          BASE_SHA: ${{ fromJSON(needs.prepare.outputs.task).sha }}
+          PAYLOAD: ${{ runner.temp }}/mrmap-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}.patch
+        run: python3 -I /opt/mrmap-security/publication.py scan --base-sha "$BASE_SHA" "$PAYLOAD"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: inputs.recovery_run == ''
         with:
@@ -307,6 +346,7 @@ jobs:
     if: always() && !cancelled() && needs.refresh.result == 'success'
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       actions: read
     timeout-minutes: 30
     outputs:
@@ -331,6 +371,10 @@ jobs:
       GIT_LFS_SKIP_SMUDGE: '1'
       GIT_TERMINAL_PROMPT: '0'
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: controller
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: ${{ format('patch-{0}-{1}-{2}', inputs.recovery_run || github.run_id, inputs.recovery_attempt || github.run_attempt, inputs.issue) }}
@@ -349,6 +393,13 @@ jobs:
           MERGE_HELPER: ${{ runner.temp }}/merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}/merge_conflict.py
           PATCH: ${{ runner.temp }}/agent-patch/${{ format('mrmap-{0}-{1}-{2}.patch', inputs.recovery_run || github.run_id, inputs.recovery_attempt || github.run_attempt, inputs.issue) }}
         run: |
+          set +e
+          umask 077
+          phase_log=$(mktemp "$RUNNER_TEMP/private-phase.XXXXXXXX")
+          trap 'rm -f -- "$phase_log"' EXIT
+          phase_started=$SECONDS
+          (
+          set -e
           set -euo pipefail
           sha=$(jq -er '.sha' <<< "$TASK")
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
@@ -371,10 +422,22 @@ jobs:
           fi
           # Same protected-path policy as automation/agent.py.
           python3 -c 'import subprocess, sys; paths = subprocess.check_output(["git", "diff", "--cached", "--name-only", "--no-renames", "-z"]).decode().split("\0"); sys.exit(any(set(p.split("/")) & {".github", ".gitmodules", ".opencode", "opencode.json", "opencode.jsonc"} for p in paths))'
+          ) > "$phase_log" 2>&1
+          phase_status=$?
+          rm -f -- "$phase_log"
+          printf "Phase preflight-2: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          exit "$phase_status"
       - name: Resolve existing MrMap dependency images
         working-directory: mrmap
         shell: bash
         run: |
+          set +e
+          umask 077
+          phase_log=$(mktemp "$RUNNER_TEMP/private-phase.XXXXXXXX")
+          trap 'rm -f -- "$phase_log"' EXIT
+          phase_started=$SECONDS
+          (
+          set -e
           set -euo pipefail
           backend_fp=$(python3 scripts/dev_image_id.py --resolve --image backend --build)
           frontend_fp=$(python3 scripts/dev_image_id.py --resolve --image frontend --build)
@@ -385,6 +448,11 @@ jobs:
             echo "MRMAP_FRONTEND_DEV_IMAGE=ghcr.io/mrmap-community/mrmap-frontend-dev:$frontend_fp"
             echo "COMPOSE_FILE=docker-compose.yml:docker-compose.dev.yml:docker-compose.prebuilt.yml:docker-compose.prebuilt-frontend.yml"
           } >> "$GITHUB_ENV"
+          ) > "$phase_log" 2>&1
+          phase_status=$?
+          rm -f -- "$phase_log"
+          printf "Phase preflight-3: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          exit "$phase_status"
       - name: Start isolated dependencies
         id: dependencies
         working-directory: mrmap
@@ -396,6 +464,13 @@ jobs:
         env:
           AUTOFIX: ${{ inputs.recovery_run == '' || inputs.recovery_autofix }}
         run: |
+          set +e
+          umask 077
+          phase_log=$(mktemp "$RUNNER_TEMP/private-phase.XXXXXXXX")
+          trap 'rm -f -- "$phase_log"' EXIT
+          phase_started=$SECONDS
+          (
+          set -e
           set -euo pipefail
           out="$RUNNER_TEMP/candidate"
           mkdir -p "$out"
@@ -408,7 +483,7 @@ jobs:
             echo "$name: exit $status"
             marker=$(cat /proc/sys/kernel/random/uuid)
             echo "::stop-commands::$marker"
-            cat "$out/$name.log"
+            # Full diagnostics remain local until the publication gate passes.
             echo "::$marker::"
             printf '%s: exit %s\n' "$name" "$status" >> "$out/status.txt"
             if ((status != 0)); then
@@ -455,16 +530,26 @@ jobs:
             done
           } > "$out/diagnostics.txt"
           if ((failed == 0)); then
-            echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
-            echo "passed=true" >> "$GITHUB_OUTPUT"
-            echo "repairable=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "tree=$(git write-tree)"
+              echo "passed=true"
+              echo "repairable=false"
+            } >> "$GITHUB_OUTPUT"
           elif ((infra == 0)); then
-            echo "passed=false" >> "$GITHUB_OUTPUT"
-            echo "repairable=true" >> "$GITHUB_OUTPUT"
+            printf 'passed=false\nrepairable=true\n' >> "$GITHUB_OUTPUT"
           else
-            echo "passed=false" >> "$GITHUB_OUTPUT"
-            echo "repairable=false" >> "$GITHUB_OUTPUT"
+            printf 'passed=false\nrepairable=false\n' >> "$GITHUB_OUTPUT"
           fi
+          ) > "$phase_log" 2>&1
+          phase_status=$?
+          rm -f -- "$phase_log"
+          printf "Phase preflight-4: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          exit "$phase_status"
+      - name: Scan publication payload
+        uses: ./controller/.github/actions/publication-gate
+        with:
+          base-sha: ${{ fromJSON(needs.refresh.outputs.task).sha }}
+          path: ${{ runner.temp }}/candidate
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-0
@@ -490,6 +575,11 @@ jobs:
     outputs:
       repaired: ${{ steps.done.outputs.repaired }}
     steps:
+      - name: Download encrypted task prompt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: prompt-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
+          path: ${{ runner.temp }}/prompt-${{ github.run_id }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-0
@@ -499,7 +589,7 @@ jobs:
         with:
           name: merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
           path: ${{ runner.temp }}/merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
           package-manager-cache: false
@@ -508,7 +598,8 @@ jobs:
         env:
           TASK: ${{ needs.refresh.outputs.task }}
           MERGE_HELPER: ${{ runner.temp }}/merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}/merge_conflict.py
-          PROMPT_JSON: ${{ needs.prepare.outputs.prompt }}
+          PROMPT_DIGEST: ${{ needs.prepare.outputs.prompt_digest }}
+          PROMPT_ARCHIVE: ${{ runner.temp }}/prompt-${{ github.run_id }}/prompt.cms
           INPUT_DIR: ${{ runner.temp }}/repair-input-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-0
           PATCH: ${{ runner.temp }}/repair-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-0.patch
           AGENT_MODEL: ${{ vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL }}
@@ -516,6 +607,13 @@ jobs:
           GIT_LFS_SKIP_SMUDGE: '1'
           GIT_TERMINAL_PROMPT: '0'
         run: |
+          set +e
+          umask 077
+          phase_log=$(mktemp "$RUNNER_TEMP/private-phase.XXXXXXXX")
+          trap 'rm -f -- "$phase_log"' EXIT
+          phase_started=$SECONDS
+          (
+          set -e
           set -euo pipefail
           work=$(mktemp -d "$RUNNER_TEMP/mrmap-repair.XXXXXXXX")
           trap 'rm -rf -- "$work"' EXIT
@@ -536,13 +634,7 @@ jobs:
               git init --bare -q "$cache"
             fi
             git --git-dir="$cache" config core.hooksPath /dev/null
-            cleanup() {
-              cd "$RUNNER_TEMP"
-              git --git-dir="$cache" worktree remove --force "$work/repo" 2>/dev/null || true
-              rm -rf -- "$work"
-              git --git-dir="$cache" worktree prune
-            }
-            trap cleanup EXIT
+            trap 'cd "$RUNNER_TEMP"; git --git-dir="$cache" worktree remove --force "$work/repo" 2>/dev/null || true; rm -rf -- "$work"; git --git-dir="$cache" worktree prune' EXIT
             git --git-dir="$cache" worktree prune
             if git --git-dir="$cache" cat-file -e "$sha^{commit}" 2>/dev/null; then
               echo "Git cache hit: $sha"
@@ -557,7 +649,8 @@ jobs:
           fi
           git apply --index --binary --whitespace=nowarn "$INPUT_DIR/candidate.patch"
           {
-            jq -er '.' <<< "$PROMPT_JSON"
+            python3 -I /opt/mrmap-security/prompt_transport.py "$PROMPT_ARCHIVE" "$work/original-prompt.txt"
+            cat "$work/original-prompt.txt"
             if [[ "$(jq -er '.kind' <<< "$TASK")" == conflict ]]; then
               printf '\nResolve and repair only these conflicting files: %s\n' "$conflicts"
             fi
@@ -591,19 +684,19 @@ jobs:
           fi
           AGENT_MODEL="${MRMAP_RUNNER_REPAIR_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
           : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
-          printf 'Runner profile: %s; selected model: %s\n' "${RUNNER_PROFILE:-legacy}" "$AGENT_MODEL"
+          echo 'Runner model configured.'
           status=0
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"
           timeout --kill-after=20s 60m \
-            opencode run --standalone --auto --log-level warn \
+            env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --log-level warn \
               --model "$AGENT_MODEL" --file "$work/prompt.txt" -- \
-              'Read the attached original task and preflight diagnostics, then repair the candidate as instructed.' 2>&1 \
-            | sed -u 's/^/agent: /' || status=$?
+              'Read the attached original task and preflight diagnostics, then repair the candidate as instructed.' \
+            > /dev/null 2>&1 || status=$?
           echo "::$marker::"
           echo "OpenCode exit code: $status"
           # Only normally completed repairs may proceed to recheck.
-          test "$status" -eq 0
+          if ((status != 0)); then exit "$status"; fi
           test "$(git rev-parse HEAD)" = "$sha"
           git add -A
           if [[ "$(jq -er '.kind' <<< "$TASK")" == conflict ]]; then
@@ -616,6 +709,16 @@ jobs:
             echo "Repair made no changes; stopping instead of retrying identical code." >&2
             exit 1
           fi
+          ) > "$phase_log" 2>&1
+          phase_status=$?
+          rm -f -- "$phase_log"
+          printf "Phase repair-5: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          exit "$phase_status"
+      - name: Scan publication payload
+        env:
+          BASE_SHA: ${{ fromJSON(needs.refresh.outputs.task).sha }}
+          PAYLOAD: ${{ runner.temp }}/repair-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-0.patch
+        run: python3 -I /opt/mrmap-security/publication.py scan --base-sha "$BASE_SHA" "$PAYLOAD"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: repair-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-0
@@ -636,6 +739,7 @@ jobs:
     if: always() && !cancelled() && needs.repair.result == 'success'
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       actions: read
     timeout-minutes: 30
     outputs:
@@ -660,6 +764,10 @@ jobs:
       GIT_LFS_SKIP_SMUDGE: '1'
       GIT_TERMINAL_PROMPT: '0'
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: controller
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: ${{ format('repair-{0}-{1}-{2}-0', github.run_id, github.run_attempt, inputs.issue) }}
@@ -678,6 +786,13 @@ jobs:
           MERGE_HELPER: ${{ runner.temp }}/merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}/merge_conflict.py
           PATCH: ${{ runner.temp }}/agent-patch/${{ format('repair-{0}-{1}-{2}-0.patch', github.run_id, github.run_attempt, inputs.issue) }}
         run: |
+          set +e
+          umask 077
+          phase_log=$(mktemp "$RUNNER_TEMP/private-phase.XXXXXXXX")
+          trap 'rm -f -- "$phase_log"' EXIT
+          phase_started=$SECONDS
+          (
+          set -e
           set -euo pipefail
           sha=$(jq -er '.sha' <<< "$TASK")
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
@@ -700,10 +815,22 @@ jobs:
           fi
           # Same protected-path policy as automation/agent.py.
           python3 -c 'import subprocess, sys; paths = subprocess.check_output(["git", "diff", "--cached", "--name-only", "--no-renames", "-z"]).decode().split("\0"); sys.exit(any(set(p.split("/")) & {".github", ".gitmodules", ".opencode", "opencode.json", "opencode.jsonc"} for p in paths))'
+          ) > "$phase_log" 2>&1
+          phase_status=$?
+          rm -f -- "$phase_log"
+          printf "Phase recheck-6: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          exit "$phase_status"
       - name: Resolve existing MrMap dependency images
         working-directory: mrmap
         shell: bash
         run: |
+          set +e
+          umask 077
+          phase_log=$(mktemp "$RUNNER_TEMP/private-phase.XXXXXXXX")
+          trap 'rm -f -- "$phase_log"' EXIT
+          phase_started=$SECONDS
+          (
+          set -e
           set -euo pipefail
           backend_fp=$(python3 scripts/dev_image_id.py --resolve --image backend --build)
           frontend_fp=$(python3 scripts/dev_image_id.py --resolve --image frontend --build)
@@ -714,6 +841,11 @@ jobs:
             echo "MRMAP_FRONTEND_DEV_IMAGE=ghcr.io/mrmap-community/mrmap-frontend-dev:$frontend_fp"
             echo "COMPOSE_FILE=docker-compose.yml:docker-compose.dev.yml:docker-compose.prebuilt.yml:docker-compose.prebuilt-frontend.yml"
           } >> "$GITHUB_ENV"
+          ) > "$phase_log" 2>&1
+          phase_status=$?
+          rm -f -- "$phase_log"
+          printf "Phase recheck-7: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          exit "$phase_status"
       - name: Start isolated dependencies
         id: dependencies
         working-directory: mrmap
@@ -725,6 +857,13 @@ jobs:
         env:
           AUTOFIX: ${{ inputs.recovery_run == '' || inputs.recovery_autofix }}
         run: |
+          set +e
+          umask 077
+          phase_log=$(mktemp "$RUNNER_TEMP/private-phase.XXXXXXXX")
+          trap 'rm -f -- "$phase_log"' EXIT
+          phase_started=$SECONDS
+          (
+          set -e
           set -euo pipefail
           out="$RUNNER_TEMP/candidate"
           mkdir -p "$out"
@@ -737,7 +876,7 @@ jobs:
             echo "$name: exit $status"
             marker=$(cat /proc/sys/kernel/random/uuid)
             echo "::stop-commands::$marker"
-            cat "$out/$name.log"
+            # Full diagnostics remain local until the publication gate passes.
             echo "::$marker::"
             printf '%s: exit %s\n' "$name" "$status" >> "$out/status.txt"
             if ((status != 0)); then
@@ -784,16 +923,26 @@ jobs:
             done
           } > "$out/diagnostics.txt"
           if ((failed == 0)); then
-            echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
-            echo "passed=true" >> "$GITHUB_OUTPUT"
-            echo "repairable=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "tree=$(git write-tree)"
+              echo "passed=true"
+              echo "repairable=false"
+            } >> "$GITHUB_OUTPUT"
           elif ((infra == 0)); then
-            echo "passed=false" >> "$GITHUB_OUTPUT"
-            echo "repairable=true" >> "$GITHUB_OUTPUT"
+            printf 'passed=false\nrepairable=true\n' >> "$GITHUB_OUTPUT"
           else
-            echo "passed=false" >> "$GITHUB_OUTPUT"
-            echo "repairable=false" >> "$GITHUB_OUTPUT"
+            printf 'passed=false\nrepairable=false\n' >> "$GITHUB_OUTPUT"
           fi
+          ) > "$phase_log" 2>&1
+          phase_status=$?
+          rm -f -- "$phase_log"
+          printf "Phase recheck-8: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          exit "$phase_status"
+      - name: Scan publication payload
+        uses: ./controller/.github/actions/publication-gate
+        with:
+          base-sha: ${{ fromJSON(needs.refresh.outputs.task).sha }}
+          path: ${{ runner.temp }}/candidate
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-1
@@ -836,6 +985,12 @@ jobs:
           (needs.recheck.result == 'success' && needs.recheck.outputs.passed == 'true')
         with:
           name: candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-${{ (needs.preflight.result == 'success' && needs.preflight.outputs.passed == 'true') && '0' || '1' }}
+          path: ${{ runner.temp }}/agent-patch
+      - name: Rescan candidate before acquiring publishing credentials
+        if: needs.preflight.outputs.passed == 'true' || needs.recheck.outputs.passed == 'true'
+        uses: ./.github/actions/publication-gate
+        with:
+          base-sha: ${{ fromJSON(needs.refresh.outputs.task || needs.prepare.outputs.task).sha }}
           path: ${{ runner.temp }}/agent-patch
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         id: app

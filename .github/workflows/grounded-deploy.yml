@@ -23,7 +23,7 @@ jobs:
     outputs:
       run_id: ${{ steps.candidate.outputs.run_id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - id: candidate
@@ -51,7 +51,11 @@ jobs:
           set -euo pipefail
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]
           status=0
-          bash /opt/mrmap-grounded-docs/activate.sh "$RUN_ID" || status=$?
+          umask 077
+          private_log=$(mktemp "$RUNNER_TEMP/maintenance.XXXXXXXX")
+          trap 'rm -f -- "$private_log"' EXIT
+          bash /opt/mrmap-grounded-docs/activate.sh "$RUN_ID" > "$private_log" 2>&1 || status=$?
+          printf 'Maintenance candidate=%s exit=%s\n' "$RUN_ID" "$status"
           if [[ "$status" == 75 ]]; then
             echo "Maintenance deferred for candidate $RUN_ID. Retry on the next evaluation or dispatch." >> "$GITHUB_STEP_SUMMARY"
           else

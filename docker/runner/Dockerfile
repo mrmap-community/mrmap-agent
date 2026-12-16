@@ -71,5 +71,10 @@ RUN mv /home/runner/bin/Runner.Worker /home/runner/bin/Runner.Worker.real \
  && mv /usr/local/bin/opencode /usr/local/bin/opencode.real \
  && printf '%s\n' '#!/bin/bash' 'exec /opt/mrmap-runner/gate opencode "$@"' > /usr/local/bin/opencode \
  && chmod 0755 /home/runner/bin/Runner.Worker /usr/local/bin/opencode
+RUN install -d -o root -g root -m 0755 /opt/mrmap-security
+COPY --chown=0:0 --chmod=0644 publication.py publication.toml prompt_transport.py /opt/mrmap-security/
+RUN python3 -I /opt/mrmap-security/publication.py install \
+ && chown -R root:root /opt/mrmap-security \
+ && chmod -R go-w /opt/mrmap-security
 WORKDIR /home/runner
 ENTRYPOINT ["/usr/bin/python3", "-I", "/opt/mrmap-runner/fleet.py", "runner"]

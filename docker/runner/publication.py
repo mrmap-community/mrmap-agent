@@ -1,0 +1,208 @@
+"""Fail-closed publication boundary. Never relay scanner or target output.
+
+Use the image-owned copy on delegated runners. Hosted consumers use the
+controller checkout, never files from the product checkout or artifacts.
+"""
+import argparse
+import hashlib
+import io
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import tarfile
+import tempfile
+import urllib.request
+import zipfile
+
+VERSION = "8.30.0"
+ARCHIVE_SHA256 = "79a3ab579b53f71efd634f3aaf7e04a0fa0cf206b7ed434638d1547a2470a66e"
+BINARY_SHA256 = "8b6fd684fcd5b4ebe39b68abb072ce59e1063ce7ed4abd556157697845f1f088"
+MAX_FILE = 256 * 1024 * 1024
+MAX_TOTAL = 1024 * 1024 * 1024
+MAX_MEMBERS = 50000
+RULES = Path(__file__).with_name("publication.toml")
+BASE_REPOSITORY = "https://github.com/mrmap-community/mrmap.git"
+
+
+class Rejected(ValueError):
+    pass
+
+
+def require(ok):
+    if not ok:
+        raise Rejected("Publication policy rejected input")
+
+
+def install(destination):
+    """The trusted release digest is committed, not fetched with the archive."""
+    url = f"https://github.com/gitleaks/gitleaks/releases/download/v{VERSION}/gitleaks_{VERSION}_linux_x64.tar.gz"
+    with urllib.request.urlopen(url, timeout=60) as response:
+        data = response.read(32 * 1024 * 1024 + 1)
+    require(hashlib.sha256(data).hexdigest() == ARCHIVE_SHA256)
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        member = archive.getmember("gitleaks")
+        require(member.isfile() and member.size < 64 * 1024 * 1024)
+        data = archive.extractfile(member).read()
+    require(hashlib.sha256(data).hexdigest() == BINARY_SHA256)
+    destination.write_bytes(data)
+    destination.chmod(0o755)
+
+
+def scanner(binary):
+    require(binary.is_file() and not binary.is_symlink())
+    require(hashlib.sha256(binary.read_bytes()).hexdigest() == BINARY_SHA256)
+
+
+def binary_contents(data, base_sha):
+    """Use Git to decode literal/delta patches against the pinned public base.
+
+    Never execute product code or consult credential helpers, hooks, local Git
+    configuration, generated scanners or attributes with configured filters.
+    """
+    require(isinstance(base_sha, str) and re.fullmatch(r"[0-9a-f]{40}", base_sha))
+    env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1"}
+    with tempfile.TemporaryDirectory(prefix="binary-scan-") as temporary:
+        root = Path(temporary)
+        repo = root / "repo"
+        repo.mkdir()
+        patch = root / "input.patch"
+        patch.write_bytes(data)
+
+        def git(*args):
+            return subprocess.run(["/usr/bin/git", "-c", "core.hooksPath=/dev/null", *args],
+                                  cwd=repo, env=env, check=True, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, timeout=120).stdout
+
+        git("init", "-q")
+        git("fetch", "--no-tags", "--depth=1", BASE_REPOSITORY, base_sha)
+        git("checkout", "--detach", "FETCH_HEAD")
+        git("apply", "--index", "--binary", str(patch))
+        paths = git("diff", "--cached", "--name-only", "--no-renames", "-z").decode().split("\0")
+        contents = []
+        total = 0
+        for name in paths:
+            if not name:
+                continue
+            file = repo / name
+            require(not file.is_symlink() and ".." not in Path(name).parts and not Path(name).is_absolute())
+            if not file.exists():
+                continue
+            require(file.is_file() and file.stat().st_size <= MAX_FILE)
+            content = file.read_bytes()
+            total += len(content)
+            require(total <= MAX_TOTAL)
+            contents.append(content)
+        return contents
+
+
+def scan(paths, binary, base_sha=None):
+    scanner(binary)
+    # Ignore all ambient gitleaks options and project allowlists. No report with
+    # findings is ever written, even to a subsequently uploaded directory.
+    env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"}
+    total = 0
+    count = 0
+    with tempfile.TemporaryDirectory(prefix="publication-") as temporary:
+        root = Path(temporary)
+
+        def add(data, depth=0):
+            nonlocal total, count
+            total += len(data)
+            count += 1
+            index = count
+            require(len(data) <= MAX_FILE and total <= MAX_TOTAL and count <= MAX_MEMBERS)
+            require(depth <= 4)
+            # The compressed patch itself is not a sufficient scan target.
+            # Decode through Git against the exact public base, then scan the
+            # resulting bytes. Missing base or reconstruction errors fail closed.
+            if re.search(rb"^GIT binary patch$", data, re.M):
+                require(depth == 0)
+                for content in binary_contents(data, base_sha):
+                    add(content, depth + 1)
+            (root / str(index)).write_bytes(data)
+            # Gitleaks skips binary files. Invalid UTF-8 also requires a
+            # printable-string view, even when there is no NUL byte.
+            try:
+                data.decode("utf-8")
+                is_binary = b"\x00" in data
+            except UnicodeDecodeError:
+                is_binary = True
+            if is_binary:
+                for encoding in ("utf-16-le", "utf-16-be"):
+                    text = data.decode(encoding, errors="ignore").encode("utf-8")
+                    (root / f"{index}-{encoding}").write_bytes(text)
+                (root / f"{index}-strings").write_bytes(b"\n".join(re.findall(rb"[\x20-\x7e]{4,}", data)))
+            stream = io.BytesIO(data)
+            if zipfile.is_zipfile(stream):
+                with zipfile.ZipFile(stream) as archive:
+                    for entry in archive.infolist():
+                        add(entry.filename.encode("utf-8"), depth + 1)
+                        require(not entry.flag_bits & 1 and not stat.S_ISLNK(entry.external_attr >> 16))
+                        require(entry.file_size <= MAX_FILE and total + entry.file_size <= MAX_TOTAL)
+                        if not entry.is_dir():
+                            add(archive.read(entry), depth + 1)
+            else:
+                stream.seek(0)
+                try:
+                    archive = tarfile.open(fileobj=stream)
+                except tarfile.ReadError:
+                    # Reject opaque executable/archive formats rather than
+                    # pretending that compressed or encrypted bytes were read.
+                    require(not data.startswith((b"7z\xbc\xaf\x27\x1c", b"Rar!", b"\x1f\x8b", b"\xfd7zXZ", b"BZh", b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")))
+                    return
+                with archive:
+                    for entry in archive:
+                        add(entry.name.encode("utf-8"), depth + 1)
+                        require(entry.isfile() or entry.isdir())
+                        require(entry.size <= MAX_FILE and total + entry.size <= MAX_TOTAL)
+                        if entry.isfile():
+                            add(archive.extractfile(entry).read(MAX_FILE + 1), depth + 1)
+
+        for path in paths:
+            require(path.exists() and not path.is_symlink())
+            files = sorted(path.rglob("*")) if path.is_dir() else [path]
+            for file in files:
+                require(not file.is_symlink())
+                if file.is_dir():
+                    continue
+                require(file.is_file() and file.stat().st_size <= MAX_FILE)
+                add(str(file.relative_to(path) if path.is_dir() else file.name).encode("utf-8"))
+                with file.open("rb") as stream:
+                    add(stream.read(MAX_FILE + 1))
+        require(count > 0)
+        result = subprocess.run(
+            [str(binary.resolve()), "dir", str(root), "--config", str(RULES.resolve()),
+             "--gitleaks-ignore-path", "/dev/null", "--ignore-gitleaks-allow",
+             "--max-decode-depth", "8", "--max-archive-depth", "0", "--redact=100",
+             "--no-banner", "--log-level", "error", "--timeout", "120"],
+            env=env, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=130,
+        )
+        require(result.returncode == 0)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("command", choices=("install", "scan"))
+    parser.add_argument("paths", nargs="*")
+    parser.add_argument("--base-sha")
+    parser.add_argument("--binary", type=Path, default=Path("/opt/mrmap-security/gitleaks"))
+    args = parser.parse_args()
+    try:
+        if args.command == "install":
+            install(args.binary)
+        else:
+            require(bool(args.paths))
+            scan([Path(p) for p in args.paths], args.binary, args.base_sha)
+    except Exception:
+        # Includes malformed archives, I/O, missing scanner, timeout and findings.
+        print("Publication blocked: secret scan or input validation failed.", flush=True)
+        return 1
+    print("Publication scan passed." if args.command == "scan" else "Pinned scanner installed.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

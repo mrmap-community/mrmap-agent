@@ -205,3 +205,18 @@ flowchart LR
 ```
 
 The [production runbook](docker/grounded-docs/RUNBOOK.md) covers runner admission, host provisioning, migration, acceptance, retention and recovery.
+
+
+## Public operation and security
+
+This controller retains separate hosted preparation/publication, local inference,
+disposable hosted validation and isolated Grounded maintenance. Public operation
+requires the [security and transition gates](docs/public-operation.md). Read the
+[publication audit](docs/public-operation-audit-2026-12-15.md) before changing
+visibility or enabling automation. Report vulnerabilities according to [SECURITY.md](SECURITY.md).
+
+Controller code is offered under the [MIT license](LICENSE). Existing author
+rights and third-party notices remain applicable. The license adds no unverified
+copyright-holder claim and does not relicense upstream documentation, container
+images, model weights or dependencies. Indexed documentation requires its own
+redistribution review.

@@ -37,7 +37,6 @@ jobs:
         (github.event_name == 'pull_request' && inputs.issue == '2147483647')) &&
       inputs.issue > 0 && inputs.candidate_key != ''
     uses: ./.github/workflows/task.yml
-    secrets: inherit
     with:
       issue: ${{ fromJSON(inputs.issue) }}
       admission_key: ${{ inputs.candidate_key }}

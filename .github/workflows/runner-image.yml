@@ -1,7 +1,7 @@
 name: Docker runner image
 on:
   pull_request:
-    branches: [main]
+    branches: [main, infra/protected-runner-registration]
     paths: ['docker/runner/**', 'compose.yaml', '.env.example', '.github/workflows/runner-image.yml']
   push:
     branches: [main]

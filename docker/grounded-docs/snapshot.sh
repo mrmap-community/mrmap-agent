@@ -5,7 +5,7 @@ image=$2
 dir=$(dirname "$0")
 mkdir -p "$root/refs" "$root/standards"
 (cd "$root/mrmap"; sha256sum backend/.requirements/base.txt frontend/package-lock.json)
-sha256sum .github/workflows/grounded-docs-eval.yml "$dir"/{snapshot.sh,packages.txt,standards.txt,hardened.json}
+sha256sum .github/workflows/grounded-docs-eval.yml "$dir"/{snapshot.sh,packages.txt,standards.txt,hardened.json,license_policy.py}
 printf '%s\n' "$image"
 while IFS='|' read -r name kind package repo rest; do
   if [[ "$kind" == backend ]]; then
