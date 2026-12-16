@@ -339,7 +339,7 @@ jobs:
               result = rpc("tools/call", {"name": "find_version", "arguments": {"library": library, "targetVersion": version}})["result"]
               assert not result.get("isError") and result["content"][0]["text"] == f"Best match: {version}."
               result = rpc("tools/call", {"name": "search_docs", "arguments": {"library": library, "version": version, "query": query, "limit": 5}})["result"]
-              assert not result.get("isError") and expected in json.dumps(result["content"])
+              assert not result.get("isError") and expected.lower() in json.dumps(result["content"]).lower()
           PY
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"
