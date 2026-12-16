@@ -4,7 +4,6 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
-import urllib.error
 import urllib.request
 
 import yaml
@@ -37,15 +36,42 @@ class Smoke(unittest.TestCase):
         self.assertEqual(smoke.check_tools(TOOLS[1:]), 12)
         self.assertEqual(smoke.check_tools(TOOLS[:2]), 13)
 
+    def test_inventory_outcomes(self):
+        self.assertEqual(smoke.outcome([12, 13, 0], 0), 0)
+        self.assertEqual(smoke.outcome([11, 0], 0), 11)
+        self.assertEqual(smoke.outcome([0, 11], 1), 11)
+        self.assertEqual(smoke.outcome([0, 13], 0), 13)
+        self.assertEqual(smoke.outcome([0], 1), 16)
+        self.assertEqual(smoke.outcome([], 0), 15)
+
+    @patch.object(smoke, "DELAYS", (0, 0))
     def test_loopback_provider(self):
         def probe(prompt, env):
             self.assertEqual(env["LLM_API_KEY"], "inventory")
-            payload = {"tools": [{"function": {"name": name}} for name in TOOLS]}
-            with self.assertRaises(urllib.error.HTTPError) as error:
-                urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
-                    env["LLM_BASE_URL"] + "/chat/completions", json.dumps(payload).encode(),
-                    timeout=3)
-            self.assertEqual(error.exception.code, 400)
+            def request(names, stream):
+                payload = {"tools": [{"function": {"name": n}} for n in names], "stream": stream}
+                with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+                        env["LLM_BASE_URL"] + "/chat/completions", json.dumps(payload).encode(),
+                        timeout=3) as response:
+                    self.assertEqual(response.status, 200)
+                    body = response.read()
+                if stream:
+                    lines = body.splitlines()
+                    self.assertEqual(lines[-2], b"data: [DONE]")
+                    return json.loads(lines[0][6:])["choices"][0]["delta"]
+                return json.loads(body)["choices"][0]["message"]
+
+            self.assertEqual(request([], False)["content"], "OK")
+            for index in range(2):
+                call = request(["read"] + TOOLS[:index * 2], bool(index))["tool_calls"][0]
+                self.assertEqual(call["function"]["name"], "read")
+                args = json.loads(call["function"]["arguments"])
+                self.assertEqual(args["offset"], index + 1)
+                with open(args["filePath"]) as fixture:
+                    self.assertEqual(fixture.read(), "inventory\ninventory\n")
+            self.assertEqual(request(["read"], False)["content"], "OK")
+            self.assertEqual(request(TOOLS, True)["content"], "OK")
+            return MagicMock(returncode=0)
 
         policy = [{"action": "mcp.use", "resource": name, "effect": "deny"}
                   for name in ("github", "postgres", "sonarqube", "context7", "mui-mcp")]

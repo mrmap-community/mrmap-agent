@@ -6,7 +6,9 @@ import re
 import secrets
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -100,14 +102,60 @@ class Inventory(BaseHTTPRequestHandler):
         if self.path != self.server.route or not 0 < size <= 16 * 1024 * 1024:
             self.send_error(400)
             return
-        tools = json.loads(self.rfile.read(size)).get("tools", [])
-        if tools:
-            self.server.results.append(check_tools([tool["function"]["name"] for tool in tools]))
-        # End the probe before inference. No response text or tool calls are needed.
-        self.send_response(400)
-        self.send_header("Content-Type", "application/json")
+        request = json.loads(self.rfile.read(size))
+        names = [tool["function"]["name"] for tool in request.get("tools") or []]
+        message = {"role": "assistant", "content": "OK"}
+        if names:
+            status = check_tools(names)
+            self.server.results.append(status)
+            reader = next((name for name in names if name.lower() == "read"), None)
+            # A request already in flight cannot acquire new tools by waiting.
+            # Trigger a fresh turn in this same session, using only our fixture.
+            if status in (12, 13) and reader and self.server.pending < len(DELAYS) and 11 not in self.server.results:
+                turn = self.server.pending
+                self.server.pending += 1
+                time.sleep(DELAYS[turn])
+                args = {"filePath": self.server.fixture, "offset": turn + 1, "limit": 1}
+                message = {"role": "assistant", "tool_calls": [{
+                    "id": f"call_inventory_{turn}", "type": "function",
+                    "function": {"name": reader, "arguments": json.dumps(args)},
+                }]}
+        self.reply(message, request.get("stream", False))
+
+    def reply(self, message, stream):
+        finish = "tool_calls" if "tool_calls" in message else "stop"
+        meta = {"id": "chatcmpl-" + secrets.token_hex(8), "created": int(time.time()),
+                "model": "inventory", "object": "chat.completion.chunk" if stream else "chat.completion"}
+
+        def encode(choice):
+            return json.dumps({**meta, "choices": [{"index": 0, **choice}]}).encode()
+
+        if stream:
+            if "tool_calls" in message:
+                message["tool_calls"][0]["index"] = 0
+            body = (b"data: " + encode({"delta": message, "finish_reason": None})
+                    + b"\n\ndata: " + encode({"delta": {}, "finish_reason": finish})
+                    + b"\n\ndata: [DONE]\n\n")
+        else:
+            body = encode({"message": message, "finish_reason": finish})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream" if stream else "application/json")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(b'{"error":{"message":"inventory complete"}}')
+        self.wfile.write(body)
+
+
+DELAYS = (2, 4, 8, 16)
+
+
+def outcome(results, returncode):
+    if 11 in results:
+        return 11
+    if not results:
+        return 15
+    if returncode:
+        return 16
+    return results[-1]
 
 
 def catalog():
@@ -129,6 +177,7 @@ def catalog():
         route = "/" + secrets.token_hex(24)
         server.route = route + "/chat/completions"
         server.results = []
+        server.pending = 0
         url = f"http://127.0.0.1:{server.server_port}{route}"
         settings = config.setdefault("providers", {}).setdefault(provider, {}).setdefault("settings", {})
         settings.update(baseURL=url, apiKey="inventory")
@@ -137,13 +186,17 @@ def catalog():
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            run_model("Reply OK without calling tools.", dict(
-                os.environ, OPENCODE_CONFIG=str(probe), LLM_BASE_URL=url,
-                LLM_API_KEY="inventory", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"))
+            with tempfile.NamedTemporaryFile(dir=Path.cwd(), prefix="inventory-", suffix=".txt") as fixture:
+                fixture.write(b"inventory\n" * len(DELAYS))
+                fixture.flush()
+                server.fixture = fixture.name
+                result = run_model("Read only the inventory fixture if needed, then reply OK.", dict(
+                    os.environ, OPENCODE_CONFIG=str(probe), LLM_BASE_URL=url,
+                    LLM_API_KEY="inventory", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"))
         finally:
             server.shutdown()
             thread.join()
-        return max(server.results, default=15)
+        return outcome(server.results, result.returncode)
 
 
 def evidence(lines, pins):
