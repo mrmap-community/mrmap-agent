@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/serena-eval.yml
       - evaluation/serena/**
+      - automation/mcp_smoke.py
 
 permissions:
   contents: read
@@ -43,4 +44,5 @@ jobs:
           timeout -k 15s 6m docker run --rm --init --network none --cap-drop ALL \
             --security-opt no-new-privileges --pids-limit 256 --memory 4g --cpus 2 \
             -v "$RUNNER_TEMP/fixture:/fixture:ro" -v "$PWD/evaluation/serena/probe.py:/probe.py:ro" \
+            -v "$PWD/automation/mcp_smoke.py:/mcp_smoke.py:ro" \
             serena-eval | tee -a "$GITHUB_STEP_SUMMARY"

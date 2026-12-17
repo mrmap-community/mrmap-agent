@@ -1,6 +1,10 @@
 """Offline, deterministic MCP probe. No model, source execution or external services."""
 import json
+import os
 import re
+import runpy
+import threading
+from http.server import HTTPServer
 import shutil
 import signal
 import subprocess
@@ -12,7 +16,8 @@ CASES = (
     ("TypeScript", "frontend/src/ows-lib/XMLParser/parseCapabilities.ts",
      "getLayerBoundsFromBbox", "westBoundLongitude", ("resolveLayerSettings",)),
 )
-TOOLS = {"find_symbol", "find_referencing_symbols"}
+TOOLS = {"find_symbol", "find_referencing_symbols", "get_symbols_overview",
+         "find_implementations", "find_declaration"}
 
 
 def prepare(root):
@@ -24,10 +29,10 @@ def prepare(root):
     (root / "tsconfig.json").write_text('{"include":["frontend/**/*.ts"]}')
     config = Path.home() / ".serena"
     config.mkdir(exist_ok=True)
-    (config / "serena_config.yml").write_text("""
+    (config / "serena_config.yml").write_text(f"""
 language_backend: LSP
 projects: []
-fixed_tools: [find_symbol, find_referencing_symbols]
+fixed_tools: {json.dumps(sorted(TOOLS))}
 agent_interface: tools
 web_dashboard: false
 gui_log_window: false
@@ -36,11 +41,11 @@ ls_specific_settings:
     ls_path: /usr/local/bin/pyright-langserver
 """)
     (root / ".serena").mkdir()
-    (root / ".serena/project.yml").write_text("""
+    (root / ".serena/project.yml").write_text(f"""
 project_name: mrmap_probe
 language_servers: [python, typescript]
 read_only: true
-fixed_tools: [find_symbol, find_referencing_symbols]
+fixed_tools: {json.dumps(sorted(TOOLS))}
 """)
     subprocess.run(["git", "init", "-q", str(root)], check=True)
 
@@ -99,13 +104,110 @@ def compare(client, root, case, run):
     return valid
 
 
+def command(root):
+    return ["serena", "start-mcp-server", "--project", str(root), "--agent-interface", "tools",
+         "--enable-web-dashboard", "false", "--enable-gui-log-window", "false"]
+
+
+def check_opencode(root):
+    smoke = runpy.run_path("/mcp_smoke.py")
+    # Inspect the runtime namespace before using either lookup.
+    code = "const names = JSON.parse(await (async () => {\n" + smoke["INVENTORY_JS"] + """
+    })()).filter(name => name.startsWith("tools.serena.")).sort();
+    if (!names.length) return "pending";
+    const results = [];
+    for (const [language, relative_path, symbol, marker, callers] of CASES) {
+      const body = JSON.stringify(await tools.serena.find_symbol({
+        relative_path, name_path_pattern: symbol, include_body: true
+      }));
+      const refs = JSON.stringify(await tools.serena.find_referencing_symbols({
+        relative_path, name_path: symbol
+      }));
+      results.push(body.includes(symbol) && body.includes(marker)
+                   && callers.every(name => refs.includes(name)));
+    }
+    return JSON.stringify({names, results});
+    """.replace("CASES", json.dumps(CASES))
+
+    class ScriptedProvider(smoke["Inventory"]):
+        def do_POST(self):
+            size = int(self.headers.get("Content-Length", 0))
+            if self.path != "/v1/chat/completions" or not 0 < size < 2**22:
+                self.send_error(400)
+                return
+            request = json.loads(self.rfile.read(size))
+            message = {"role": "assistant", "content": "OK"}
+            if any(t["function"]["name"] == "execute" for t in request.get("tools", [])):
+                # One retry while the asynchronous MCP connection starts.
+                if self.server.attempts < 2 and not any(
+                    m["role"] == "tool" and "pending" not in str(m.get("content"))
+                    for m in request["messages"]
+                ):
+                    self.server.attempts += 1
+                    time.sleep(4)
+                    message = {"role": "assistant", "tool_calls": [{
+                        "id": f"call_probe_{self.server.attempts}", "type": "function",
+                        "function": {"name": "execute", "arguments": json.dumps({"code": code})},
+                    }]}
+            self.reply(message, request.get("stream", False))
+
+    with HTTPServer(("127.0.0.1", 0), ScriptedProvider) as server:
+        server.attempts = 0
+        config = {
+            "update": "disable", "snapshots": False,
+            "providers": {"local": {
+                "name": "Offline", "package": "@opencode/ai/providers/openai-compatible",
+                "settings": {"baseURL": f"http://127.0.0.1:{server.server_port}/v1", "apiKey": "offline"},
+                "models": {"build": {"modelID": "offline", "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
+                                     "limit": {"context": 131072, "output": 16384}}},
+            }},
+            "mcp": {"timeout": {"startup": 90000},
+                    "servers": {"serena": {"type": "local", "command": command(root)}}},
+        }
+        cfg = Path.home() / ".config/opencode/opencode.json"
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(json.dumps(config))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            result = subprocess.run(
+                ["opencode", "run", "--standalone", "--auto", "--format", "json",
+                 "--model", "local/build", "Run the offline navigation probe."],
+                cwd=root, env=dict(os.environ, OPENCODE_DISABLE_FREE_MODELS="1"),
+                capture_output=True, timeout=150)
+        finally:
+            server.shutdown()
+            thread.join()
+    print(f"\nOpenCode exit {result.returncode}, scripted calls {server.attempts}.")
+    expected = {"names": sorted("tools.serena." + name for name in TOOLS),
+                "results": [True] * len(CASES)}
+    outputs = []
+    for line in result.stdout.splitlines():
+        if not line.strip():
+            continue
+        event = json.loads(line)
+        if event["type"] == "error":
+            raise RuntimeError("OpenCode error")
+        if event["type"] == "tool_use":
+            part = event["part"]
+            state = part["state"]
+            if (part["tool"] != "execute" or state["status"] != "completed"
+                    or state["input"]["code"] != code or smoke["nested_metadata"](state).get("error")):
+                raise RuntimeError("Unexpected or failed Code Mode call")
+            outputs.append(state["output"])
+    if (result.returncode or len(outputs) != server.attempts or not outputs
+            or outputs[:-1] not in ([], ["pending"]) or outputs[-1] == "pending"
+            or json.loads(outputs[-1]) != expected):
+        raise RuntimeError("OpenCode catalog or navigation mismatch")
+    print("\nOpenCode Code Mode passed for Python and TypeScript with five Serena tools.")
+
+
 def main():
     root = Path.home() / "mrmap"
     prepare(root)
     start = time.monotonic()
     process = subprocess.Popen(
-        ["serena", "start-mcp-server", "--project", str(root), "--agent-interface", "tools",
-         "--enable-web-dashboard", "false", "--enable-gui-log-window", "false"],
+        command(root),
         cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
         client = Client(process)
@@ -116,11 +218,12 @@ def main():
         exposed = {t["name"] for t in catalog["tools"]}
         if exposed != TOOLS or catalog.get("nextCursor"):
             raise RuntimeError(f"Unexpected catalog ({len(exposed)} tools, {len(TOOLS-exposed)} missing)")
-        print(f"Serena initialization and catalog {time.monotonic()-start:.2f}s. Two read-only tools.\n")
+        print(f"Serena initialization and catalog {time.monotonic()-start:.2f}s. Five read-only tools.\n")
         print("|Language|Round|grep bytes|File bytes|MCP bytes|grep + read ms|MCP ms|Callers|Check|")
         print("|---|---|---|---|---|---|---|---|---|")
         outcomes = [compare(client, root, case, run) for run in (1, 2, 3) for case in CASES]
-        return int(not all(outcomes))
+        if not all(outcomes):
+            return 1
     finally:
         process.stdin.close()
         try:
@@ -128,6 +231,9 @@ def main():
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+
+
+    check_opencode(root)
 
 
 if __name__ == "__main__":
