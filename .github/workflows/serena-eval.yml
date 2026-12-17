@@ -1,0 +1,46 @@
+name: Offline Serena evaluation
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/serena-eval.yml
+      - evaluation/serena/**
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Fetch fixed public sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          fetch_snapshot() {
+            local dir="$RUNNER_TEMP/$1"
+            git init -q "$dir"
+            git -C "$dir" fetch --no-tags --depth=1 "https://github.com/$2.git" "$3"
+            test "$(git -C "$dir" rev-parse FETCH_HEAD)" = "$3"
+          }
+          fetch_snapshot serena oraios/serena 5e4f5cd173c7ff3eed37ee3f1de6c266b937c5dc
+          fetch_snapshot mrmap mrmap-community/mrmap c5aca88e3c16cf8694a4c27fe5f765cdf893c8d0
+          mkdir "$RUNNER_TEMP/fixture" "$RUNNER_TEMP/source"
+          git -C "$RUNNER_TEMP/serena" archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/source"
+          git -C "$RUNNER_TEMP/mrmap" archive FETCH_HEAD scripts/migration_graph_smoke.py \
+            frontend/src/ows-lib/XMLParser/parseCapabilities.ts | tar -x -C "$RUNNER_TEMP/fixture"
+      - name: Prepare disposable LSP environment
+        run: docker build -f evaluation/serena/Dockerfile -t serena-eval "$RUNNER_TEMP/source"
+      - name: Compare local search and Serena over stdio without network access
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout -k 15s 6m docker run --rm --init --network none --cap-drop ALL \
+            --security-opt no-new-privileges --pids-limit 256 --memory 4g --cpus 2 \
+            -v "$RUNNER_TEMP/fixture:/fixture:ro" -v "$PWD/evaluation/serena/probe.py:/probe.py:ro" \
+            serena-eval | tee -a "$GITHUB_STEP_SUMMARY"
