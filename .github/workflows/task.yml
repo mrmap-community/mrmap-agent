@@ -174,6 +174,7 @@ jobs:
           PATCH: ${{ runner.temp }}/mrmap-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}.patch
           AGENT_MODEL: ${{ (fromJSON(needs.prepare.outputs.task).kind == 'ci' || fromJSON(needs.prepare.outputs.task).kind == 'conflict') && (vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL) || (vars.AGENT_BUILD_MODEL || vars.AGENT_MODEL) }}
           OPENCODE_DISABLE_FREE_MODELS: '1'
+          SERENA_RUNNERS: ${{ vars.SERENA_RUNNERS }}
           GIT_LFS_SKIP_SMUDGE: '1'
           GIT_TERMINAL_PROMPT: '0'
         run: |
@@ -245,6 +246,16 @@ jobs:
           if [[ -f opencode.json ]]; then
             jq '.mcp.servers = ((.mcp.servers // {}) | with_entries(select(.key == "orm-lens" or .key == "playwright")))' opencode.json > "$work/opencode.json"
             export OPENCODE_CONFIG="$work/opencode.json"
+          fi
+          if [[ -n "${SERENA_RUNNERS:-}" ]]; then
+            pair='^mrmap-runner-docker-([0-9a-f]{12}),mrmap-runner-docker-([0-9a-f]{12})$'
+            if [[ "$SERENA_RUNNERS" =~ $pair && "${BASH_REMATCH[1]}" != "${BASH_REMATCH[2]}" &&
+                  ",$SERENA_RUNNERS," == *",$RUNNER_NAME,"* ]]; then
+              python3 -I /opt/mrmap-runner/serena_pilot.py "$work"
+              export OPENCODE_CONFIG="$work/opencode.json"
+              guidance='Prefer tools.serena for Python and TypeScript symbol navigation. Its read-only source snapshot predates your edits. Verify current files in the checkout and use local search if needed.'
+              prompt="$prompt"$'\n'"$guidance"
+            fi
           fi
           # Runner-local profile overrides repository defaults; legacy runners keep defaults.
           if [[ "$(jq -er '.kind' <<< "$TASK")" == ci || "$(jq -er '.kind' <<< "$TASK")" == conflict ]]; then
@@ -611,6 +622,7 @@ jobs:
           PATCH: ${{ runner.temp }}/repair-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-0.patch
           AGENT_MODEL: ${{ vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL }}
           OPENCODE_DISABLE_FREE_MODELS: '1'
+          SERENA_RUNNERS: ${{ vars.SERENA_RUNNERS }}
           GIT_LFS_SKIP_SMUDGE: '1'
           GIT_TERMINAL_PROMPT: '0'
         run: |
@@ -688,6 +700,16 @@ jobs:
           if [[ -f opencode.json ]]; then
             jq '.mcp.servers = ((.mcp.servers // {}) | with_entries(select(.key == "orm-lens" or .key == "playwright")))' opencode.json > "$work/opencode.json"
             export OPENCODE_CONFIG="$work/opencode.json"
+          fi
+          if [[ -n "${SERENA_RUNNERS:-}" ]]; then
+            pair='^mrmap-runner-docker-([0-9a-f]{12}),mrmap-runner-docker-([0-9a-f]{12})$'
+            if [[ "$SERENA_RUNNERS" =~ $pair && "${BASH_REMATCH[1]}" != "${BASH_REMATCH[2]}" &&
+                  ",$SERENA_RUNNERS," == *",$RUNNER_NAME,"* ]]; then
+              python3 -I /opt/mrmap-runner/serena_pilot.py "$work"
+              export OPENCODE_CONFIG="$work/opencode.json"
+              guidance='Prefer tools.serena for Python and TypeScript symbol navigation. Its read-only source snapshot predates your edits. Verify current files in the checkout and use local search if needed.'
+              printf '\n%s\n' "$guidance" >> "$work/prompt.txt"
+            fi
           fi
           AGENT_MODEL="${MRMAP_RUNNER_REPAIR_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
           : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
