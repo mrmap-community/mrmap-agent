@@ -691,7 +691,11 @@ def scan_for_publication(patch, base_sha):
     with tempfile.TemporaryDirectory() as scanner_dir:
         binary = Path(scanner_dir) / 'gitleaks'
         gate.install(binary)
-        gate.scan([patch], binary, base_sha)
+        try:
+            gate.scan([patch], binary, base_sha)
+        except Exception as exc:
+            print("Publication blocked: " + gate.failure_reason(exc) + ".", flush=True)
+            raise
 
 
 def publish():

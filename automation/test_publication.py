@@ -20,6 +20,17 @@ spec.loader.exec_module(publication)
 
 
 class PublicationPolicy(unittest.TestCase):
+    def test_failure_messages_are_bounded(self):
+        for error, expected in (
+            (publication.Finding({b'internal-endpoint', b'untrusted'}), 'finding internal-endpoint, other-secret-rule'),
+            (publication.ScannerError('untrusted'), 'scanner unavailable, invalid or failed'),
+            (subprocess.TimeoutExpired('untrusted', 130), 'scanner timeout'),
+            (publication.Rejected('untrusted'), 'input validation failed'),
+            (OSError('untrusted'), 'I/O failure'),
+            (RuntimeError('untrusted'), 'internal error'),
+        ):
+            self.assertEqual(publication.failure_reason(error), expected)
+
     def test_missing_and_modified_scanner_fail_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / 'scanner'
@@ -59,9 +70,9 @@ class PublicationPolicy(unittest.TestCase):
 
     def test_cli_never_discloses_error_or_secret(self):
         output = io.StringIO()
-        with patch('sys.argv', ['publication', 'scan', 'missing']), contextlib.redirect_stdout(output):
+        with patch('sys.argv', ['publication', 'scan', 'missing', '--binary', '/missing/scanner']), contextlib.redirect_stdout(output):
             self.assertEqual(publication.main(), 1)
-        self.assertEqual(output.getvalue(), 'Publication blocked: secret scan or input validation failed.\n')
+        self.assertEqual(output.getvalue(), 'Publication blocked: scanner unavailable, invalid or failed.\n')
 
 
 class ActualScanner(unittest.TestCase):
@@ -84,6 +95,76 @@ class ActualScanner(unittest.TestCase):
     def scan(self, data, name='file.txt'):
         (self.payload / name).write_bytes(data)
         publication.scan([self.payload], self.binary)
+
+    def patch_bytes(self, path, lines):
+        return (b'diff --git a/' + path + b' b/' + path + b'\nindex ' + b'a' * 40 + b'..' +
+                b'b' * 40 + b' 100644\n--- a/' + path + b'\n+++ b/' + path +
+                b'\n@@ -1 +1,' + str(len(lines)).encode() + b' @@\n-old\n' +
+                b''.join(b'+    ' + line + b'\n' for line in lines))
+
+    def test_six_reviewed_lines_pass_only_in_the_correct_patch(self):
+        data = b''.join(self.patch_bytes(path, sorted(lines)) for path, lines in publication.EXAMPLES.items())
+        self.assertEqual(sum(map(len, publication.EXAMPLES.values())), 6)
+        for name in ('candidate.patch', 'mrmap-123-1-742.patch', 'repair-123-1-743-0.patch'):
+            f = self.payload / name
+            f.write_bytes(data)
+            publication.scan([self.payload] if name == 'candidate.patch' else [f], self.binary, 'a' * 40)
+            self.assertEqual(f.read_bytes(), data)
+        with self.assertRaises(publication.Finding):
+            publication.scan([f], self.binary)
+        # A failed second scan must never grant the exception.
+        blocked = subprocess.CompletedProcess([], 23, stdout=b'internal-endpoint\n')
+        error = subprocess.CompletedProcess([], 2, stdout=b'')
+        with patch.object(publication.subprocess, 'run', side_effect=[blocked, error]), self.assertRaises(publication.ScannerError):
+            publication.scan([f], self.binary, 'a' * 40)
+        log = self.payload / 'backend.log'
+        log.write_bytes(data)
+        with self.assertRaises(publication.Finding):
+            publication.scan([self.payload], self.binary, 'a' * 40)
+
+    def test_fixture_cannot_hide_other_endpoints_or_credentials(self):
+        path = b'backend/tests/django/extras/test_ssrf_host_policy.py'
+        literal, = publication.EXAMPLES[path]
+        valid = self.patch_bytes(path, [literal])
+        f = self.payload / 'candidate.patch'
+        for data in (self.patch_bytes(b'backend/settings.py', [literal]),
+                     self.patch_bytes(path, [literal.replace(b'0.9', b'0.8')]),
+                     self.patch_bytes(path, [literal + b' # changed']),
+                     self.patch_bytes(path, [literal, b'http://10.0.0.9/private']),
+                     valid + self.patch_bytes(b'backend/app.py', [literal]),
+                     valid.replace(b'@@ -1 +1,1', b'@@ -1 +1,2'),
+                     valid.replace(b'+++ b/', b'+++ b/other/'),
+                     self.patch_bytes(path, [literal, self.secret])):
+            f.write_bytes(data)
+            with self.subTest(case=len(data)), self.assertRaises(publication.Finding):
+                publication.scan([f], self.binary, 'a' * 40)
+
+    def test_context_and_deleted_examples_and_malformed_hunks(self):
+        path = b'backend/MrMap/settings.py'
+        line = b'# configure your proxy like "http://10.0.0.1:8080"'
+        patch_data = self.patch_bytes(path, [line])
+        for hunk in (b'@@ -1 +0,0 @@\n-' + line,
+                     b'@@ -1 +1,2 @@\n ' + line + b'\n+more',
+                     b'@@ -1 +1 @@\n-old\n+new\n@@ -9 +9 @@\n-old\n+' + line):
+            data = patch_data.split(b'@@')[0] + hunk + b'\n'
+            self.assertNotIn(b'http://', publication.fixture_view(data))
+        for bad in (b'garbage', b'@@ -1 +1 @@\n+' + line, b'@@ -0,0 +1 @@\n!' + line):
+            data = patch_data.split(b'@@')[0] + bad + b'\n'
+            self.assertEqual(publication.fixture_view(data), data)
+
+    def test_cli_classifies_findings_without_leaking_data(self):
+        f = self.payload / 'sensitive-name.log'
+        for data, expected in ((b'http://10.9.8.7/secret', 'internal-endpoint'),
+                               (self.secret, 'other-secret-rule'),
+                               (b'GIT binary patch\nliteral 123\n', 'binary patch reconstruction failed')):
+            f.write_bytes(data)
+            output = io.StringIO()
+            with patch('sys.argv', ['publication', 'scan', str(f), '--binary', str(self.binary)]), \
+                    contextlib.redirect_stdout(output):
+                self.assertEqual(publication.main(), 1)
+            self.assertIn(expected, output.getvalue())
+            self.assertNotIn(f.name, output.getvalue())
+            self.assertNotIn(data.decode().splitlines()[0], output.getvalue())
 
     def test_negative_control(self):
         self.scan(b'ordinary patch and useful diagnostic: frontend-lint exit 1')
