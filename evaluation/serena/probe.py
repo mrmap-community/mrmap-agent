@@ -27,6 +27,7 @@ def prepare(root):
     (config / "serena_config.yml").write_text("""
 language_backend: LSP
 projects: []
+fixed_tools: [find_symbol, find_referencing_symbols]
 agent_interface: tools
 web_dashboard: false
 gui_log_window: false
