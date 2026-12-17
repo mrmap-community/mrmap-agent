@@ -7,6 +7,10 @@ on:
         description: Run independent filesystem and randomized OpenCode tool checks
         type: boolean
         default: false
+      effort_benchmark:
+        description: Compare low and medium on fixed MrMap tasks only (one provider-a runner)
+        type: boolean
+        default: false
       development_load:
         description: Run eight isolated MrMap repair benchmarks on the pilot pool
         type: boolean
@@ -63,9 +67,33 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as stream:
               stream.write('labels=' + json.dumps(labels) + '\n')
           PYTHON
+  benchmark-reference:
+    needs: admission
+    if: inputs.effort_benchmark
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify the fixed reference solutions
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s automation -p test_effort_bench.py
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          python3 -c 'from automation.effort_bench import CASES; print(CASES[2].reference)' > "$work/wms.ts"
+          cd "$work"
+          curl -fsS https://registry.npmjs.org/typescript/-/typescript-6.0.3.tgz -o ts.tgz
+          test "$(openssl dgst -sha512 -binary ts.tgz | openssl base64 -A)" = 'y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=='
+          tar -xzf ts.tgz
+          node package/bin/tsc --strict --noEmit wms.ts
   runner:
     needs: admission
-    if: ${{ !inputs.development_load && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    if: ${{ !inputs.effort_benchmark && !inputs.development_load && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
     name: Test ${{ matrix.runner }}
     runs-on:
       group: mrmap-production
@@ -377,7 +405,7 @@ jobs:
           rm -rf -- "$WORK"
   development:
     needs: admission
-    if: inputs.development_load && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: inputs.development_load && !inputs.effort_benchmark && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     name: Repair ${{ matrix.module }} on ${{ inputs.load_profile }}
     runs-on:
       group: mrmap-production
@@ -534,3 +562,40 @@ jobs:
           rm -f -- "$phase_log"
           printf "Phase development-6: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
           exit "$phase_status"
+
+  benchmark:
+    needs: benchmark-reference
+    if: inputs.effort_benchmark && github.ref == 'refs/heads/main'
+    runs-on:
+      group: mrmap-production
+      labels: [self-hosted, linux, opencode, mrmap-agent, mrmap-profile-provider-a]
+    permissions: {}
+    concurrency:
+      group: mrmap-effort-benchmark
+      cancel-in-progress: false
+    timeout-minutes: 60
+    steps:
+      - name: Compare effort levels with simulated tools
+        shell: bash
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          umask 077
+          exec >/dev/null 2>&1
+          test "$(id -u)" -eq 1001
+          test ! -S /var/run/docker.sock
+          test ! -r /run/secrets/registrar_key
+          test -z "${MUI_RECIPES_API_KEY:-}"
+          if gh auth token >/dev/null 2>&1 || command -v docker || command -v sudo; then
+            exit 1
+          fi
+          work=$(mktemp -d "$RUNNER_TEMP/effort.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          git init -q "$work/controller"
+          git -C "$work/controller" fetch --no-tags --depth=1 https://github.com/mrmap-community/mrmap-agent.git "$GITHUB_SHA"
+          git -C "$work/controller" show "$GITHUB_SHA:automation/effort_bench.py" > "$work/check.py"
+          cd "$work"
+          export -n GITHUB_STEP_SUMMARY
+          env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL \
+            -u GITHUB_OUTPUT -u GITHUB_ENV python3 -I -u check.py >> "$GITHUB_STEP_SUMMARY"
