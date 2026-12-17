@@ -46,8 +46,11 @@ def configure(repo, work):
     (root / ".serena").mkdir()
     (root / ".serena/project.yml").write_text(json.dumps(dict(
         project_name="mrmap", language_servers=sorted(languages), read_only=True, fixed_tools=TOOLS)))
-    (home / "language_servers").mkdir()
-    (home / "language_servers/static").symlink_to(SEED, target_is_directory=True)
+    # Pyright creates its own resource directory even with a fixed executable.
+    static = home / "language_servers/static"
+    static.mkdir(parents=True)
+    (static / "TypeScriptLanguageServer").symlink_to(
+        SEED / "TypeScriptLanguageServer", target_is_directory=True)
     (home / "serena_config.yml").write_text(json.dumps(dict(
         language_backend="LSP", projects=[], fixed_tools=TOOLS, agent_interface="tools",
         web_dashboard=False, gui_log_window=False, ls_specific_settings={
