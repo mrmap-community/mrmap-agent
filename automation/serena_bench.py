@@ -61,7 +61,14 @@ def trial(lang, records, enabled, send=shared["request"]):
                     or not all(isinstance(v, str) for v in args.values())):
                 return "submit-shape", totals
             names = sorted(s.strip() for s in args["callers"].split(","))
-            return ("pass" if args["fact"] == fact and names == sorted(callers) else "wrong"), totals
+            fact_ok = args["fact"] == fact
+            callers_ok = names == sorted(callers)
+            if not (fact_ok and callers_ok):
+                totals["diagnosis"] = (
+                    "fact and callers mismatch" if not fact_ok and not callers_ok else
+                    "fact mismatch" if not fact_ok else "callers mismatch"
+                )
+            return ("pass" if fact_ok and callers_ok else "wrong"), totals
         if not isinstance(args, dict) or set(args) != {"symbol"}:
             return "lookup-shape", totals
         if args["symbol"] != symbol:
@@ -77,8 +84,8 @@ def trial(lang, records, enabled, send=shared["request"]):
 
 def main():
     data = json.loads(gzip.decompress(base64.b64decode(os.environ.pop("REPLAY"), validate=True)))
-    print("|Round|Task|Serena|Result|Seconds|Prompt|Completion|Reasoning|Lookups|Semantic|")
-    print("|---|---|---|---|---|---|---|---|---|---|")
+    print("|Round|Task|Serena|Result|Seconds|Prompt|Completion|Reasoning|Lookups|Semantic|Diagnosis|")
+    print("|---|---|---|---|---|---|---|---|---|---|---|")
     pairs = []
     for run in range(2):
         for i, lang in enumerate(CASES):
@@ -88,8 +95,9 @@ def main():
                 result, totals = trial(lang, data[lang], enabled)
                 seconds = time.monotonic() - start
                 pair[enabled] = (result, seconds)
+                diagnosis = totals.pop("diagnosis", "-")
                 values = "|".join(str(v) if v is not None else "-" for v in totals.values())
-                print(f"|{run+1}|{lang}|{'on' if enabled else 'off'}|{result}|{seconds:.2f}|{values}|")
+                print(f"|{run+1}|{lang}|{'on' if enabled else 'off'}|{result}|{seconds:.2f}|{values}|{diagnosis}|")
             pairs.append(pair)
     matched = [p for p in pairs if all(r == "pass" for r, _ in p.values())]
     for enabled in (False, True):
