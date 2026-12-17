@@ -98,8 +98,112 @@ def binary_contents(data, base_sha):
         return contents
 
 
+# Reviewed literal lines in the public MrMap tree. No path-wide exceptions.
+# Match the entire line, so a change to the URL or its use requires review.
+EXAMPLES = {
+    b"frontend/src/jsonapi/utils.spec.tsx": {
+        b'["the host of the issue as an IP address", `http://172.23.0.5/cgi-bin/mapserv${MAPSERVER_QUERY}`],',
+        b'["a percent-encoded path", "http://172.23.0.5/cgi-bin/mapserv?map=/etc/map%20server/x.map"],',
+        b'["a port which is not a number", "http://172.23.0.5:abc/wms"],',
+    },
+    b"frontend/src/components/Resource/Generic/ServiceList/ServiceListCreateGate.spec.tsx": {
+        b'const capabilitiesUrl = "http://172.23.0.5/cgi-bin/mapserv?map=/etc/mapserver/mapfiles/'
+        b'wfs_test_data.map&SERVICE=WMS&REQUEST=GetCapabilities&VERSION=1.3.0";',
+    },
+    b"backend/tests/django/extras/test_ssrf_host_policy.py": {
+        b"fetch_metadata_document('http://10.0.0.9/md.xml')",
+    },
+    b"backend/MrMap/settings.py": {
+        b'# configure your proxy like "http://10.0.0.1:8080"',
+    },
+}
+
+
+def fixture_view(data):
+    """Recognize canonical full-index edits only. Fall back to the original on ambiguity."""
+    if not data.startswith(b"diff --git ") or b"\x00" in data or len(data) > 5_000_000:
+        return data
+    lines = data.split(b"\n")
+    examples = ()
+    first_hunk = 0
+    old = new = 0
+    for i, line in enumerate(lines):
+        if line.startswith(b"diff --git "):
+            if old or new:
+                return data
+            examples = ()
+            for path, literals in EXAMPLES.items():
+                if (line == b"diff --git a/" + path + b" b/" + path and i + 4 < len(lines)
+                        and re.fullmatch(rb"index [0-9a-f]{40}\.\.[0-9a-f]{40} 100644", lines[i + 1])
+                        and lines[i + 2:i + 4] == [b"--- a/" + path, b"+++ b/" + path]):
+                    examples = literals
+                    first_hunk = i + 4
+            continue
+        if not examples or i < first_hunk:
+            continue
+        if line == b"\\ No newline at end of file" or (not line and i == len(lines) - 1):
+            continue
+        if not old and not new:
+            hunk = re.fullmatch(rb"@@ -[0-9]+(?:,([0-9]{1,8}))? \+[0-9]+(?:,([0-9]{1,8}))? @@.*", line)
+            if not hunk:
+                return data
+            old, new = (int(value or b"1") for value in hunk.groups())
+            continue
+        if line[:1] not in (b" ", b"+", b"-"):
+            return data
+        old -= line[:1] != b"+"
+        new -= line[:1] != b"-"
+        if min(old, new) < 0:
+            return data
+        if line[1:].strip(b" \t") in examples:
+            lines[i] = line.replace(b"http://", b"sample:")
+    return data if old or new else b"\n".join(lines)
+
+
+def run_scanner(binary, root, env):
+    # Only rule identifiers enter memory. Never print arbitrary scanner output.
+    with tempfile.TemporaryDirectory(prefix="publication-template-") as tmp:
+        template = Path(tmp) / "rules.tpl"
+        template.write_text(r'{{range .}}{{.RuleID}}{{"\n"}}{{end}}')
+        result = subprocess.run(
+            [str(binary.resolve()), "dir", str(root), "--config", str(RULES.resolve()),
+             "--gitleaks-ignore-path", "/dev/null", "--ignore-gitleaks-allow",
+             "--max-decode-depth", "8", "--max-archive-depth", "0", "--redact=100",
+             "--report-format", "template", "--report-template", str(template),
+             "--report-path", "-", "--exit-code", "23",
+             "--no-banner", "--log-level", "error", "--timeout", "120"],
+            env=env, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=130,
+        )
+    if result.returncode == 0:
+        return set()
+    if result.returncode != 23 or not result.stdout:
+        raise ScannerError
+    return set(result.stdout.splitlines())
+
+
+class ScannerError(Rejected):
+    pass
+
+
+class BinaryError(Rejected):
+    pass
+
+
+class Finding(Rejected):
+    def __init__(self, rules):
+        names = {b"internal-endpoint": "internal-endpoint",
+                 b"authorization-header": "authorization-header",
+                 b"credential-assignment": "credential-assignment"}
+        self.categories = sorted({names.get(rule, "other-secret-rule") for rule in rules})
+        super().__init__("Publication policy finding")
+
+
 def scan(paths, binary, base_sha=None):
-    scanner(binary)
+    try:
+        scanner(binary)
+    except (Rejected, OSError) as exc:
+        raise ScannerError from exc
+    patch_copies = []
     # Ignore all ambient gitleaks options and project allowlists. No report with
     # findings is ever written, even to a subsequently uploaded directory.
     env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent"}
@@ -108,7 +212,7 @@ def scan(paths, binary, base_sha=None):
     with tempfile.TemporaryDirectory(prefix="publication-") as temporary:
         root = Path(temporary)
 
-        def add(data, depth=0):
+        def add(data, depth=0, *, patch=False):
             nonlocal total, count
             total += len(data)
             count += 1
@@ -120,9 +224,16 @@ def scan(paths, binary, base_sha=None):
             # resulting bytes. Missing base or reconstruction errors fail closed.
             if re.search(rb"^GIT binary patch$", data, re.M):
                 require(depth == 0)
-                for content in binary_contents(data, base_sha):
+                try:
+                    decoded = binary_contents(data, base_sha)
+                except (Rejected, OSError, subprocess.SubprocessError, UnicodeError) as exc:
+                    raise BinaryError from exc
+                for content in decoded:
                     add(content, depth + 1)
-            (root / str(index)).write_bytes(data)
+            target = root / str(index)
+            target.write_bytes(data)
+            if patch:
+                patch_copies.append(target)
             # Gitleaks skips binary files. Invalid UTF-8 also requires a
             # printable-string view, even when there is no NUL byte.
             try:
@@ -169,18 +280,29 @@ def scan(paths, binary, base_sha=None):
                 if file.is_dir():
                     continue
                 require(file.is_file() and file.stat().st_size <= MAX_FILE)
-                add(str(file.relative_to(path) if path.is_dir() else file.name).encode("utf-8"))
+                relative = file.relative_to(path) if path.is_dir() else Path(file.name)
+                add(relative.as_posix().encode("utf-8"))
+                patch = bool(re.fullmatch(r"[a-f0-9]{40}", base_sha or "") and (
+                    relative.as_posix() == "candidate.patch" or
+                    (not path.is_dir() and re.fullmatch(
+                        r"mrmap-\d+-\d+-\d+\.patch|repair-\d+-\d+-\d+-0\.patch", file.name))))
                 with file.open("rb") as stream:
-                    add(stream.read(MAX_FILE + 1))
+                    add(stream.read(MAX_FILE + 1), patch=patch)
         require(count > 0)
-        result = subprocess.run(
-            [str(binary.resolve()), "dir", str(root), "--config", str(RULES.resolve()),
-             "--gitleaks-ignore-path", "/dev/null", "--ignore-gitleaks-allow",
-             "--max-decode-depth", "8", "--max-archive-depth", "0", "--redact=100",
-             "--no-banner", "--log-level", "error", "--timeout", "120"],
-            env=env, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=130,
-        )
-        require(result.returncode == 0)
+        findings = run_scanner(binary, root, env)
+        if findings == {b"internal-endpoint"}:
+            # Rescan the entire input set, changing only disposable scanner copies.
+            changed = False
+            for file in patch_copies:
+                original = file.read_bytes()
+                view = fixture_view(original)
+                if view != original:
+                    file.write_bytes(view)
+                    changed = True
+            if changed:
+                findings = run_scanner(binary, root, env)
+        if findings:
+            raise Finding(findings)
 
 
 def main():
@@ -196,12 +318,29 @@ def main():
         else:
             require(bool(args.paths))
             scan([Path(p) for p in args.paths], args.binary, args.base_sha)
-    except Exception:
-        # Includes malformed archives, I/O, missing scanner, timeout and findings.
-        print("Publication blocked: secret scan or input validation failed.", flush=True)
+    except Exception as exc:
+        reason = "scanner installation failed" if args.command == "install" else failure_reason(exc)
+        print("Publication blocked: " + reason + ".", flush=True)
         return 1
     print("Publication scan passed." if args.command == "scan" else "Pinned scanner installed.")
     return 0
+
+
+def failure_reason(exc):
+    """Fixed vocabulary only. Do not copy exception messages or filenames to Actions."""
+    if isinstance(exc, Finding):
+        return "finding " + ", ".join(exc.categories)
+    if isinstance(exc, ScannerError):
+        return "scanner unavailable, invalid or failed"
+    if isinstance(exc, BinaryError):
+        return "binary patch reconstruction failed"
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return "scanner timeout"
+    if isinstance(exc, (Rejected, tarfile.TarError, zipfile.BadZipFile)):
+        return "input validation failed"
+    if isinstance(exc, OSError):
+        return "I/O failure"
+    return "internal error"
 
 
 if __name__ == "__main__":

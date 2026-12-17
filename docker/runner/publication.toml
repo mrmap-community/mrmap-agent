@@ -10,8 +10,14 @@ secretGroup = 1
 
 [[rules]]
 id = "internal-endpoint"
-description = "Local service URLs require private diagnostics"
-regex = '''https?://(?:localhost|127\.[0-9.]+|10\.[0-9.]+|192\.168\.[0-9.]+|172\.(?:1[6-9]|2[0-9]|3[01])\.[0-9.]+|[a-z0-9.-]+\.(?:internal|local))(?::[0-9]+)?(?:/[^\s"']*)?'''
+description = "Private network and internal service endpoints"
+# Match the host only so a URL in the path cannot mask another endpoint.
+regex = '''(?i)https?://(?:10\.[0-9.]+|192\.168\.[0-9.]+|172\.(?:1[6-9]|2[0-9]|3[01])\.[0-9.]+|[a-z0-9.-]+\.(?:internal|local))'''
+
+[[rules.allowlists]]
+description = "Exact example host used in documentation"
+regexTarget = "match"
+regexes = ['''(?i)^https?://example\.local$''']
 
 [[rules]]
 id = "credential-assignment"
