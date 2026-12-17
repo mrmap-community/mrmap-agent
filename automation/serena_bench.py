@@ -63,11 +63,11 @@ def trial(lang, records, enabled, send=shared["request"]):
             names = sorted(s.strip() for s in args["callers"].split(","))
             fact_ok = args["fact"] == fact
             callers_ok = names == sorted(callers)
-            totals["diagnosis"] = (
-                "fact and callers mismatch" if not fact_ok and not callers_ok else
-                "fact mismatch" if not fact_ok else
-                "callers mismatch" if not callers_ok else "-"
-            )
+            if not (fact_ok and callers_ok):
+                totals["diagnosis"] = (
+                    "fact and callers mismatch" if not fact_ok and not callers_ok else
+                    "fact mismatch" if not fact_ok else "callers mismatch"
+                )
             return ("pass" if fact_ok and callers_ok else "wrong"), totals
         if not isinstance(args, dict) or set(args) != {"symbol"}:
             return "lookup-shape", totals
