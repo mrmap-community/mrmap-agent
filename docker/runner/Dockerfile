@@ -76,7 +76,7 @@ RUN python3 -I /opt/mrmap-security/publication.py install \
  && chown -R root:root /opt/mrmap-security \
  && chmod -R go-w /opt/mrmap-security
 # Same Serena revision and language servers as the offline reference probe.
-RUN git init -q /opt/serena \
+RUN export HOME=/root && git init -q /opt/serena \
  && git -C /opt/serena fetch --depth=1 --no-tags https://github.com/oraios/serena.git 5e4f5cd173c7ff3eed37ee3f1de6c266b937c5dc \
  && git -C /opt/serena checkout --detach FETCH_HEAD \
  && python3 -m venv /opt/serena-build \
