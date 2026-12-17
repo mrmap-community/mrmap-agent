@@ -1,5 +1,7 @@
 """Offline, deterministic MCP probe. No model, source execution or external services."""
 import json
+import base64
+import gzip
 import os
 import re
 import runpy
@@ -86,6 +88,7 @@ class Client:
         return "\n".join(part["text"] for part in result["content"] if part["type"] == "text")
 
 
+RECORDS = {}
 def compare(client, root, case, run):
     lang, path, symbol, marker, callers = case
     begin = time.monotonic()
@@ -96,6 +99,9 @@ def compare(client, root, case, run):
     body = client.call("find_symbol", name_path_pattern=symbol, relative_path=path, include_body=True)
     refs = client.call("find_referencing_symbols", name_path=symbol, relative_path=path)
     elapsed = time.monotonic() - begin
+    if run == 1:
+        RECORDS[lang] = dict(read=source.decode(), grep=hits.decode(), find_symbol=body,
+                             find_referencing_symbols=refs)
     found = sum(bool(re.search(r"\b" + name + r"\b", refs)) for name in callers)
     valid = symbol in body and marker in body and found == len(callers)
     size = len(body.encode()) + len(refs.encode())
@@ -234,6 +240,7 @@ def main():
 
 
     check_opencode(root)
+    print("REPLAY=" + base64.b64encode(gzip.compress(json.dumps(RECORDS).encode())).decode())
 
 
 if __name__ == "__main__":

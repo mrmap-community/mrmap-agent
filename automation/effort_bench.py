@@ -80,8 +80,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def request(messages, effort):
-    body = dict(model=os.environ["LLM_MODEL_ID"], messages=messages, tools=TOOLS,
+def request(messages, effort, *, tools=TOOLS, metrics=None):
+    body = dict(model=os.environ["LLM_MODEL_ID"], messages=messages, tools=tools,
                 reasoning_effort=effort, temperature=0, max_completion_tokens=4096,
                 stream=True, stream_options={"include_usage": True})
     url = os.environ["LLM_BASE_URL"].rstrip("/") + "/chat/completions"
@@ -89,10 +89,10 @@ def request(messages, effort):
                "Content-Type": "application/json"}
     req = urllib.request.Request(url, json.dumps(body).encode(), headers)
     with urllib.request.build_opener(NoRedirect).open(req, timeout=300) as response:
-        return parse(response)
+        return parse(response, metrics)
 
 
-def parse(lines):
+def parse(lines, metrics=None):
     name = arguments = ""
     usage = {}
     finish = None
@@ -118,6 +118,8 @@ def parse(lines):
     if not finish:
         raise RuntimeError("incomplete")
     count = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+    if metrics is not None:
+        metrics.update(usage)
     return finish, name, arguments, count if type(count) is int and count >= 0 else None
 
 
