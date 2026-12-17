@@ -27,15 +27,19 @@ LOOKUPS = {
 def trial(lang, records, enabled, send=shared["request"]):
     symbol, question, fact, callers = CASES[lang]
     allowed = list(LOOKUPS)[:4 if enabled else 2]
-    tools = [tool(name, LOOKUPS[name]) for name in allowed]
-    tools.append(tool("submit", "Submit fact and comma-separated direct caller names.", "fact", "callers"))
+    lookups = [tool(name, LOOKUPS[name], "symbol") for name in allowed]
+    for lookup in lookups:
+        lookup["function"]["parameters"]["properties"]["symbol"]["enum"] = [symbol]
+    submit = tool("submit", "Submit fact and comma-separated direct caller names.", "fact", "callers")
     messages = [dict(role="user", content=(
         f"Inspect the {lang} file for {symbol}. All tools are scoped to this file and symbol. "
+        f'Pass exactly {{"symbol":"{symbol}"}} to every lookup. '
         f"{question} Identify every directly calling function in this file. "
         "Use at least one lookup, at most four, then submit exact identifiers only. "
         "Minimize context and calls. Issue one tool call per turn."))]
     totals = dict(prompt=0, completion=0, reasoning=0, calls=0, semantic=0)
     for turn in range(5):
+        tools = lookups if not turn else [submit] if turn == 4 else lookups + [submit]
         metrics = {}
         finish, name, raw, reasoning = send(messages, "medium", tools=tools, metrics=metrics)
         for key, value in (("prompt", metrics.get("prompt_tokens")),
@@ -44,23 +48,29 @@ def trial(lang, records, enabled, send=shared["request"]):
                 totals[key] = totals[key] + value if type(value) is int and value >= 0 else None
         if finish != "tool_calls" or name not in allowed + ["submit"]:
             return "selection", totals
+        if name == "submit" and not turn:
+            return "early-submit", totals
+        if not raw.strip():
+            return "empty-args", totals
         try:
             args = json.loads(raw)
         except (ValueError, RecursionError):
-            return "arguments", totals
+            return "invalid-json", totals
         if name == "submit":
-            if (not turn or not isinstance(args, dict) or set(args) != {"fact", "callers"}
-                    or not isinstance(args["callers"], str)):
-                return "arguments", totals
+            if (not isinstance(args, dict) or set(args) != {"fact", "callers"}
+                    or not all(isinstance(v, str) for v in args.values())):
+                return "submit-shape", totals
             names = sorted(s.strip() for s in args["callers"].split(","))
             return ("pass" if args["fact"] == fact and names == sorted(callers) else "wrong"), totals
-        if args != {}:
-            return "arguments", totals
+        if not isinstance(args, dict) or set(args) != {"symbol"}:
+            return "lookup-shape", totals
+        if args["symbol"] != symbol:
+            return "wrong-symbol", totals
         if turn == 4:
             return "limit", totals
         totals["calls"] += 1
         totals["semantic"] += int(name.startswith("find_"))
-        call = dict(id=f"call_{turn}", type="function", function=dict(name=name, arguments="{}"))
+        call = dict(id=f"call_{turn}", type="function", function=dict(name=name, arguments=json.dumps({"symbol": symbol})))
         messages.extend([dict(role="assistant", content=None, tool_calls=[call]),
                          dict(role="tool", tool_call_id=call["id"], content=records[name])])
 
