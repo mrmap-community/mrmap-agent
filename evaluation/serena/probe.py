@@ -26,6 +26,7 @@ def prepare(root):
     config.mkdir(exist_ok=True)
     (config / "serena_config.yml").write_text("""
 language_backend: LSP
+projects: []
 agent_interface: tools
 web_dashboard: false
 gui_log_window: false
