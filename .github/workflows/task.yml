@@ -17,7 +17,7 @@ on:
         required: true
         default: '1'
       recovery_autofix:
-        description: Apply native ESLint autofixes during recovery
+        description: Apply ESLint and RST heading autofixes during recovery
         type: boolean
         default: true
       recovery_task:
@@ -392,6 +392,7 @@ jobs:
       - name: Reconstruct proposed changes
         shell: bash
         env:
+          RST_AUTOFIX: ${{ inputs.recovery_run == '' || inputs.recovery_autofix }}
           TASK: ${{ needs.refresh.outputs.task }}
           MERGE_HELPER: ${{ runner.temp }}/merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}/merge_conflict.py
           PATCH: ${{ runner.temp }}/agent-patch/${{ format('mrmap-{0}-{1}-{2}.patch', inputs.recovery_run || github.run_id, inputs.recovery_attempt || github.run_attempt, inputs.issue) }}
@@ -420,6 +421,9 @@ jobs:
             git checkout --detach FETCH_HEAD
           fi
           git apply --index --binary --whitespace=nowarn "$PATCH"
+          if [[ "$(jq -er '.kind' <<< "$TASK")" == new && "$RST_AUTOFIX" == true ]]; then
+            python3 -I "$GITHUB_WORKSPACE/controller/automation/rst_headings.py"
+          fi
           if [[ "$(jq -er '.kind' <<< "$TASK")" == conflict ]]; then
             python3 "$MERGE_HELPER" validate .
           fi
@@ -785,6 +789,7 @@ jobs:
       - name: Reconstruct proposed changes
         shell: bash
         env:
+          RST_AUTOFIX: ${{ inputs.recovery_run == '' || inputs.recovery_autofix }}
           TASK: ${{ needs.refresh.outputs.task }}
           MERGE_HELPER: ${{ runner.temp }}/merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}/merge_conflict.py
           PATCH: ${{ runner.temp }}/agent-patch/${{ format('repair-{0}-{1}-{2}-0.patch', github.run_id, github.run_attempt, inputs.issue) }}
@@ -813,6 +818,9 @@ jobs:
             git checkout --detach FETCH_HEAD
           fi
           git apply --index --binary --whitespace=nowarn "$PATCH"
+          if [[ "$(jq -er '.kind' <<< "$TASK")" == new && "$RST_AUTOFIX" == true ]]; then
+            python3 -I "$GITHUB_WORKSPACE/controller/automation/rst_headings.py"
+          fi
           if [[ "$(jq -er '.kind' <<< "$TASK")" == conflict ]]; then
             python3 "$MERGE_HELPER" validate .
           fi
