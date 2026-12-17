@@ -10,10 +10,10 @@ import time
 shared = runpy.run_path(str(Path(__file__).with_name("effort_bench.py")))
 tool = shared["tool"]
 CASES = {
-    "Python": ("leaf_nodes", "Give the exact local variable holding dependencies.",
+    "Python": ("leaf_nodes", "Which local variable stores the set of dependencies?",
                "depended_on", {"cyclic", "main"}),
     "TypeScript": ("getLayerBoundsFromBbox",
-                   "Give the first XML child name used in the non-LatLonBoundingBox branch.",
+                   "Which XML child name comes first in the non-LatLonBoundingBox branch?",
                    "westBoundLongitude", {"resolveLayerSettings"}),
 }
 LOOKUPS = {
@@ -24,6 +24,23 @@ LOOKUPS = {
 }
 
 
+def fact_mismatch(value, expected, symbol):
+    """Report only fixed labels. Diagnostic comparisons never affect scoring."""
+    if not value.strip():
+        return "empty"
+    if value.strip() == symbol:
+        return "lookup symbol"
+    if value.strip() == expected:
+        return "whitespace"
+    if value.strip() in (f"'{expected}'", f'"{expected}"', f"`{expected}`"):
+        return "quoted"
+    if value.casefold() == expected.casefold():
+        return "case"
+    if expected in value:
+        return "extra text"
+    return "other"
+
+
 def trial(lang, records, enabled, send=shared["request"]):
     symbol, question, fact, callers = CASES[lang]
     allowed = list(LOOKUPS)[:4 if enabled else 2]
@@ -31,10 +48,15 @@ def trial(lang, records, enabled, send=shared["request"]):
     for lookup in lookups:
         lookup["function"]["parameters"]["properties"]["symbol"]["enum"] = [symbol]
     submit = tool("submit", "Submit fact and comma-separated direct caller names.", "fact", "callers")
+    fields = submit["function"]["parameters"]["properties"]
+    fields["fact"]["description"] = question + " Copy only the bare name, preserving case."
+    fields["callers"]["description"] = "Comma-separated names of all direct callers in this file."
     messages = [dict(role="user", content=(
         f"Inspect the {lang} file for {symbol}. All tools are scoped to this file and symbol. "
         f'Pass exactly {{"symbol":"{symbol}"}} to every lookup. '
-        f"{question} Identify every directly calling function in this file. "
+        f'For "fact", answer this question with one bare name from the function body: {question} '
+        'For "callers", list every directly calling function in this file, separated by commas. '
+        'Omit quotes, backticks, and explanations inside both values. '
         "Use at least one lookup, at most four, then submit exact identifiers only. "
         "Minimize context and calls. Issue one tool call per turn."))]
     totals = dict(prompt=0, completion=0, reasoning=0, calls=0, semantic=0)
@@ -63,12 +85,15 @@ def trial(lang, records, enabled, send=shared["request"]):
             names = sorted(s.strip() for s in args["callers"].split(","))
             fact_ok = args["fact"] == fact
             callers_ok = names == sorted(callers)
-            if not (fact_ok and callers_ok):
-                totals["diagnosis"] = (
-                    "fact and callers mismatch" if not fact_ok and not callers_ok else
-                    "fact mismatch" if not fact_ok else "callers mismatch"
-                )
-            return ("pass" if fact_ok and callers_ok else "wrong"), totals
+            if fact_ok and callers_ok:
+                return "pass", totals
+            reasons = []
+            if not fact_ok:
+                reasons.append("fact mismatch (" + fact_mismatch(args["fact"], fact, symbol) + ")")
+            if not callers_ok:
+                reasons.append("callers mismatch")
+            totals["diagnosis"] = ", ".join(reasons)
+            return "wrong", totals
         if not isinstance(args, dict) or set(args) != {"symbol"}:
             return "lookup-shape", totals
         if args["symbol"] != symbol:

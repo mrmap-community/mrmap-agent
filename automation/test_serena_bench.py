@@ -5,7 +5,8 @@ import serena_bench as bench
 
 
 class Navigation(unittest.TestCase):
-    def simulate(self, enabled, names, callers="main, cyclic", lookup_args=None, lang="Python"):
+    def simulate(self, enabled, names, callers="main, cyclic", lookup_args=None, lang="Python",
+                 submitted_fact=None):
         actions = iter(names)
         symbol, _, fact, _ = bench.CASES[lang]
 
@@ -25,10 +26,14 @@ class Navigation(unittest.TestCase):
             if len(messages) > 1:
                 previous = messages[-2]["tool_calls"][0]["function"]
                 self.assertEqual(json.loads(previous["arguments"]), {"symbol": symbol})
+            if "submit" in functions:
+                fields = functions["submit"]["properties"]
+                self.assertIn(bench.CASES[lang][1], fields["fact"]["description"])
+                self.assertNotIn(fact, json.dumps([messages[0], tools]))
             name = next(actions)
             raw = json.dumps({"symbol": symbol}) if lookup_args is None else lookup_args
             if name == "submit":
-                raw = json.dumps({"fact": fact, "callers": callers})
+                raw = json.dumps({"fact": fact if submitted_fact is None else submitted_fact, "callers": callers})
             # Exercise the actual streaming parser, including fragmented arguments.
             chunks = []
             for part in (raw[:5], raw[5:]):
@@ -51,6 +56,20 @@ class Navigation(unittest.TestCase):
                 self.assertEqual(result, "pass")
                 self.assertEqual(totals, dict(prompt=40, completion=10, reasoning=6,
                                               calls=1, semantic=int(enabled)))
+
+    def test_fact_diagnostics_preserve_exact_scoring(self):
+        for value, label in [
+            ("", "empty"), ("leaf_nodes", "lookup symbol"), (" depended_on", "whitespace"),
+            ("`depended_on`", "quoted"), ("DEPENDED_ON", "case"),
+            ("answer: depended_on", "extra text"), ("private|data\\n", "other"),
+        ]:
+            with self.subTest(value=value):
+                result, totals = self.simulate(False, ["read", "submit"], submitted_fact=value)
+                self.assertEqual(result, "wrong")
+                self.assertEqual(totals["diagnosis"], f"fact mismatch ({label})")
+        result, totals = self.simulate(True, ["find_symbol", "submit"], "main", submitted_fact="x")
+        self.assertEqual(result, "wrong")
+        self.assertEqual(totals["diagnosis"], "fact mismatch (other), callers mismatch")
 
     def test_fail_closed(self):
         self.assertEqual(self.simulate(False, ["find_symbol"])[0], "selection")
