@@ -2,10 +2,10 @@ name: Docker runner image
 on:
   pull_request:
     branches: [main, infra/protected-runner-registration]
-    paths: ['docker/runner/**', 'compose.yaml', '.env.example', '.github/workflows/runner-image.yml']
+    paths: ['docker/runner/**', 'evaluation/serena/runner_smoke.py', 'compose.yaml', '.env.example', '.github/workflows/runner-image.yml']
   push:
     branches: [main]
-    paths: ['docker/runner/**', 'compose.yaml', '.env.example', '.github/workflows/runner-image.yml']
+    paths: ['docker/runner/**', 'evaluation/serena/runner_smoke.py', 'compose.yaml', '.env.example', '.github/workflows/runner-image.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,6 +19,12 @@ jobs:
           persist-credentials: false
       - run: python3 -m unittest discover -s docker/runner -p 'test_*.py'
       - run: docker build --tag mrmap-runner:test docker/runner
+      - name: Check offline Serena catalog and both language servers
+        run: |
+          timeout -k 15s 4m docker run --rm --init --network none --user runner --cap-drop ALL \
+            --security-opt no-new-privileges -v "$PWD/evaluation/serena/probe.py:/probe.py:ro" \
+            -v "$PWD/evaluation/serena/runner_smoke.py:/check.py:ro" \
+            --entrypoint python3 mrmap-runner:test -I /check.py
       - name: Provision isolated CI coordination directory
         run: |
           sudo install -d -m 0755 /var/lib/mrmap-grounded{,/state}
