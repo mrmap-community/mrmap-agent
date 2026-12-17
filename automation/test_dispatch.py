@@ -87,7 +87,8 @@ class DispatchTests(unittest.TestCase):
             dispatch.assert_not_called()
             agent.dispatch()
             select.assert_called_once_with('', {670}, {
-                (670, agent.candidate_key(TASK)), (742, agent.candidate_key(OTHER))})
+                (670, agent.candidate_key(TASK)), (742, agent.candidate_key(OTHER))},
+                history=[a, dict(b, status='completed')])
             dispatch.assert_called_once_with(THIRD, 0)
 
     def test_scan_respects_batch_limit_and_manual_retry_generation(self):
@@ -120,6 +121,55 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual(agent.eligible_tasks('670', excluded={670}), [])
             self.assertEqual(agent.eligible_tasks('670', attempted={(670, agent.candidate_key(TASK))}), [TASK])
             self.assertEqual(agent.eligible_tasks('1281'), [])
+
+    def test_reapproval_waits_for_capacity_and_retries_once(self):
+        first = dict(run(status='completed'), created_at='2026-12-17T08:00:00Z')
+        retry = dict(run(n=3, status='completed', retry_of=1), created_at='2026-12-17T09:00:00Z')
+        history = [first, run(OTHER, 2)]
+        approval = {'event': 'labeled', 'label': {'name': agent.APPROVED},
+                    'actor': {'login': 'maintainer'}, 'created_at': '2026-12-17T07:59:00Z'}
+        events = [approval]
+
+        def api(path, **kwargs):
+            if path.startswith('issues?'):
+                return [{'number': 670}]
+            if path.startswith('issues/670/events?'):
+                self.assertTrue(kwargs['pages'])
+                return events
+            if path == 'collaborators/maintainer/permission':
+                return {'permission': 'write'}
+            self.fail(path)
+
+        with patch('agent.REVIEWERS', {'maintainer'}), patch('agent.api', side_effect=api), \
+                patch('agent.worker_history', return_value=history), \
+                patch('agent.active_controller_runs', return_value=[]), \
+                patch('agent.candidate', return_value=TASK), patch('agent.dispatch_one') as send:
+            agent.dispatch()
+            events.append(dict(approval, event='unlabeled'))
+            events.append(dict(approval, created_at='2026-12-17T08:30:00Z'))
+            with patch.dict(os.environ, {'AGENT_PARALLEL': '1'}):
+                agent.dispatch()
+            send.assert_not_called()
+            agent.dispatch()
+            send.assert_called_once_with(TASK, 1)
+            history.insert(0, retry)
+            events.append(dict(approval, label={'name': 'agent: paused'}, event='unlabeled',
+                               created_at='2026-12-17T09:01:00Z'))
+            agent.dispatch()
+            send.assert_called_once_with(TASK, 1)
+            events.append(dict(approval, created_at='2026-12-17T09:02:00Z'))
+            agent.dispatch()
+            self.assertEqual(send.call_args_list, [call(TASK, 1), call(TASK, 3)])
+
+    def test_reapproval_rejects_ambiguous_time_revocation_and_read_only_actor(self):
+        start = '2026-12-17T08:00:00Z'
+        event = {'event': 'labeled', 'label': {'name': agent.APPROVED},
+                 'actor': {'login': 'reader'}, 'created_at': '2026-12-17T08:01:00Z'}
+        for change in ({'created_at': None}, {'created_at': 'invalid'}, {'created_at': start},
+                       {'event': 'unlabeled'}, {'actor': None}, {}):
+            with self.subTest(change=change), patch('agent.api', side_effect=[
+                    [dict(event, **change)], {'permission': 'read' if not change else 'write'}]):
+                self.assertFalse(agent.authorized_approval(670, after=start))
 
     def test_disabled_automatic_dispatch_does_not_read_or_write(self):
         with patch.dict(os.environ, {'AGENT_ENABLED': 'false'}), \
