@@ -1,5 +1,10 @@
 name: Offline Serena evaluation
 on:
+  workflow_call:
+    outputs:
+      replay:
+        description: Compressed public navigation results
+        value: ${{ jobs.compare.outputs.replay }}
   workflow_dispatch:
   pull_request:
     branches: [main]
@@ -13,6 +18,8 @@ permissions:
 
 jobs:
   compare:
+    outputs:
+      replay: ${{ steps.compare.outputs.replay }}
     runs-on: ubuntu-latest
     timeout-minutes: 18
     steps:
@@ -38,6 +45,7 @@ jobs:
       - name: Prepare disposable LSP environment
         run: docker build -f evaluation/serena/Dockerfile -t serena-eval "$RUNNER_TEMP/source"
       - name: Compare local search and Serena over stdio without network access
+        id: compare
         shell: bash
         run: |
           set -euo pipefail
@@ -45,4 +53,13 @@ jobs:
             --security-opt no-new-privileges --pids-limit 256 --memory 4g --cpus 2 \
             -v "$RUNNER_TEMP/fixture:/fixture:ro" -v "$PWD/evaluation/serena/probe.py:/probe.py:ro" \
             -v "$PWD/automation/mcp_smoke.py:/mcp_smoke.py:ro" \
-            serena-eval | tee -a "$GITHUB_STEP_SUMMARY"
+            serena-eval > "$RUNNER_TEMP/compare.txt"
+          grep -v '^REPLAY=' "$RUNNER_TEMP/compare.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -E '^REPLAY=[A-Za-z0-9+/]+=*$' "$RUNNER_TEMP/compare.txt" | sed 's/^REPLAY=/replay=/' >> "$GITHUB_OUTPUT"
+          REPLAY=$(sed -n 's/^REPLAY=//p' "$RUNNER_TEMP/compare.txt") python3 -I -c '
+          import base64, gzip, json, os
+          data = json.loads(gzip.decompress(base64.b64decode(os.environ["REPLAY"], validate=True)))
+          assert set(data) == {"Python", "TypeScript"}
+          for record in data.values():
+              assert set(record) == {"read", "grep", "find_symbol", "find_referencing_symbols"}
+              assert all(isinstance(v, str) and v for v in record.values())'

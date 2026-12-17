@@ -46,3 +46,25 @@ The disposable container isolates the CLI and its built-in tools.
 
 This checks wiring only. Keep the production configuration unchanged until a
 separate paired evaluation measures agent success rate and inference cost.
+
+## Optional KKS comparison
+
+After merge, run from a trusted checkout:
+
+    gh workflow run smoke.yml --repo mrmap-community/mrmap-agent --ref main -f serena_benchmark=true
+
+Select only this benchmark. It takes precedence over the other smoke modes.
+The hosted workflow captures the first round's four public results per language
+and passes them as compressed JSON. One provider-a worker replays them in
+memory. No generated command runs. The summary contains only fixed categories
+and metrics. No installation on production workers is required.
+
+Both arms allow grep and whole-file read. The treatment adds scoped definition
+and reference lookups. Each task requires a body detail and all direct callers.
+Two rounds reverse order at medium effort. Each trial permits four lookups and
+a final submission (40 requests maximum across eight trials). A failed trial
+makes the job red. Compare pass rates before matched times. Semantic counts
+show actual uptake. Prompt tokens include repeated context, and reasoning is
+part of completion usage when reported by KKS. Missing metrics show as dashes.
+Elapsed times exclude live LSP startup and retrieval. This measures tool choice
+and inference with recorded data, not end-to-end OpenCode or PR quality.
