@@ -88,6 +88,24 @@ class ActualScanner(unittest.TestCase):
     def test_negative_control(self):
         self.scan(b'ordinary patch and useful diagnostic: frontend-lint exit 1')
 
+    def test_loopback_and_documentation_endpoints_are_publishable(self):
+        self.scan(b'+ http://localhost:8000/docs https://127.0.0.1:8080/v1 '
+                  b'http://127.0.0.2 https://[::1]:8443 https://example.local:8443/path '
+                  b'https://api.example.org http://192.0.2.10 https://demo.example')
+
+    def test_example_exception_is_limited_to_one_endpoint_match(self):
+        for url in (b'https://db.local', b'https://api.example.local',
+                    b'https://example.local.internal', b'http://localhost.corp.local',
+                    b'https://192.168.1.1', b'http://172.16.0.5',
+                    b'http://10.23.42.5', b'https://SERVICE.INTERNAL'):
+            with self.subTest(url=url), self.assertRaises(publication.Rejected):
+                self.scan(b'+ https://example.local:8080/docs ' + url)
+
+    def test_loopback_and_example_urls_do_not_suppress_secrets(self):
+        for url in (b'http://localhost/', b'https://example.local/'):
+            with self.subTest(url=url), self.assertRaises(publication.Rejected):
+                self.scan(url + self.secret)
+
     def test_cli_scan_with_payload_and_options(self):
         (self.payload / 'file.txt').write_text('ordinary patch')
         with patch('sys.argv', ['publication', 'scan', str(self.payload),
