@@ -4,3 +4,4 @@ self-hosted-runner:
     - mrmap-agent-pilot
     - opencode
     - grounded-maintenance
+    - mrmap-profile-provider-a
