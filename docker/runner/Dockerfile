@@ -75,5 +75,19 @@ COPY --chown=0:0 --chmod=0644 publication.py publication.toml prompt_transport.p
 RUN python3 -I /opt/mrmap-security/publication.py install \
  && chown -R root:root /opt/mrmap-security \
  && chmod -R go-w /opt/mrmap-security
+# Same Serena revision and language servers as the offline reference probe.
+RUN git init -q /opt/serena \
+ && git -C /opt/serena fetch --depth=1 --no-tags https://github.com/oraios/serena.git 5e4f5cd173c7ff3eed37ee3f1de6c266b937c5dc \
+ && git -C /opt/serena checkout --detach FETCH_HEAD \
+ && python3 -m venv /opt/serena-build \
+ && /opt/serena-build/bin/pip install --no-cache-dir uv==0.9.18 \
+ && npm install --global --ignore-scripts --no-audit --no-fund pyright@1.1.403 \
+ && cd /opt/serena \
+ && HOME=/root /opt/serena-build/bin/uv sync --frozen --no-dev --python /usr/bin/python3 \
+ && HOME=/root SERENA_HOME=/opt/serena-seed .venv/bin/serena download-ls-dependencies typescript \
+ && test -d /opt/serena-seed/language_servers/static \
+ && rm -rf .git /opt/serena-build /root/.cache/uv \
+ && chmod -R go-w /opt/serena /opt/serena-seed
+COPY --chown=0:0 --chmod=0644 serena_pilot.py /opt/mrmap-runner/serena_pilot.py
 WORKDIR /home/runner
 ENTRYPOINT ["/usr/bin/python3", "-I", "/opt/mrmap-runner/fleet.py", "runner"]
