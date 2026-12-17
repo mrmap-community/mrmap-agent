@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
@@ -258,7 +259,7 @@ def sonar_diagnostics(run_id):
     return ''
 
 
-def authorized_approval(n):
+def authorized_approval(n, *, after=None):
     """Only a current write-capable collaborator may approve local inference.
 
     GitHub enforces label mutation permissions too; timeline verification also
@@ -270,7 +271,17 @@ def authorized_approval(n):
                  and event.get('label', {}).get('name') == APPROVED]
     if not approvals or approvals[-1]['event'] != 'labeled':
         return False
-    actor = approvals[-1].get('actor', {}).get('login', '')
+    latest = approvals[-1]
+    if after is not None:
+        # GitHub records both events and workflow starts in UTC at second precision.
+        # Ambiguous ordering must never release an unchanged candidate.
+        try:
+            fmt = '%Y-%m-%dT%H:%M:%SZ'
+            if datetime.strptime(latest.get('created_at'), fmt) <= datetime.strptime(after, fmt):
+                return False
+        except (TypeError, ValueError):
+            return False
+    actor = (latest.get('actor') or {}).get('login', '')
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:\[bot\])?', actor):
         return False
     permission = api(f'collaborators/{quote(actor, safe="")}/permission', missing=True)
@@ -413,7 +424,12 @@ Review or CI context:\n{detail[:42000]}
     return task, prompt
 
 
-def eligible_tasks(requested, excluded=(), attempted=()):
+def latest_attempt(history, identity):
+    return max((run for run in history if (worker_identity(run) or ())[:2] == identity),
+               key=lambda run: run['run_number'], default=None)
+
+
+def eligible_tasks(requested, excluded=(), attempted=(), *, history=()):
     """Existing admission policy, plus dispatcher-owned reservation filtering."""
     if requested:
         numbers = [int(requested)]
@@ -432,8 +448,15 @@ def eligible_tasks(requested, excluded=(), attempted=()):
             continue
         try:
             task = candidate(n)
-            if task and (requested or (n, candidate_key(task)) not in attempted):
-                tasks.append(task)
+            if not task:
+                continue
+            identity = (n, candidate_key(task))
+            if not requested and identity in attempted:
+                previous = latest_attempt(history, identity)
+                started = previous and previous.get('created_at')
+                if not started or not authorized_approval(n, after=started):
+                    continue
+            tasks.append(task)
         except (ValueError, RuntimeError) as exc:
             print(f'Skipping #{n}: {exc}')
             if requested:
@@ -569,16 +592,12 @@ def dispatch():
     print(f'Active issue reservations: {sorted(active)}; admission slots: {free}', flush=True)
     if not free:
         return
-    tasks = eligible_tasks(requested, active, attempted)
+    tasks = eligible_tasks(requested, active, attempted, history=history)
     for task in tasks[:min(free, batch_limit())]:
-        # A manual request explicitly supersedes the last visible attempt of
-        # this exact candidate. Repeated dispatches of the same retry generation
-        # are still duplicates; they cannot all execute after the issue lock.
-        identity = (task['issue'], candidate_key(task))
-        retry_of = max((run['run_number'] for run in history
-                        if (worker_identity(run) or ())[:2] == identity),
-                       default=0) if requested else 0
-        dispatch_one(task, retry_of)
+        # Both explicit and re-approved retries use the same per-issue admission
+        # fence. A duplicate dispatch cannot consume the same generation twice.
+        previous = latest_attempt(history, (task['issue'], candidate_key(task)))
+        dispatch_one(task, previous['run_number'] if previous else 0)
 
 
 def admission_allowed(task):
@@ -679,7 +698,7 @@ def forbidden(path):
 
 def pause(n, reason):
     api(f'issues/{n}/labels', {'labels': [PAUSED]})
-    print(f'Paused #{n}: {reason}. Review the safe Actions status; remove {PAUSED!r} and manually dispatch the issue to retry an unchanged candidate.')
+    print(f'Paused #{n}: {reason}. Review the safe Actions status; remove {PAUSED!r} and reapply {APPROVED!r} to retry an unchanged candidate.')
 
 
 def scan_for_publication(patch, base_sha):
