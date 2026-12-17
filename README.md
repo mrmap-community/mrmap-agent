@@ -66,7 +66,7 @@ reviews, current head, CI completion and retry limits; a wakeup never bypasses
 those checks or the AGENT_ENABLED / AGENT_STATUS_SYNC switches.
 
 The short dispatcher shares the existing `mrmap-dispatch` concurrency group
-with manual discovery and the hourly catch-up scan. A scan starts independent
+with manual discovery and the scheduled catch-up scan. A scan starts independent
 `MrMap Agent task` workflows via the native GitHub workflow-dispatch API and
 then releases the group; it never waits for the workers. Each issue run's
 completion wakes discovery again (success, failure or cancellation). GitHub may
@@ -88,14 +88,18 @@ jobs appear, and confirms the returned run ID is visible before releasing
 the dispatcher lock. It never blindly retries an ambiguous POST. The
 existing candidate policy is unchanged. The worker revalidates the candidate
 fingerprint and earlier run records under the per-issue lock before OpenCode.
-An unchanged automatic candidate is attempted once while the Actions run
-record is retained; this prevents completion-triggered retry loops, including
-infrastructure failures. For a deliberate retry, resolve the failure, remove
-`agent: paused` if present, then run **MrMap Agent** with the issue number.
-A manual retry still needs approval, a valid candidate and a free admission
+For a deliberate retry, resolve the failure, remove `agent: paused` if present,
+then remove and reapply `agent: approved` as a collaborator with write access.
+A standing approval or a pause removal alone cannot retry unchanged work.
+The latest authorized approval must be strictly newer than the last matching
+worker run's creation time. Equal timestamps fail closed. Multiple approvals
+before dispatch coalesce into one request. If all slots are busy, a later
+scan can still pick it up. A new matching worker record consumes the request
+even if the worker fails. The manual **MrMap Agent** issue input remains
+available. Both paths require an eligible candidate and a free admission
 slot. Do not invoke the internal worker workflow directly. An API error
 fails closed; native locks, candidate revalidation and the existing publication
-checks remain the final fences. The hourly scan is the recovery path for
+checks remain the final fences. The scheduled scan is the recovery path for
 missed events. Deleting run records removes their historical retry evidence.
 
 A deliberately rejected implementation is different from retrying a failed
