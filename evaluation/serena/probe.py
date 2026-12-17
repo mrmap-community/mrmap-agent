@@ -156,9 +156,9 @@ def check_opencode(root):
         config = {
             "update": "disable", "snapshots": False,
             "providers": {"local": {
-                "package": "aisdk:@ai-sdk/openai-compatible",
+                "name": "Offline", "package": "@opencode/ai/providers/openai-compatible",
                 "settings": {"baseURL": f"http://127.0.0.1:{server.server_port}/v1", "apiKey": "offline"},
-                "models": {"build": {"modelID": "offline", "capabilities": {"tools": True},
+                "models": {"build": {"modelID": "offline", "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
                                      "limit": {"context": 131072, "output": 16384}}},
             }},
             "mcp": {"timeout": {"startup": 90000},

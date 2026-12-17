@@ -7,8 +7,9 @@ is needed. No Docker image is published.
 The preparation steps fetch pinned public Serena and MrMap revisions, install
 Serena from its frozen uv lock and prepare the language servers. Those steps
 need network access. The disposable container then starts without networking,
-with usage reporting and the dashboard disabled. Only two public files and
-the probe and shared smoke module are mounted read-only. The probe creates a temporary project inside
+with usage reporting and the dashboard disabled. Two public files,
+the probe and the shared smoke module are mounted read-only. The probe creates
+a temporary project inside
 the container and rejects any advertised tools beyond the five navigation tools.
 Never mount a production checkout, credentials, or the Docker socket.
 
