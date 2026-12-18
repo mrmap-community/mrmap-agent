@@ -30,6 +30,17 @@ jobs:
       issue: '2147483647'
       candidate_key: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
       retry_of: '0'
+  review-input-contract:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/review-work.yml
+    with:
+      pr: '2147483647'
+      issue: '2147483646'
+      candidate_key: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+      retry_of: '0'
   workflow-security:
     runs-on: ubuntu-latest
     timeout-minutes: 5

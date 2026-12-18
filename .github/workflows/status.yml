@@ -12,7 +12,7 @@ on:
   schedule:
     - cron: '11,26,41,56 * * * *'
   workflow_run:
-    workflows: [MrMap Agent, MrMap Agent task, Process one issue]
+    workflows: [MrMap Agent, MrMap Agent task, Process one issue, MrMap Review task]
     types: [completed]
 permissions:
   contents: read

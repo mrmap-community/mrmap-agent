@@ -4,7 +4,7 @@ on:
   repository_dispatch:
     types: [mrmap-agent-wakeup]
   workflow_run:
-    workflows: [MrMap Agent, MrMap Agent task, Process one issue]
+    workflows: [MrMap Agent, MrMap Agent task, Process one issue, MrMap Review task]
     types: [requested, in_progress, completed]
   push:
     branches: [main]

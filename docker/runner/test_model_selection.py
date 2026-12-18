@@ -10,10 +10,11 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class ModelSelectionTests(unittest.TestCase):
     def test_model_precedence_in_all_workflows(self):
-        expected = {"task.yml": (1, 2), "preflight.yml": (0, 1), "smoke.yml": (5, 4)}
+        expected = {"task.yml": (1, 2, 0), "preflight.yml": (0, 1, 0),
+                    "smoke.yml": (5, 4, 0), "review.yml": (0, 0, 1)}
         for path, counts in expected.items():
             text = (ROOT / ".github/workflows" / path).read_text()
-            for role, count in zip(("BUILD", "REPAIR"), counts):
+            for role, count in zip(("BUILD", "REPAIR", "REVIEW"), counts):
                 statements = re.findall(r'^\s*(AGENT_MODEL="\$\{MRMAP_RUNNER_' + role + r'_MODEL:.*")$', text, re.M)
                 self.assertEqual(len(statements), count, (path, role))
                 for statement in statements:
@@ -30,7 +31,7 @@ class ModelSelectionTests(unittest.TestCase):
                         self.assertEqual(result, model)
 
     def test_all_production_agent_paths_check_delegated_config(self):
-        for path, count in (("task.yml", 2), ("preflight.yml", 1)):
+        for path, count in (("task.yml", 2), ("preflight.yml", 1), ("review.yml", 1)):
             text = (ROOT / ".github/workflows" / path).read_text()
             self.assertEqual(text.count('if gh auth token >/dev/null 2>&1; then'), count)
             self.assertEqual(text.count('test -r /etc/opencode/opencode.json'), count)

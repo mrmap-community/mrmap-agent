@@ -275,7 +275,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertIn('group: mrmap-dispatch', dispatcher)
         self.assertIn('python3 automation/agent.py dispatch', dispatcher)
         self.assertNotIn('matrix:', dispatcher)
-        self.assertIn('workflows: [MrMap Agent task, Process one issue]', dispatcher)
+        self.assertIn('workflows: [MrMap Agent task, Process one issue, MrMap Review task]', dispatcher)
         self.assertIn('types: [completed]', dispatcher)
         self.assertIn('actions: write', dispatcher)
         self.assertIn("run-name: 'Process issue #", worker)

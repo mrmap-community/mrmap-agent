@@ -1,9 +1,11 @@
 """Read-only controller snapshot; only the designated dashboard issue is edited."""
 import datetime as dt
+import json
 from urllib.parse import quote
 
-from agent import APPROVED, REPO, is_agent_runner
+from agent import APPROVED, REPO, OWNER, is_agent_runner, task_branch, permitted_pr
 from status import CONTROLLER, gh, pages, task_groups, phase_of
+from review import worker_identity as review_identity, META, MARKER as REVIEW_MARKER, review_bot
 
 DASHBOARD = 10
 MARKER = '<!-- mrmap-agent-dashboard -->'
@@ -84,6 +86,63 @@ def labels(issue):
     return {label['name'] for label in issue.get('labels', [])}
 
 
+def review_rows(runs):
+    """Active review workflow runs: (pr, issue, phase, runner, run, jobs by name)."""
+    rows = []
+    for run, jobs in runs:
+        identity = review_identity(run)
+        if not identity:
+            continue
+        pr, _, number, _ = identity
+        by_name = {job['name']: job for job in jobs}
+        phase, runner = phase_of(by_name)
+        rows.append((pr, number, phase or 'queued', runner, run, by_name))
+    return rows
+
+
+def review_board(numbers):
+    """Per-PR technical review state from the reviewer identity's formal reviews."""
+    rows = []
+    for number in sorted(numbers):
+        try:
+            rows.extend(_review_rows_for(number))
+        except Exception as exc:  # A review lookup must never break the dashboard refresh.
+            print(f'Review board skipped issue {number}: {exc}', flush=True)
+    return rows
+
+
+def _review_rows_for(number):
+    branch = task_branch(number)
+    prs = gh(f'repos/{REPO}/pulls?state=open&head={quote(OWNER + ":" + branch)}')
+    if len(prs) != 1 or not permitted_pr(number, prs[0], prs[0]['base']['ref']):
+        return []
+    pr = prs[0]
+    reviews = pages(f'repos/{REPO}/pulls/{pr["number"]}/reviews?per_page=100', 'reviews')
+    mine = [r for r in reviews if (r.get('user') or {}).get('login', '').lower() == review_bot()
+            and REVIEW_MARKER.search(r.get('body') or '')]
+    author = (pr.get('user') or {}).get('login', '').lower()
+    humans = [r for r in reviews if r['state'] == 'APPROVED'
+              and (r.get('user') or {}).get('login', '').lower() not in {review_bot(), author}]
+    if not mine and not humans:
+        return []
+    last = max(mine, key=lambda r: (r.get('submitted_at') or '', r['id']), default=None)
+    meta = {}
+    if last:
+        match = META.search(last['body'])
+        if match:
+            try:
+                meta = json.loads(match.group(1))
+            except ValueError:
+                meta = {}
+    findings = (' · '.join(f'{p}: {meta.get(p.lower(), 0)}' for p in ('P0', 'P1', 'P2', 'P3'))
+                if meta else '—')
+    return [{'issue': number, 'pr': pr['number'], 'state': last['state'] if last else '—',
+             'sha': meta.get('sha') or '', 'model': meta.get('model') or '—',
+             'cycles': meta.get('cycles', 0), 'findings': findings,
+             'link': last['html_url'] if last else '',
+             'human': 'yes' if humans else 'open'}]
+
+
 def render(runs, issues, now):
     assignments, tasks = snapshot(runs)
     count = len(assignments)
@@ -140,6 +199,30 @@ def render(runs, issues, now):
         lines.append('- None')
     elif len(attention) > 30:
         lines.append(f'- … {len(attention) - 30} more')
+    reviews = review_rows(runs)
+    lines += ['', f'### Technical reviews ({len(reviews)})', '',
+              'Independent reviewer role; a technical pass never replaces the human approval.']
+    for pr, number, phase, runner, run, by_name in reviews[:20]:
+        step = next((s.get('name') for job in by_name.values() for s in job.get('steps', [])
+                     if s.get('status') == 'in_progress'), None)
+        started = next((job.get('started_at') for job in by_name.values() if job.get('started_at')), None)
+        lines.append(f'- {issue_link(number, issues)} → [PR #{pr}]({BASE}{REPO}/pull/{pr}) — {phase}'
+                     f'{" on " + runner if runner else ""} · {cell(step or "waiting")} · '
+                     f'{elapsed(started, now)} · [job]({BASE}{CONTROLLER}/actions/runs/{int(run["id"])})')
+    if not reviews:
+        lines.append('- None')
+    board = review_board(set(issues))
+    lines += ['', f'### Technical review board ({len(board)})', '',
+              'Last formal review per PR. Human approval counts only non-bot, non-author approvals.', '',
+              '| Issue | PR | Last review | Reviewed commit | Model | Cycles | Findings | Human approval |',
+              '| --- | --- | --- | --- | --- | --- | --- | --- |']
+    if not board:
+        lines.append('| — | — | No formal review yet | — | — | — | — | open |')
+    for row in board[:30]:
+        review_link = f'[review]({row["link"]})' if row['link'] else '—'
+        lines.append(f'| {issue_link(row["issue"], issues)} | [#{row["pr"]}]({BASE}{REPO}/pull/{row["pr"]}) '
+                     f'| {cell(row["state"])} {review_link} | `{row["sha"][:12] or "—"}` | {cell(row["model"])} '
+                     f'| {row["cycles"]} | {cell(row["findings"])} | {row["human"]} |')
     lines += ['', '### Links', '',
               f'[Runner availability]({BASE}{CONTROLLER}/settings/actions/runners) · '
               f'[All workflow runs]({BASE}{CONTROLLER}/actions) · '

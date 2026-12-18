@@ -205,7 +205,9 @@ def review_ids(reviews, messages):
 
 # Only controller-owned presentation labels are excluded from task identity.
 DISPLAY_LABELS = {'agent: queued', 'agent: working', 'agent: validating',
-                  'agent: repairing', 'agent: awaiting CI', 'agent: failed', 'agent: ci failed'}
+                  'agent: repairing', 'agent: awaiting CI', 'agent: failed', 'agent: ci failed',
+                  'agent: changes requested', 'agent: technical review passed',
+                  'agent: ready for human review', 'agent: review failed'}
 RUNNER_LABELS = {f'runner: {n:02d}' for n in range(1, 6)}
 
 # Legacy issue labels remain for cleanup; new Docker runners use the project text field.
@@ -587,17 +589,22 @@ def dispatch():
     if parallel < 1:
         raise ValueError('AGENT_PARALLEL must be positive')
     history = worker_history()
-    active, attempted = reservations(history, active_controller_runs())
+    active_runs = active_controller_runs()
+    active, attempted = reservations(history, active_runs)
+    import review
+    review_prs, review_issues, review_attempted = review.reservations(active_runs)
     free = max(0, parallel - len(active))
     print(f'Active issue reservations: {sorted(active)}; admission slots: {free}', flush=True)
-    if not free:
-        return
-    tasks = eligible_tasks(requested, active, attempted, history=history)
-    for task in tasks[:min(free, batch_limit())]:
-        # Both explicit and re-approved retries use the same per-issue admission
-        # fence. A duplicate dispatch cannot consume the same generation twice.
-        previous = latest_attempt(history, (task['issue'], candidate_key(task)))
-        dispatch_one(task, previous['run_number'] if previous else 0)
+    if free:
+        # An issue under active review is not admitted for build work in the same scan.
+        tasks = eligible_tasks(requested, active | review_issues, attempted, history=history)
+        for task in tasks[:min(free, batch_limit())]:
+            # Both explicit and re-approved retries use the same per-issue admission
+            # fence. A duplicate dispatch cannot consume the same generation twice.
+            previous = latest_attempt(history, (task['issue'], candidate_key(task)))
+            dispatch_one(task, previous['run_number'] if previous else 0)
+    # The additive reviewer role is dispatched last and never delays build admission.
+    review.dispatch_scan(active_runs, active | review_issues, review_prs, review_attempted)
 
 
 def admission_allowed(task):
