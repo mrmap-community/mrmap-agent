@@ -525,6 +525,73 @@ class PublicationTests(unittest.TestCase):
         self.assertIn('[P1] correctness', body)
         self.assertNotIn('correctness** —', body)  # no dangling em-dash without a headline
 
+    def test_nested_review_object_is_unwrapped(self):
+        # Observed live on PR #2009: the whole review was wrapped under a top-level
+        # 'review' key, discarding a complete valid review. Unwrapping must recover it,
+        # promoting the outer model when the inner object carries none.
+        outer = {'review': {'pr': 2009, 'verdict': 'pass', 'summary': 'Looks good.',
+                            'findings': [], 'prior_findings_status': 'none'},
+                 'model': 'local/build'}
+        safe = review.validate_review(outer, set())
+        self.assertEqual(safe['verdict'], 'pass')
+        self.assertEqual(safe['model'], 'local/build')
+        self.assertEqual(safe['findings'], [])
+
+    def test_nested_review_with_unsafe_inner_verdict_still_fails_closed(self):
+        # The unwrap must not weaken verdict normalisation: a nested 'approve' (never a
+        # valid verdict) still raises rather than being silently accepted.
+        outer = {'review': {'verdict': 'approve', 'summary': 'x', 'findings': []},
+                 'model': 'm'}
+        with self.assertRaises(ValueError):
+            review.validate_review(outer, set())
+
+    def test_finding_field_synonyms_are_promoted(self):
+        # Observed live on PR #2008: a complete P1 blocker used synonym field names
+        # (file/reproduction/regression_test). Promote them onto the canonical schema so
+        # the substantive review is preserved instead of discarded.
+        item = {'priority': 'P1', 'category': 'tests',
+                'file': 'backend/a/tests_x.py', 'line': '134-135, 155',
+                'description': 'Contract fixture suite is red on its own head.',
+                'reproduction': 'Run the note acceptance command in django-tests.',
+                'impact': 'The stated acceptance command fails.',
+                'fix': 'Fence the two KVP examples as http.',
+                'regression_test': 'tests_x must pass under manage.py test.'}
+        safe = review.validate_review(review_json('changes', [item]),
+                                      {'backend/a/tests_x.py'})
+        self.assertEqual(safe['verdict'], 'changes')  # P1 blocker preserved
+        fnd = safe['findings'][0]
+        self.assertEqual(fnd['path'], 'backend/a/tests_x.py')
+        self.assertEqual(fnd['scenario'], 'Run the note acceptance command in django-tests.')
+        self.assertEqual(fnd['test'], 'tests_x must pass under manage.py test.')
+        self.assertEqual(fnd['priority'], 'P1')
+
+    def test_missing_required_field_without_synonym_still_fails_closed(self):
+        # Only recognised synonyms rescue a field; a genuinely missing required field
+        # (and a blank synonym, which carries no substance) must still raise.
+        base = {k: v for k, v in finding().items() if k not in ('scenario', 'test')}
+        with self.assertRaises(ValueError):
+            review.validate_review(review_json('changes', [base]), {'backend/mrmap/views.py'})
+        blank_syn = dict(base, reproduction='   ')
+        with self.assertRaises(ValueError):
+            review.validate_review(review_json('changes', [blank_syn]), {'backend/mrmap/views.py'})
+
+    def test_synonym_finding_is_published_and_blocks(self):
+        # End-to-end: a synonym P1 blocker publishes as a blocking review with its
+        # substance (scenario/impact/fix) in the body, not silently dropped.
+        self.env()
+        fake = FakeGitHub()
+        item = {'priority': 'P1', 'category': 'tests', 'file': 'backend/mrmap/views.py',
+                'line': 42, 'description': 'Missing permission check.',
+                'reproduction': 'Anonymous user reads another organization object.',
+                'impact': 'Data leak.', 'fix': 'Add the permission class and a test.'}
+        self.publish(fake, review_json('changes', [item]))
+        posted = fake.posts_to('pulls/1880/reviews')
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0].get('event'), 'REQUEST_CHANGES')
+        body = posted[0]['comments'][0]['body']
+        self.assertIn('Anonymous user reads another organization object.', body)
+        self.assertIn('[P1] tests', body)
+
     def test_invalid_verdict_is_repaired_toward_safety(self):
         safe = review.validate_review(review_json('pass', [finding('P0')]), {'backend/mrmap/views.py'})
         self.assertEqual(safe['verdict'], 'changes')
