@@ -469,7 +469,21 @@ def publish(pn):
         print(f'PR #{pn} head already reviewed; discarding duplicate result.', flush=True)
         return
     changed = {f['filename'] for f in api(query(f'pulls/{pn}/files'), pages=True)}
-    review = validate_review(data, changed)
+    try:
+        review = validate_review(data, changed)
+    except ValueError as exc:
+        # Fail-closed stays the contract, but the rejected structure was previously
+        # discarded silently (only "Invalid review verdict" survived in the log),
+        # leaving the model's actual output unobservable. Keep a capped, sanitized
+        # preview so a review that keeps re-dispatching can be diagnosed from the
+        # Actions log. Collapse whitespace so the value cannot smuggle a new `::`
+        # workflow command onto its own line, and neutralize mentions like the rest
+        # of this file. The exception is re-raised unchanged.
+        preview = json.dumps(data, ensure_ascii=True)
+        preview = re.sub(r'\s+', ' ', sanitize(preview))[:300]
+        print(f'Rejected review for PR #{pn} at {task["sha"][:12]}: {exc}. '
+              f'Refused output preview: {preview}', flush=True)
+        raise
     counts = {p: sum(1 for f in review['findings'] if f['priority'] == p) for p in PRIORITIES}
     for finding in review['findings']:
         finding['fingerprint'] = fingerprint(finding)
