@@ -175,6 +175,15 @@ jobs:
           AGENT_MODEL: ${{ (fromJSON(needs.prepare.outputs.task).kind == 'ci' || fromJSON(needs.prepare.outputs.task).kind == 'conflict') && (vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL) || (vars.AGENT_BUILD_MODEL || vars.AGENT_MODEL) }}
           OPENCODE_DISABLE_FREE_MODELS: '1'
           SERENA_RUNNERS: ${{ vars.SERENA_RUNNERS }}
+          AGENT_CANARY_RUNNERS: ${{ vars.AGENT_CANARY_RUNNERS }}
+          AGENT_CANARY_BUILD_TIMEOUT_MIN: ${{ vars.AGENT_CANARY_BUILD_TIMEOUT_MIN }}
+          AGENT_CANARY_REPAIR_TIMEOUT_MIN: ${{ vars.AGENT_CANARY_REPAIR_TIMEOUT_MIN }}
+          AGENT_CANARY_LOG_LEVEL: ${{ vars.AGENT_CANARY_LOG_LEVEL }}
+          AGENT_CANARY_MAX_BYTES: ${{ vars.AGENT_CANARY_MAX_BYTES }}
+          AGENT_CANARY_KEEP_TOKENS: ${{ vars.AGENT_CANARY_KEEP_TOKENS }}
+          AGENT_BUILD_TIMEOUT_MIN: ${{ vars.AGENT_BUILD_TIMEOUT_MIN }}
+          AGENT_REPAIR_TIMEOUT_MIN: ${{ vars.AGENT_REPAIR_TIMEOUT_MIN }}
+          AGENT_LOG_LEVEL: ${{ vars.AGENT_LOG_LEVEL }}
           GIT_LFS_SKIP_SMUDGE: '1'
           GIT_TERMINAL_PROMPT: '0'
         run: |
@@ -268,11 +277,31 @@ jobs:
             echo 'Runner model configured.'
           fi
           status=0
+          # --- Canary levers (runner-name gated; unset vars keep current behavior) ---
+          OPENCODE_TIMEOUT_MIN="${AGENT_BUILD_TIMEOUT_MIN:-180}"
+          OPENCODE_LOGLEVEL="${AGENT_LOG_LEVEL:-warn}"
+          if [[ -n "${AGENT_CANARY_RUNNERS:-}" ]] && [[ ",$AGENT_CANARY_RUNNERS," == *",$RUNNER_NAME,"* ]]; then
+            echo "Canary runner active: $RUNNER_NAME"
+            if [[ -n "${AGENT_CANARY_BUILD_TIMEOUT_MIN:-}" ]]; then OPENCODE_TIMEOUT_MIN="$AGENT_CANARY_BUILD_TIMEOUT_MIN"; fi
+            if [[ -n "${AGENT_CANARY_LOG_LEVEL:-}" ]]; then OPENCODE_LOGLEVEL="$AGENT_CANARY_LOG_LEVEL"; fi
+            cfg="$work/opencode.json"
+            if [[ -n "${AGENT_CANARY_MAX_BYTES:-}" ]] || [[ -n "${AGENT_CANARY_KEEP_TOKENS:-}" ]]; then
+              if [[ ! -f "$cfg" ]]; then echo '{}' > "$cfg"; export OPENCODE_CONFIG="$cfg"; fi
+              if [[ -n "${AGENT_CANARY_MAX_BYTES:-}" ]]; then
+                jq --argjson n "$AGENT_CANARY_MAX_BYTES" '.tool_output = ((.tool_output // {}) + {max_bytes:$n})' "$cfg" > "$cfg.canary" && mv "$cfg.canary" "$cfg"
+              fi
+              if [[ -n "${AGENT_CANARY_KEEP_TOKENS:-}" ]]; then
+                jq --argjson k "$AGENT_CANARY_KEEP_TOKENS" '.compaction = ((.compaction // {}) + {keep:{tokens:$k}})' "$cfg" > "$cfg.canary" && mv "$cfg.canary" "$cfg"
+              fi
+            fi
+            canary_guidance='Work efficiently and converge. Use the read, grep and glob tools to inspect files instead of re-running grep, cat or sed in the shell. Never re-read a file you already read in full. Batch independent shell commands into one call. Stop as soon as the requested change is complete; do not repeat verification or exploration loops that produce no new edits.'
+            prompt="$prompt"$'\n'"$canary_guidance"
+          fi
           # Never publish raw model output; it may contain local credentials.
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"
-          timeout --kill-after=20s 180m \
-            env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --log-level warn \
+          timeout --kill-after=20s "${OPENCODE_TIMEOUT_MIN}m" \
+            env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --log-level "$OPENCODE_LOGLEVEL" \
               --model "$AGENT_MODEL" "$prompt" \
             > /dev/null 2>&1 || status=$?
           echo "::$marker::"
@@ -623,6 +652,15 @@ jobs:
           AGENT_MODEL: ${{ vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL }}
           OPENCODE_DISABLE_FREE_MODELS: '1'
           SERENA_RUNNERS: ${{ vars.SERENA_RUNNERS }}
+          AGENT_CANARY_RUNNERS: ${{ vars.AGENT_CANARY_RUNNERS }}
+          AGENT_CANARY_BUILD_TIMEOUT_MIN: ${{ vars.AGENT_CANARY_BUILD_TIMEOUT_MIN }}
+          AGENT_CANARY_REPAIR_TIMEOUT_MIN: ${{ vars.AGENT_CANARY_REPAIR_TIMEOUT_MIN }}
+          AGENT_CANARY_LOG_LEVEL: ${{ vars.AGENT_CANARY_LOG_LEVEL }}
+          AGENT_CANARY_MAX_BYTES: ${{ vars.AGENT_CANARY_MAX_BYTES }}
+          AGENT_CANARY_KEEP_TOKENS: ${{ vars.AGENT_CANARY_KEEP_TOKENS }}
+          AGENT_BUILD_TIMEOUT_MIN: ${{ vars.AGENT_BUILD_TIMEOUT_MIN }}
+          AGENT_REPAIR_TIMEOUT_MIN: ${{ vars.AGENT_REPAIR_TIMEOUT_MIN }}
+          AGENT_LOG_LEVEL: ${{ vars.AGENT_LOG_LEVEL }}
           GIT_LFS_SKIP_SMUDGE: '1'
           GIT_TERMINAL_PROMPT: '0'
         run: |
@@ -715,10 +753,30 @@ jobs:
           : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
           echo 'Runner model configured.'
           status=0
+          # --- Canary levers (runner-name gated; unset vars keep current behavior) ---
+          OPENCODE_TIMEOUT_MIN="${AGENT_REPAIR_TIMEOUT_MIN:-60}"
+          OPENCODE_LOGLEVEL="${AGENT_LOG_LEVEL:-warn}"
+          if [[ -n "${AGENT_CANARY_RUNNERS:-}" ]] && [[ ",$AGENT_CANARY_RUNNERS," == *",$RUNNER_NAME,"* ]]; then
+            echo "Canary runner active: $RUNNER_NAME"
+            if [[ -n "${AGENT_CANARY_REPAIR_TIMEOUT_MIN:-}" ]]; then OPENCODE_TIMEOUT_MIN="$AGENT_CANARY_REPAIR_TIMEOUT_MIN"; fi
+            if [[ -n "${AGENT_CANARY_LOG_LEVEL:-}" ]]; then OPENCODE_LOGLEVEL="$AGENT_CANARY_LOG_LEVEL"; fi
+            cfg="$work/opencode.json"
+            if [[ -n "${AGENT_CANARY_MAX_BYTES:-}" ]] || [[ -n "${AGENT_CANARY_KEEP_TOKENS:-}" ]]; then
+              if [[ ! -f "$cfg" ]]; then echo '{}' > "$cfg"; export OPENCODE_CONFIG="$cfg"; fi
+              if [[ -n "${AGENT_CANARY_MAX_BYTES:-}" ]]; then
+                jq --argjson n "$AGENT_CANARY_MAX_BYTES" '.tool_output = ((.tool_output // {}) + {max_bytes:$n})' "$cfg" > "$cfg.canary" && mv "$cfg.canary" "$cfg"
+              fi
+              if [[ -n "${AGENT_CANARY_KEEP_TOKENS:-}" ]]; then
+                jq --argjson k "$AGENT_CANARY_KEEP_TOKENS" '.compaction = ((.compaction // {}) + {keep:{tokens:$k}})' "$cfg" > "$cfg.canary" && mv "$cfg.canary" "$cfg"
+              fi
+            fi
+            canary_guidance='Work efficiently and converge. Use the read, grep and glob tools to inspect files instead of re-running grep, cat or sed in the shell. Never re-read a file you already read in full. Batch independent shell commands into one call. Stop as soon as the requested change is complete; do not repeat verification or exploration loops that produce no new edits.'
+            printf '\n%s\n' "$canary_guidance" >> "$work/prompt.txt"
+          fi
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"
-          timeout --kill-after=20s 60m \
-            env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --log-level warn \
+          timeout --kill-after=20s "${OPENCODE_TIMEOUT_MIN}m" \
+            env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --log-level "$OPENCODE_LOGLEVEL" \
               --model "$AGENT_MODEL" --file "$work/prompt.txt" -- \
               'Read the attached original task and preflight diagnostics, then repair the candidate as instructed.' \
             > /dev/null 2>&1 || status=$?
