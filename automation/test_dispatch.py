@@ -25,7 +25,11 @@ def run(task=TASK, n=1, status='in_progress', retry_of=0):
 
 class DispatchTests(unittest.TestCase):
     def setUp(self):
-        env = patch.dict(os.environ, ENV)
+        # Build-dispatch tests keep the additive reviewer role out of the way;
+        # the reviewer has its own suite in test_review. Real dispatcher runs
+        # export REQUESTED_REVIEW, so it must be pinned here as well.
+        env = patch.dict(os.environ, {**ENV, 'AGENT_REVIEW_ENABLED': 'false',
+                                      'REQUESTED_REVIEW': ''})
         env.start()
         self.addCleanup(env.stop)
 
