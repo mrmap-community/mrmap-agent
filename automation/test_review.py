@@ -219,8 +219,22 @@ class DispatchTests(unittest.TestCase):
                                   'path': '.github/workflows/review-work.yml',
                                   'display_title': 'garbage'}])
 
-    def test_free_slot_dispatches_once_with_retry_generation(self):
+    def test_free_slot_dispatches_once_and_history_never_replays(self):
         self.env()
+        with patch.object(review, 'worker_history', return_value=[]), \
+                patch.object(review, 'eligible_reviews', return_value=[REVIEW_TASK]), \
+                patch.object(review, 'dispatch_one') as dispatch:
+            review.dispatch_scan([], set(), set(), set())
+            dispatch.assert_called_once_with(REVIEW_TASK, 0)
+        done = self.review_run(run_status='completed')
+        with patch.object(review, 'worker_history', return_value=[done]), \
+                patch.object(review, 'eligible_reviews', return_value=[REVIEW_TASK]), \
+                patch.object(review, 'dispatch_one') as dispatch:
+            review.dispatch_scan([], set(), set(), set())
+            dispatch.assert_not_called()
+
+    def test_manual_request_is_the_only_replay_path(self):
+        self.env(REQUESTED_REVIEW='1880')
         done = self.review_run(run_status='completed')
         with patch.object(review, 'worker_history', return_value=[done]), \
                 patch.object(review, 'eligible_reviews', return_value=[REVIEW_TASK]), \
@@ -350,6 +364,14 @@ class PublicationTests(unittest.TestCase):
         payload = fake.posts_to('pulls/1880/reviews')[0]
         self.assertEqual(payload['event'], 'COMMENT')
         self.assertEqual(len(payload['comments']), 1)
+        self.assertEqual(fake.posts_to('statuses/' + SHA)[0]['state'], 'success')
+
+    def test_duplicate_publication_at_a_reviewed_head_is_discarded(self):
+        self.env()
+        fake = FakeGitHub(reviews=[bot_review(sha=SHA)])
+        self.publish(fake, review_json())
+        self.assertEqual(fake.posts_to('pulls/1880/reviews'), [])
+        self.assertEqual(fake.posts_to('statuses/' + SHA), [])
 
     def test_stale_review_is_never_published(self):
         self.env()
