@@ -477,6 +477,54 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(len(preview_lines), 1)
         self.assertLessEqual(len(preview_lines[0]), 500)
 
+    def test_missing_description_degrades_instead_of_rejecting(self):
+        # A finding without the optional `description` headline (scenario/impact/fix carry
+        # the substance) must not discard the whole review — observed live on PR #2011,
+        # where a complete review was rejected only for this omitted field.
+        data = review_json('comment', [{
+            'priority': 'P3', 'path': 'backend/mrmap/views.py', 'line': 42,
+            'category': 'correctness',
+            'scenario': 'A judgement runs with a mixed-offset timestamp.',
+            'impact': 'An expired approval may still be honoured.',
+            'fix': 'Normalize both sides before comparing.',
+            'test': 'Add a regression test.',
+        }])
+        safe = review.validate_review(data, {'backend/mrmap/views.py'})
+        self.assertEqual(safe['verdict'], 'comment')
+        self.assertEqual(len(safe['findings']), 1)
+        self.assertEqual(safe['findings'][0]['description'], '')
+        self.assertEqual(safe['findings'][0]['impact'], 'An expired approval may still be honoured.')
+
+    def test_blank_or_oversized_description_degrades(self):
+        blank = {'priority': 'P3', 'path': 'a.py', 'line': 1, 'category': 'correctness',
+                 'scenario': 's', 'impact': 'i', 'fix': 'f', 'test': '', 'description': '   '}
+        safe = review.validate_review(review_json('pass', [blank]), {'a.py'})
+        self.assertEqual(safe['findings'][0]['description'], '')
+        longd = dict(blank, description='x' * 5000)
+        safe = review.validate_review(review_json('comment', [longd]), {'a.py'})
+        self.assertLessEqual(len(safe['findings'][0]['description']), 4000)
+
+    def test_substantive_fields_are_still_required(self):
+        # Only the headline is optional; dropping substance must still fail closed.
+        for missing in ('scenario', 'impact', 'fix', 'category'):
+            broken = {k: v for k, v in finding().items() if k != missing}
+            with self.subTest(missing=missing):
+                with self.assertRaises(ValueError):
+                    review.validate_review(review_json('changes', [broken]), {'backend/mrmap/views.py'})
+
+    def test_finding_without_description_is_published(self):
+        self.env()
+        fake = FakeGitHub()
+        f = finding()
+        f.pop('description')
+        self.publish(fake, review_json('changes', [f]))
+        posted = fake.posts_to('pulls/1880/reviews')
+        self.assertEqual(len(posted), 1)
+        body = posted[0]['comments'][0]['body']
+        self.assertIn('Scenario:', body)
+        self.assertIn('[P1] correctness', body)
+        self.assertNotIn('correctness** —', body)  # no dangling em-dash without a headline
+
     def test_invalid_verdict_is_repaired_toward_safety(self):
         safe = review.validate_review(review_json('pass', [finding('P0')]), {'backend/mrmap/views.py'})
         self.assertEqual(safe['verdict'], 'changes')
