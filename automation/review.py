@@ -342,11 +342,16 @@ def validate_review(data, changed):
         if not isinstance(item, dict):
             raise ValueError('Invalid finding')
         priority, path, line = item.get('priority'), item.get('path'), item.get('line')
-        if priority not in PRIORITIES or not isinstance(path, str) or not 0 < len(path) <= 300 \
+        if priority not in PRIORITIES:
+            raise ValueError('Invalid finding priority')
+        # A malformed location must never discard the whole review (observed live:
+        # one hallucinated path failed publication of an otherwise complete review).
+        # Keep the finding as a body note without position instead.
+        if not isinstance(path, str) or not 0 < len(path) <= 300 \
                 or path.startswith('/') or '..' in path.split('/'):
-            raise ValueError('Invalid finding location')
+            path, line = None, None
         if line is not None and (not isinstance(line, int) or isinstance(line, bool) or line < 1):
-            raise ValueError('Invalid finding line')
+            line = None
         fields = {}
         for key in ('category', 'description', 'scenario', 'impact', 'fix'):
             value = item.get(key)
