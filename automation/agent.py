@@ -604,7 +604,14 @@ def dispatch():
             previous = latest_attempt(history, (task['issue'], candidate_key(task)))
             dispatch_one(task, previous['run_number'] if previous else 0)
     # The additive reviewer role is dispatched last and never delays build admission.
-    review.dispatch_scan(active_runs, active | review_issues, review_prs, review_attempted)
+    # A reviewer-side outage must not block build dispatch; the 15-minute catch-up
+    # cron retries the review scan. Reservations above stay fail-closed by design.
+    try:
+        review.dispatch_scan(active_runs, active | review_issues, review_prs, review_attempted)
+    except Exception as exc:
+        if os.getenv('REQUESTED_REVIEW', '').strip():
+            raise
+        print(f'Review scan failed; build dispatch unaffected: {exc}', flush=True)
 
 
 def admission_allowed(task):

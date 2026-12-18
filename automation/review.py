@@ -34,7 +34,7 @@ REVIEW_LABELS = {'agent: changes requested', 'agent: technical review passed',
 
 
 def review_bot():
-    return os.getenv('AGENT_REVIEW_BOT_LOGIN', 'mrmap-review-bot[bot]').lower()
+    return (os.getenv('AGENT_REVIEW_BOT_LOGIN') or 'mrmap-review-bot[bot]').lower()
 
 
 def enabled():
