@@ -5,6 +5,7 @@ handover, cycle limits, stale-result fences, the human gate and the workflow
 security contracts. The final class simulates the full review-correction
 lifecycle against an in-memory GitHub.
 """
+import io
 import json
 import os
 from pathlib import Path
@@ -445,6 +446,36 @@ class PublicationTests(unittest.TestCase):
                 with patch.dict(os.environ, {'WORK_RESULT': 'success'}), self.assertRaises(ValueError):
                     self.publish(fake, broken)
                 self.assertEqual(fake.posts_to('pulls/1880/reviews'), [])
+
+    def test_rejected_review_is_still_fail_closed_but_logged(self):
+        # The fail-closed contract is unchanged (ValueError, nothing posted), but the
+        # offending value is now surfaced so a re-dispatching review can be diagnosed.
+        self.env()
+        fake = FakeGitHub()
+        with self.assertRaises(ValueError):
+            with patch('sys.stdout', new_callable=io.StringIO) as out:
+                self.publish(fake, {'verdict': 'approve',
+                                    'summary': 'looks good to me', 'findings': []})
+        logged = out.getvalue()
+        self.assertIn('Invalid review verdict', logged)
+        self.assertIn('approve', logged)
+        self.assertEqual(fake.posts_to('pulls/1880/reviews'), [])
+
+    def test_rejected_review_preview_is_single_capped_line(self):
+        # Model output must never smuggle a new `::` workflow command onto its own
+        # log line: the preview collapses to one physical line and stays size-capped.
+        self.env()
+        fake = FakeGitHub()
+        hostile = {'verdict': 'pass',
+                   'summary': '::error::pwn\n::set-env::NAME=VALUE\n' + 'a' * 7000,
+                   'findings': []}
+        with self.assertRaises(ValueError):
+            with patch('sys.stdout', new_callable=io.StringIO) as out:
+                self.publish(fake, hostile)
+        logged = out.getvalue()
+        preview_lines = [ln for ln in logged.splitlines() if 'Refused output preview' in ln]
+        self.assertEqual(len(preview_lines), 1)
+        self.assertLessEqual(len(preview_lines[0]), 500)
 
     def test_invalid_verdict_is_repaired_toward_safety(self):
         safe = review.validate_review(review_json('pass', [finding('P0')]), {'backend/mrmap/views.py'})
