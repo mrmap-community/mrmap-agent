@@ -82,6 +82,11 @@ def pages(path, key, controller=False):
             for item in page[key]]
 
 
+def rest_pages(path, controller=False):
+    """Paginated REST endpoints whose response is a bare JSON list."""
+    return [item for page in gh(path, controller=controller, paginate=True) for item in page]
+
+
 def task_groups(run, jobs):
     groups = {}
     direct = re.fullmatch(r'Process issue #(\d+)(?: \[[0-9a-f]{64}\] retry=\d+)?', run.get('display_title', ''))
@@ -234,7 +239,7 @@ def review_state(n):
         return None
     pr = prs[0]
     sha = pr['head']['sha']
-    for r in sorted(pages(f'repos/{REPO}/pulls/{pr["number"]}/reviews?per_page=100', 'reviews'),
+    for r in sorted(rest_pages(f'repos/{REPO}/pulls/{pr["number"]}/reviews?per_page=100'),
                     key=lambda r: (r.get('submitted_at') or '', r['id'])):
         if (r.get('user') or {}).get('login', '').lower() != review_bot():
             continue

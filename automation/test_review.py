@@ -468,19 +468,19 @@ class StatusAndDashboardTests(unittest.TestCase):
                 patch.object(status_module, 'permitted_pr', return_value=True), \
                 patch.object(status_module, 'gh', side_effect=[
                     [pr_fixture()], [{'context': 'other', 'state': 'success'}]]), \
-                patch.object(status_module, 'pages', return_value=[bot_review(sha=SHA)]):
+                patch.object(status_module, 'rest_pages', return_value=[bot_review(sha=SHA)]):
             self.assertEqual(status_module.review_state(1900), 'changes requested')
         with patch.object(status_module, 'task_branch', return_value='agent/issue-1900'), \
                 patch.object(status_module, 'permitted_pr', return_value=True), \
                 patch.object(status_module, 'gh', return_value=[pr_fixture()]), \
-                patch.object(status_module, 'pages', return_value=[
+                patch.object(status_module, 'rest_pages', return_value=[
                     bot_review(sha=SHA, state='COMMENTED')]):
             self.assertEqual(status_module.review_state(1900), 'ready for human review')
         with patch.object(status_module, 'task_branch', return_value='agent/issue-1900'), \
                 patch.object(status_module, 'permitted_pr', return_value=True), \
                 patch.object(status_module, 'gh', side_effect=[
                     [pr_fixture(sha=SHA2)], [{'context': 'MrMap Technical Review', 'state': 'failure'}]]), \
-                patch.object(status_module, 'pages', return_value=[bot_review(sha=SHA)]):
+                patch.object(status_module, 'rest_pages', return_value=[bot_review(sha=SHA)]):
             self.assertEqual(status_module.review_state(1900), 'review failed')
 
     def test_dashboard_lists_active_reviews_without_trusting_titles(self):
@@ -554,6 +554,15 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn('python3 automation/review.py prepare', (ROOT / '.github/workflows/review.yml').read_text())
         self.assertIn('python3 automation/review.py publish', (ROOT / '.github/workflows/review.yml').read_text())
         self.assertIn('review-input-contract', (ROOT / '.github/workflows/controller-tests.yml').read_text())
+
+    def test_review_lookups_use_the_bare_list_pagination_helper(self):
+        # The reviews endpoint returns a bare JSON list; the GraphQL-style
+        # pages() helper would index a list with a string key.
+        for name in ('automation/status.py', 'automation/dashboard.py'):
+            text = (ROOT / name).read_text()
+            self.assertIn("rest_pages(f'repos/{REPO}/pulls/", text)
+            self.assertNotIn("sorted(pages(f'repos/{REPO}/pulls/", text)
+            self.assertNotIn("reviews = pages(f'repos/{REPO}/pulls/", text)
 
     def test_prompt_is_versioned_and_requires_structured_output(self):
         text = (ROOT / 'prompts/review-v1.md').read_text()
