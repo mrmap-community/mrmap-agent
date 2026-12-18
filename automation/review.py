@@ -26,6 +26,11 @@ PROMPT_FILE = Path(__file__).resolve().parents[1] / 'prompts/review-v1.md'
 PRIORITIES = ('P0', 'P1', 'P2', 'P3')
 BLOCKERS = {'P0', 'P1'}
 MAX_FINDINGS = 50
+# Synonym field names seen in live model output, mapped onto the canonical finding
+# schema. They are promoted only when the canonical field is absent and the synonym
+# carries real text, so a finding that simply omits a required field still fails
+# closed (see validate_review): nothing is invented, only substance is rescued.
+FINDING_SYNONYMS = {'path': 'file', 'scenario': 'reproduction', 'test': 'regression_test'}
 MARKER = re.compile(r'^MrMap-Review-Commit: ([0-9a-f]{40})$', re.M)
 META = re.compile(r'<!-- MrMap-Review-Meta: (\{.*?\}) -->')
 FINDING = re.compile(r'<!-- MrMap-Finding: ([0-9a-f]{16}) -->')
@@ -328,6 +333,19 @@ def prepare(pn):
 def validate_review(data, changed):
     if not isinstance(data, dict):
         raise ValueError('Review must be a JSON object')
+    # Observed live: a model wrapped the whole review under a top-level 'review' key
+    # ({"review": {...}, "model": "..."}), so verdict/summary/findings were all absent
+    # at the top level and a complete, valid review was discarded. Unwrap it only when a
+    # nested 'review' object carries its own verdict string; the unwrapped object then
+    # runs the identical fail-closed checks below, so verdict normalisation stays in
+    # force (a nested verdict of 'approve' still raises). The outer model is kept when
+    # the inner object carries none.
+    if not isinstance(data.get('verdict'), str) and isinstance(data.get('review'), dict) \
+            and isinstance(data['review'].get('verdict'), str):
+        inner = data['review']
+        if not isinstance(inner.get('model'), str) and isinstance(data.get('model'), str):
+            inner = {**inner, 'model': data['model']}
+        data = inner
     verdict = data.get('verdict')
     if verdict not in {'pass', 'changes', 'comment'}:
         raise ValueError('Invalid review verdict')
@@ -341,6 +359,15 @@ def validate_review(data, changed):
     for item in raw:
         if not isinstance(item, dict):
             raise ValueError('Invalid finding')
+        # Some models emit a synonym schema (file/reproduction/regression_test). Promote
+        # those onto the canonical fields only when the canonical field is absent and the
+        # synonym carries non-empty text, so a genuinely missing required field still
+        # raises below (fail-closed preserved; observed live on a P1 blocker whose only
+        # fault was these field-name synonyms, which had discarded the whole review).
+        for canonical, synonym in FINDING_SYNONYMS.items():
+            if canonical not in item and isinstance(item.get(synonym), str) \
+                    and item[synonym].strip():
+                item = {**item, canonical: item[synonym]}
         priority, path, line = item.get('priority'), item.get('path'), item.get('line')
         if priority not in PRIORITIES:
             raise ValueError('Invalid finding priority')
