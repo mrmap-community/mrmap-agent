@@ -1,0 +1,602 @@
+"""Regression coverage for the independent reviewer role (no live API calls).
+
+Covers discovery, race-free admission, formal review publication, correction
+handover, cycle limits, stale-result fences, the human gate and the workflow
+security contracts. The final class simulates the full review-correction
+lifecycle against an in-memory GitHub.
+"""
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import yaml
+
+import agent
+import review
+import dashboard
+import status as status_module
+
+ROOT = Path(__file__).resolve().parents[1]
+SHA = 'a' * 40
+SHA2 = 'b' * 40
+KEY64 = 'a' * 64
+ENV = {'CONTROLLER_REF': 'main', 'AGENT_ENABLED': 'true', 'AGENT_REVIEW_ENABLED': 'true',
+       'AGENT_PARALLEL': '2', 'AGENT_BATCH': '10', 'REQUESTED_ISSUE': '', 'REQUESTED_REVIEW': '',
+       'ADMISSION_KEY': '', 'ADMISSION_RETRY_OF': '0', 'GITHUB_RUN_ID': '900',
+       'AGENT_REVIEW_BOT_LOGIN': 'mrmap-review-bot[bot]', 'AGENT_BOT_LOGIN': 'mrmap-opencode[bot]',
+       'AGENT_BASE_BRANCH': 'develop'}
+REVIEW_TASK = {'pr': 1880, 'issue': 1900, 'kind': 'review', 'branch': 'agent/issue-1900',
+               'base': 'develop', 'sha': SHA, 'cycles': 0, 'issue_updated': 'c' * 64}
+
+
+def pr_fixture(number=1880, sha=SHA, state='open', draft=False, ref='agent/issue-1900'):
+    return {'number': number, 'state': state, 'draft': draft, 'body': 'Closes #1900',
+            'head': {'sha': sha, 'ref': ref, 'repo': {'full_name': 'mrmap-community/mrmap'}},
+            'base': {'ref': 'develop'}, 'user': {'login': 'mrmap-opencode[bot]'}}
+
+
+def issue_fixture(state='open', labels=('agent: approved',)):
+    return {'number': 1900, 'state': state, 'title': 'fix: something', 'body': 'acceptance',
+            'labels': [{'name': name} for name in labels], 'assignees': [], 'milestone': None}
+
+
+def ci_run(conclusion='success', status='completed'):
+    return {'id': 11, 'workflow_id': 21, 'event': 'pull_request', 'head_branch': 'agent/issue-1900',
+            'status': status, 'conclusion': conclusion, 'name': 'Quality Assurance',
+            'html_url': 'https://github.com/mrmap-community/mrmap/actions/runs/11'}
+
+
+def finding(priority='P1', path='backend/mrmap/views.py', line=42, category='correctness'):
+    return {'priority': priority, 'path': path, 'line': line, 'category': category,
+            'description': 'Missing object-level permission check.',
+            'scenario': 'Anonymous user reads another organization object.',
+            'impact': 'Data leak.', 'fix': 'Add the permission class and a test.',
+            'test': 'Add a 403 regression test.'}
+
+
+def review_json(verdict='changes', findings=None, model='local/review'):
+    return {'verdict': verdict, 'summary': 'Reviewed against the issue criteria.',
+            'findings': findings if findings is not None else [finding()], 'model': model}
+
+
+def bot_review_body(sha=SHA, verdict='changes', fingerprints=(), cycles=1):
+    meta = {'v': 1, 'verdict': verdict, 'sha': sha, 'model': 'local/review', 'cycles': cycles,
+            'run': 900, 'fingerprints': sorted(fingerprints), 'p0': 0, 'p1': 0, 'p2': 0, 'p3': 0}
+    return (f'**MrMap technical review**\n\nMrMap-Review-Commit: {sha}\n'
+            '<!-- MrMap-Review-Meta: ' + json.dumps(meta, separators=(',', ':')) + ' -->')
+
+
+def bot_review(sha=SHA, state='CHANGES_REQUESTED', fingerprints=(), review_id=501):
+    return {'id': review_id, 'state': state, 'user': {'login': 'mrmap-review-bot[bot]'},
+            'body': bot_review_body(sha, 'changes' if state == 'CHANGES_REQUESTED' else 'pass',
+                                    fingerprints), 'submitted_at': '2026-12-18T10:00:00Z'}
+
+
+class FakeGitHub:
+    """Minimal in-memory GitHub for the exact endpoints the reviewer uses."""
+
+    def __init__(self, pr=None, issue=None, runs=None, reviews=None, comments=None, files=None):
+        self.pr = pr or pr_fixture()
+        self.issue = issue or issue_fixture()
+        self.runs = runs if runs is not None else [ci_run()]
+        self.reviews = reviews or []
+        self.comments = comments or []
+        self.files = files or [{'filename': 'backend/mrmap/views.py', 'status': 'modified',
+                                'additions': 5, 'deletions': 1}]
+        self.posts = []
+
+    def api(self, path, data=None, missing=False, pages=False, **kwargs):
+        if data is not None:
+            self.posts.append((path, data))
+            return {'html_url': f'https://github.com/{agent.REPO}/pull/1880#review'}
+        base = path.split('?')[0]
+        if base == 'pulls/1880':
+            return self.pr
+        if base == 'issues/1900':
+            return self.issue
+        if base == 'actions/runs':
+            return self.runs
+        if base == 'pulls/1880/reviews':
+            return self.reviews
+        if base == 'pulls/1880/comments':
+            return self.comments
+        if base == 'pulls/1880/files':
+            return self.files
+        if base == 'pulls':
+            return [self.pr] if self.pr['state'] == 'open' else []
+        raise AssertionError('unexpected GET ' + path)
+
+    def posts_to(self, path):
+        return [data for posted, data in self.posts if posted == path]
+
+
+class CandidateTests(unittest.TestCase):
+    def env(self):
+        patcher = patch.dict(os.environ, ENV)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_green_ci_open_pr_is_a_candidate(self):
+        self.env()
+        fake = FakeGitHub()
+        with patch.object(review, 'api', fake.api):
+            task = review.candidate(1880)
+        self.assertEqual(task['sha'], SHA)
+        self.assertEqual(task['pr'], 1880)
+        self.assertEqual(task['cycles'], 0)
+
+    def test_failed_or_running_ci_is_never_reviewed_early(self):
+        self.env()
+        for conclusion, run_status in (('failure', 'completed'), ('success', 'in_progress')):
+            with self.subTest(conclusion=conclusion, status=run_status):
+                fake = FakeGitHub(runs=[ci_run(conclusion, run_status)])
+                with patch.object(review, 'api', fake.api):
+                    self.assertIsNone(review.candidate(1880))
+
+    def test_head_commit_is_reviewed_exactly_once(self):
+        self.env()
+        fake = FakeGitHub(reviews=[bot_review(sha=SHA)])
+        with patch.object(review, 'api', fake.api):
+            self.assertIsNone(review.candidate(1880))
+
+    def test_new_commit_triggers_a_re_review_with_a_new_candidate(self):
+        self.env()
+        fake = FakeGitHub(pr=pr_fixture(sha=SHA2), reviews=[bot_review(sha=SHA)])
+        with patch.object(review, 'api', fake.api):
+            task = review.candidate(1880)
+        self.assertEqual(task['sha'], SHA2)
+        self.assertEqual(task['cycles'], 1)
+        self.assertNotEqual(review.candidate_key(task), review.candidate_key(REVIEW_TASK))
+
+    def test_draft_paused_and_unapproved_are_excluded(self):
+        self.env()
+        for pr, issue in ((pr_fixture(draft=True), None),
+                          (None, issue_fixture(labels=('agent: approved', 'agent: paused'))),
+                          (None, issue_fixture(labels=('needs info',)))):
+            with self.subTest(pr=bool(pr)):
+                fake = FakeGitHub(pr=pr or pr_fixture(), issue=issue or issue_fixture())
+                with patch.object(review, 'api', fake.api):
+                    self.assertIsNone(review.candidate(1880))
+
+    def test_cycle_budget_stops_discovery(self):
+        self.env()
+        marked = [bot_review(sha=SHA[:39] + c, review_id=500 + i) for i, c in enumerate('abc')]
+        fake = FakeGitHub(pr=pr_fixture(sha=SHA2), reviews=marked)
+        with patch.object(review, 'api', fake.api):
+            self.assertIsNone(review.candidate(1880))
+
+    def test_reviewer_own_reviews_never_requeue_the_same_head(self):
+        self.env()
+        # A COMMENT review (e.g. non-blocking notes) also marks the head as reviewed.
+        fake = FakeGitHub(reviews=[bot_review(sha=SHA, state='COMMENTED')])
+        with patch.object(review, 'api', fake.api):
+            self.assertIsNone(review.candidate(1880))
+
+
+class DispatchTests(unittest.TestCase):
+    def env(self, **overrides):
+        patcher = patch.dict(os.environ, {**ENV, **overrides})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def review_run(self, task=REVIEW_TASK, n=1, run_status='in_progress', retry_of=0):
+        return {'id': 300 + n, 'run_number': n, 'status': run_status, 'head_branch': 'main',
+                'name': 'MrMap Review task', 'path': '.github/workflows/review-work.yml',
+                'display_title': f"Review PR #{task['pr']} [{review.candidate_key(task)}] "
+                                 f"issue #{task['issue']} retry={retry_of}"}
+
+    def test_parallel_events_cannot_produce_duplicate_review_jobs(self):
+        self.env()
+        active = self.review_run()
+        prs, issues, attempted = review.reservations([active, active])
+        self.assertEqual((prs, issues), ({1880}, {1900}))
+        self.assertEqual(attempted, {(1880, review.candidate_key(REVIEW_TASK))})
+        with patch.object(review, 'worker_history', return_value=[active]), \
+                patch.object(review, 'eligible_reviews', return_value=[REVIEW_TASK]) as select, \
+                patch.object(review, 'dispatch_one') as dispatch:
+            review.dispatch_scan([active], set(), prs, attempted)
+            select.assert_called_once()
+            dispatch.assert_not_called()
+
+    def test_completed_history_still_suppresses_the_same_candidate(self):
+        self.env()
+        done = self.review_run(run_status='completed')
+        prs, issues, attempted = review.reservations([done])
+        self.assertEqual((prs, issues), (set(), set()))
+        with patch.object(review, 'worker_history', return_value=[done]), \
+                patch.object(review, 'eligible_reviews', return_value=[REVIEW_TASK]), \
+                patch.object(review, 'dispatch_one') as dispatch:
+            review.dispatch_scan([], set(), prs, attempted | {(1880, review.candidate_key(REVIEW_TASK))})
+            dispatch.assert_not_called()
+
+    def test_unrecognized_active_review_identity_fails_closed(self):
+        self.env()
+        with self.assertRaisesRegex(RuntimeError, 'Unrecognized active review'):
+            review.reservations([{'status': 'in_progress', 'name': 'MrMap Review task',
+                                  'path': '.github/workflows/review-work.yml',
+                                  'display_title': 'garbage'}])
+
+    def test_free_slot_dispatches_once_with_retry_generation(self):
+        self.env()
+        done = self.review_run(run_status='completed')
+        with patch.object(review, 'worker_history', return_value=[done]), \
+                patch.object(review, 'eligible_reviews', return_value=[REVIEW_TASK]), \
+                patch.object(review, 'dispatch_one') as dispatch:
+            review.dispatch_scan([], set(), set(), set())
+            dispatch.assert_called_once_with(REVIEW_TASK, 1)
+
+    def test_disabled_reviewer_starts_nothing(self):
+        self.env(AGENT_REVIEW_ENABLED='false')
+        with patch.object(review, 'worker_history') as history, \
+                patch.object(review, 'dispatch_one') as dispatch:
+            review.dispatch_scan([], set(), set(), set())
+            history.assert_not_called()
+            dispatch.assert_not_called()
+        with patch.dict(os.environ, {'REQUESTED_REVIEW': '1880'}):
+            with self.assertRaisesRegex(ValueError, 'disabled'):
+                review.dispatch_scan([], set(), set(), set())
+
+    def test_global_shutdown_blocks_manual_review_requests(self):
+        self.env(AGENT_ENABLED='false', REQUESTED_REVIEW='1880')
+        with patch.object(agent, 'worker_history') as history, \
+                patch.object(review, 'dispatch_one') as dispatch:
+            agent.dispatch()
+            history.assert_not_called()
+            dispatch.assert_not_called()
+
+    def test_dispatcher_wires_review_after_build_and_serializes_per_issue(self):
+        self.env()
+        build_task = {'issue': 1900, 'kind': 'new', 'sha': SHA, 'issue_updated': 'c' * 64}
+        with patch.object(agent, 'worker_history', return_value=[]), \
+                patch.object(agent, 'active_controller_runs', return_value=[]), \
+                patch.object(agent, 'reservations', return_value=({1900}, set())), \
+                patch.object(review, 'reservations', return_value=({1880}, {1801}, set())), \
+                patch.object(agent, 'eligible_tasks', return_value=[build_task]) as select, \
+                patch.object(agent, 'dispatch_one'), \
+                patch.object(review, 'dispatch_scan') as scan:
+            agent.dispatch()
+            # Build admission excludes issues under active review; review sees the union too.
+            self.assertEqual(select.call_args[0][1], {1900, 1801})
+            scan.assert_called_once_with([], {1900, 1801}, {1880}, set())
+
+    def test_review_run_identity_is_not_a_build_identity(self):
+        self.env()
+        record = self.review_run()
+        self.assertIsNone(agent.worker_identity(record))
+        self.assertEqual(review.worker_identity(record), (1880, review.candidate_key(REVIEW_TASK), 1900, 0))
+
+
+class AdmissionFenceTests(unittest.TestCase):
+    def check(self, current, previous=(), task=REVIEW_TASK, key=None, retry_of=0):
+        with patch.dict(os.environ, {**ENV, 'ADMISSION_KEY': key or review.candidate_key(REVIEW_TASK),
+                                     'ADMISSION_RETRY_OF': str(retry_of), 'GITHUB_RUN_ID': str(current['id'])}), \
+                patch.object(review, 'worker_history', return_value=[*previous, current]):
+            return review.admission_allowed(task)
+
+    def test_first_attempt_allowed_duplicate_after_failure_is_not(self):
+        first = {'id': 301, 'run_number': 1, 'status': 'in_progress', 'head_branch': 'main',
+                 'display_title': f'Review PR #1880 [{review.candidate_key(REVIEW_TASK)}] issue #1900 retry=0'}
+        duplicate = dict(first, id=302, run_number=2)
+        self.assertTrue(self.check(first))
+        self.assertFalse(self.check(duplicate, [dict(first, status='completed', conclusion='failure')]))
+
+    def test_stale_candidate_or_invisible_record_never_admitted(self):
+        first = {'id': 301, 'run_number': 1, 'status': 'in_progress', 'head_branch': 'main',
+                 'display_title': f'Review PR #1880 [{review.candidate_key(REVIEW_TASK)}] issue #1900 retry=0'}
+        self.assertFalse(self.check(first, task=dict(REVIEW_TASK, sha=SHA2)))
+        with patch.dict(os.environ, {**ENV, 'ADMISSION_KEY': review.candidate_key(REVIEW_TASK),
+                                     'GITHUB_RUN_ID': '999'}), \
+                patch.object(review, 'worker_history', return_value=[first]):
+            with self.assertRaisesRegex(RuntimeError, 'Cannot verify'):
+                review.admission_allowed(REVIEW_TASK)
+
+
+class PublicationTests(unittest.TestCase):
+    def env(self, **overrides):
+        patcher = patch.dict(os.environ, {**ENV, 'TASK': json.dumps(REVIEW_TASK),
+                                          'WORK_RESULT': 'success', **overrides})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def write_review(self, data):
+        handle = tempfile.NamedTemporaryFile('w', suffix='.json', delete=False)
+        json.dump(data, handle)
+        handle.close()
+        self.addCleanup(os.unlink, handle.name)
+        return handle.name
+
+    def publish(self, fake, data):
+        with patch.dict(os.environ, {'REVIEW_JSON': self.write_review(data)}), \
+                patch.object(review, 'api', fake.api), patch.object(agent, 'api', fake.api):
+            review.publish(1880)
+
+    def test_findings_are_published_as_a_formal_review_with_inline_comments(self):
+        self.env()
+        fake = FakeGitHub()
+        self.publish(fake, review_json())
+        posted = fake.posts_to('pulls/1880/reviews')
+        self.assertEqual(len(posted), 1)
+        payload = posted[0]
+        self.assertEqual(payload['event'], 'REQUEST_CHANGES')
+        self.assertEqual(payload['comments'][0]['path'], 'backend/mrmap/views.py')
+        self.assertEqual(payload['comments'][0]['line'], 42)
+        self.assertIn('MrMap-Review-Commit: ' + SHA, payload['body'])
+        self.assertIn('MrMap-Review-Meta', payload['body'])
+        statuses = fake.posts_to('statuses/' + SHA)
+        self.assertEqual(statuses[0]['state'], 'failure')
+        self.assertEqual(statuses[0]['context'], 'MrMap Technical Review')
+
+    def test_technical_pass_does_not_replace_human_approval(self):
+        self.env()
+        fake = FakeGitHub()
+        self.publish(fake, review_json('pass', []))
+        payload = fake.posts_to('pulls/1880/reviews')[0]
+        # Default: no automated APPROVE; the human gate keeps its required approval.
+        self.assertEqual(payload['event'], 'COMMENT')
+        self.assertIn('technical review passed', payload['body'])
+        self.assertEqual(fake.posts_to('statuses/' + SHA)[0]['state'], 'success')
+        with patch.dict(os.environ, {'AGENT_REVIEW_APPROVE': 'true'}):
+            fake = FakeGitHub()
+            self.publish(fake, review_json('pass', []))
+            self.assertEqual(fake.posts_to('pulls/1880/reviews')[0]['event'], 'APPROVE')
+
+    def test_advisory_findings_never_block(self):
+        self.env()
+        fake = FakeGitHub()
+        self.publish(fake, review_json('comment', [finding('P3'), finding('P2', line=None)]))
+        payload = fake.posts_to('pulls/1880/reviews')[0]
+        self.assertEqual(payload['event'], 'COMMENT')
+        self.assertEqual(len(payload['comments']), 1)
+
+    def test_stale_review_is_never_published(self):
+        self.env()
+        fake = FakeGitHub(pr=pr_fixture(sha=SHA2))
+        self.publish(fake, review_json())
+        self.assertEqual(fake.posts_to('pulls/1880/reviews'), [])
+        self.assertEqual(fake.posts_to('statuses/' + SHA), [])
+
+    def test_paused_issue_discards_the_result(self):
+        self.env()
+        fake = FakeGitHub(issue=issue_fixture(labels=('agent: approved', 'agent: paused')))
+        self.publish(fake, review_json())
+        self.assertEqual(fake.posts_to('pulls/1880/reviews'), [])
+
+    def test_existing_findings_are_not_duplicated(self):
+        self.env()
+        fp = review.fingerprint({**finding(), 'fingerprint': None})
+        comment = {'user': {'login': 'mrmap-review-bot[bot]'}, 'in_reply_to_id': None,
+                   'path': 'backend/mrmap/views.py', 'line': 42,
+                   'body': 'prior\n<!-- MrMap-Finding: ' + fp + ' -->'}
+        fake = FakeGitHub(comments=[comment])
+        self.publish(fake, review_json())
+        payload = fake.posts_to('pulls/1880/reviews')[0]
+        self.assertNotIn('comments', payload)
+
+    def test_repeated_identical_findings_pause_for_a_human(self):
+        self.env()
+        fp = review.fingerprint({**finding(), 'fingerprint': None})
+        fake = FakeGitHub(reviews=[bot_review(sha=SHA[:39] + '0', fingerprints=[fp])])
+        self.publish(fake, review_json())
+        self.assertEqual(len(fake.posts_to('pulls/1880/reviews')), 1)
+        self.assertEqual(fake.posts_to('issues/1900/labels'), [{'labels': ['agent: paused']}])
+        self.assertEqual(len(fake.posts_to('issues/1880/comments')), 1)
+
+    def test_max_cycles_pauses_after_the_final_review(self):
+        self.env(AGENT_REVIEW_MAX_CYCLES='3')
+        task = dict(REVIEW_TASK, cycles=2)
+        with patch.dict(os.environ, {'TASK': json.dumps(task)}):
+            fake = FakeGitHub()
+            self.publish(fake, review_json())
+        self.assertEqual(len(fake.posts_to('pulls/1880/reviews')), 1)
+        self.assertEqual(fake.posts_to('issues/1900/labels'), [{'labels': ['agent: paused']}])
+
+    def test_model_or_tool_failure_is_contained(self):
+        self.env(WORK_RESULT='failure')
+        fake = FakeGitHub()
+        self.publish(fake, review_json())
+        self.assertEqual(fake.posts_to('pulls/1880/reviews'), [])
+        self.assertEqual(fake.posts_to('statuses/' + SHA)[0]['state'], 'failure')
+        for broken in ({}, {'verdict': 'approve'}, {'verdict': 'pass', 'summary': 'x', 'findings': 'no'},
+                       {'verdict': 'pass', 'summary': 'x', 'findings': [finding(priority='P9')]},
+                       {'verdict': 'pass', 'summary': 'x', 'findings': [finding(path='/etc/passwd')]},
+                       {'verdict': 'pass', 'summary': 'x', 'findings': [finding(path='../x')]},
+                       {'verdict': 'pass', 'summary': 'x', 'findings': [finding(line=0)]}):
+            with self.subTest(data=broken):
+                fake = FakeGitHub()
+                with patch.dict(os.environ, {'WORK_RESULT': 'success'}), self.assertRaises(ValueError):
+                    self.publish(fake, broken)
+                self.assertEqual(fake.posts_to('pulls/1880/reviews'), [])
+
+    def test_invalid_verdict_is_repaired_toward_safety(self):
+        safe = review.validate_review(review_json('pass', [finding('P0')]), {'backend/mrmap/views.py'})
+        self.assertEqual(safe['verdict'], 'changes')
+        safe = review.validate_review(review_json('changes', []), set())
+        self.assertEqual(safe['verdict'], 'comment')
+
+    def test_mentions_in_model_output_are_neutralized(self):
+        self.env()
+        fake = FakeGitHub()
+        data = review_json('comment', [dict(finding('P2'), description='ping @evil @maintainer')])
+        self.publish(fake, data)
+        body = fake.posts_to('pulls/1880/reviews')[0]['body'] + json.dumps(
+            fake.posts_to('pulls/1880/reviews')[0].get('comments', []))
+        self.assertNotIn('@evil', body)
+        self.assertNotIn('@maintainer', body)
+
+
+class CorrectionHandoverTests(unittest.TestCase):
+    def test_reviewer_changes_requested_creates_a_build_correction_task(self):
+        reviews = [bot_review(sha=SHA)]
+        with patch.object(agent, 'REVIEWERS', {'mrmap-review-bot[bot]'}):
+            ids = agent.review_ids(reviews, 'initial commit\n')
+            self.assertEqual(ids, [501])
+            handled = 'commit\nMrMap-Review: 501\n'
+            self.assertEqual(agent.review_ids(reviews, handled), [])
+
+
+class StatusAndDashboardTests(unittest.TestCase):
+    def test_review_state_is_derived_from_native_reviews(self):
+        with patch.object(status_module, 'task_branch', return_value='agent/issue-1900'), \
+                patch.object(status_module, 'permitted_pr', return_value=True), \
+                patch.object(status_module, 'gh', side_effect=[
+                    [pr_fixture()], [{'context': 'other', 'state': 'success'}]]), \
+                patch.object(status_module, 'pages', return_value=[bot_review(sha=SHA)]):
+            self.assertEqual(status_module.review_state(1900), 'changes requested')
+        with patch.object(status_module, 'task_branch', return_value='agent/issue-1900'), \
+                patch.object(status_module, 'permitted_pr', return_value=True), \
+                patch.object(status_module, 'gh', return_value=[pr_fixture()]), \
+                patch.object(status_module, 'pages', return_value=[
+                    bot_review(sha=SHA, state='COMMENTED')]):
+            self.assertEqual(status_module.review_state(1900), 'ready for human review')
+        with patch.object(status_module, 'task_branch', return_value='agent/issue-1900'), \
+                patch.object(status_module, 'permitted_pr', return_value=True), \
+                patch.object(status_module, 'gh', side_effect=[
+                    [pr_fixture(sha=SHA2)], [{'context': 'MrMap Technical Review', 'state': 'failure'}]]), \
+                patch.object(status_module, 'pages', return_value=[bot_review(sha=SHA)]):
+            self.assertEqual(status_module.review_state(1900), 'review failed')
+
+    def test_dashboard_lists_active_reviews_without_trusting_titles(self):
+        record = {'id': 301, 'status': 'in_progress',
+                  'display_title': f'Review PR #1880 [{KEY64}] issue #1900 retry=0'}
+        job = {'id': 42, 'name': 'work', 'status': 'in_progress',
+               'runner_name': 'mrmap-runner-docker-0123456789ab', 'steps': [], 'started_at': None}
+        rows = dashboard.review_rows([(record, [job])])
+        self.assertEqual(len(rows), 1)
+        pr, number, phase, runner, _, _ = rows[0]
+        self.assertEqual((pr, number), (1880, 1900))
+        self.assertEqual(phase, 'working')
+        self.assertEqual(runner, 'mrmap-runner-docker-0123456789ab')
+        hostile = {'id': 302, 'status': 'in_progress',
+                   'display_title': 'Review PR #1 [x] issue #2 retry=0 |evil|'}
+        self.assertEqual(dashboard.review_rows([(hostile, [])]), [])
+
+
+class WorkflowContractTests(unittest.TestCase):
+    def data(self, name):
+        return yaml.safe_load((ROOT / '.github/workflows' / name).read_text())
+
+    def test_delegated_review_job_has_no_credentials_and_trusted_jobs_are_fenced(self):
+        task = self.data('review.yml')
+        wrapper = self.data('review-work.yml')
+        work = task['jobs']['work']
+        self.assertEqual(work['permissions'], {})
+        self.assertNotIn('environment', work)
+        self.assertEqual(work['runs-on']['group'], 'mrmap-production')
+        work_text = json.dumps(work)
+        self.assertNotIn('create-github-app-token', work_text)
+        self.assertNotIn('secrets.', work_text)
+        self.assertIn('/opt/mrmap-security/publication.py scan', work_text)
+        self.assertIn('git status --porcelain', work_text)
+        self.assertIn('gh auth token', work_text)
+        for name in ('prepare', 'publish'):
+            job = task['jobs'][name]
+            self.assertEqual(job['environment'], 'agent-github')
+            self.assertEqual(job['runs-on'], 'ubuntu-latest')
+            self.assertIn('secrets.APP_REVIEW_PRIVATE_KEY', json.dumps(job))
+        self.assertTrue(task['concurrency']['group'].startswith('mrmap-pr-review-'))
+        self.assertFalse(task['concurrency']['cancel-in-progress'])
+        self.assertIn("vars.AGENT_REVIEW_ENABLED == 'true'", task['jobs']['prepare']['if'])
+        self.assertIn("vars.AGENT_ENABLED == 'true'", task['jobs']['prepare']['if'])
+        self.assertNotIn('actions: write', json.dumps(wrapper['jobs']['review'].get('permissions', {})))
+        self.assertIn('run-name', wrapper)
+
+    def test_reviewer_never_gets_write_or_merge_paths(self):
+        task = self.data('review.yml')
+
+        def token_with(job):
+            step = next(s for s in task['jobs'][job]['steps']
+                        if 'create-github-app-token' in str(s.get('uses', '')))
+            return step['with']
+
+        prepare = token_with('prepare')
+        self.assertEqual(prepare['permission-pull-requests'], 'read')
+        self.assertEqual(prepare['permission-issues'], 'read')
+        self.assertEqual(prepare['permission-contents'], 'read')
+        self.assertNotIn('write', prepare.values())
+        publish = token_with('publish')
+        self.assertEqual(publish['permission-pull-requests'], 'write')
+        self.assertEqual(publish['permission-statuses'], 'write')
+        self.assertEqual(publish['permission-contents'], 'read')
+        self.assertNotIn('merge', json.dumps(task['jobs']['publish']['steps'][-1]).lower())
+
+    def test_dispatcher_and_status_listen_to_review_runs(self):
+        self.assertIn('MrMap Review task', (ROOT / '.github/workflows/agent.yml').read_text())
+        self.assertIn('MrMap Review task', (ROOT / '.github/workflows/status.yml').read_text())
+        self.assertIn('MrMap Review task', (ROOT / '.github/workflows/dashboard.yml').read_text())
+        self.assertIn('python3 automation/review.py prepare', (ROOT / '.github/workflows/review.yml').read_text())
+        self.assertIn('python3 automation/review.py publish', (ROOT / '.github/workflows/review.yml').read_text())
+        self.assertIn('review-input-contract', (ROOT / '.github/workflows/controller-tests.yml').read_text())
+
+    def test_prompt_is_versioned_and_requires_structured_output(self):
+        text = (ROOT / 'prompts/review-v1.md').read_text()
+        for required in ('REVIEW_OUTPUT', 'verdict', 'P0', 'P3', 'AGENTS.md', 'JSON:API', 'OGC',
+                         'ISO/IEC 25010', 'untrusted', 'Never modify'):
+            self.assertIn(required, text)
+
+
+class LifecycleSimulationTests(unittest.TestCase):
+    """Reproducible end-to-end review-correction lifecycle against in-memory GitHub."""
+
+    def test_full_cycle_build_review_correct_re_review_ready_for_human(self):
+        env = patch.dict(os.environ, {**ENV, 'ADMISSION_KEY': '', 'AGENT_REVIEW_MAX_CYCLES': '3'})
+        env.start()
+        self.addCleanup(env.stop)
+        gh = FakeGitHub()
+        with patch.object(review, 'api', gh.api), patch.object(agent, 'api', gh.api):
+            # 1. New PR with green CI becomes exactly one review candidate.
+            task = review.candidate(1880)
+            self.assertIsNotNone(task)
+            self.assertEqual(review.candidate_key(task), review.candidate_key(dict(task)))
+            # 2. Review finds a blocking defect; it is published as a formal review.
+            data = review_json('changes', [finding('P1')])
+            fp = review.fingerprint({**finding(), 'fingerprint': None})
+            with patch.dict(os.environ, {'TASK': json.dumps(task), 'WORK_RESULT': 'success',
+                                         'REVIEW_JSON': self.write(gh, data)}):
+                review.publish(1880)
+            first = gh.posts_to('pulls/1880/reviews')[0]
+            self.assertEqual(first['event'], 'REQUEST_CHANGES')
+            self.assertIn('MrMap-Review-Commit: ' + SHA, first['body'])
+            # 3. The correction agent takes over the confirmed finding.
+            gh.reviews.append({'id': 501, 'state': 'CHANGES_REQUESTED',
+                               'user': {'login': 'mrmap-review-bot[bot]'},
+                               'body': first['body'], 'submitted_at': '2026-12-18T10:00:00Z'})
+            gh.comments.append({'user': {'login': 'mrmap-review-bot[bot]'}, 'in_reply_to_id': None,
+                                'path': 'backend/mrmap/views.py', 'line': 42,
+                                'body': first['comments'][0]['body'] + '\n<!-- MrMap-Finding: ' + fp + ' -->'})
+            with patch.object(agent, 'REVIEWERS', {'mrmap-review-bot[bot]'}):
+                pending = agent.review_ids(gh.reviews, 'initial\n')
+                self.assertEqual(len(pending), 1)
+            # 4. The correction commit moves the head; the old review is stale.
+            gh.pr = pr_fixture(sha=SHA2)
+            again = review.candidate(1880)
+            self.assertEqual(again['sha'], SHA2)
+            self.assertEqual(again['cycles'], 1)
+            # 5. Re-review passes; technical pass is visible but not a human approval.
+            with patch.dict(os.environ, {'TASK': json.dumps(again), 'WORK_RESULT': 'success',
+                                         'REVIEW_JSON': self.write(gh, review_json('pass', []))}):
+                review.publish(1880)
+            second = gh.posts_to('pulls/1880/reviews')[1]
+            self.assertEqual(second['event'], 'COMMENT')
+            self.assertIn('technical review passed', second['body'])
+            self.assertIn('MrMap-Review-Commit: ' + SHA2, second['body'])
+            gh.reviews.append({'id': 502, 'state': 'COMMENTED',
+                               'user': {'login': 'mrmap-review-bot[bot]'},
+                               'body': second['body'], 'submitted_at': '2026-12-18T11:00:00Z'})
+            # 6. No further candidate exists for the reviewed head (loop guard).
+            self.assertIsNone(review.candidate(1880))
+            # 7. Human approval is still open: no automated APPROVE was ever posted.
+            self.assertTrue(all(p['event'] != 'APPROVE' for p in gh.posts_to('pulls/1880/reviews')))
+
+    @staticmethod
+    def write(_gh, data):
+        handle = tempfile.NamedTemporaryFile('w', suffix='.json', delete=False)
+        json.dump(data, handle)
+        handle.close()
+        return handle.name
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,56 @@
+name: MrMap Review task
+run-name: 'Review PR #${{ inputs.pr }} [${{ inputs.candidate_key }}] issue #${{ inputs.issue }} retry=${{ inputs.retry_of }}'
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number selected by the dispatcher
+        type: string
+        required: true
+      issue:
+        description: Linked issue number, revalidated under the PR lock
+        type: string
+        required: true
+      candidate_key:
+        description: Fingerprint of the selected review candidate
+        type: string
+        required: true
+      retry_of:
+        description: Latest prior review run number for explicit maintainer retry, otherwise zero
+        type: string
+        default: '0'
+  workflow_call:
+    secrets:
+      APP_REVIEW_PRIVATE_KEY:
+        required: false
+    inputs:
+      pr:
+        type: string
+        required: true
+      issue:
+        type: string
+        required: true
+      candidate_key:
+        type: string
+        required: true
+      retry_of:
+        type: string
+        default: '0'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  review:
+    if: >-
+      github.repository == 'mrmap-community/mrmap-agent' &&
+      (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) ||
+        (github.event_name == 'pull_request' && inputs.pr == '2147483647')) &&
+      inputs.pr > 0 && inputs.candidate_key != ''
+    uses: ./.github/workflows/review.yml
+    secrets:
+      APP_REVIEW_PRIVATE_KEY: ${{ secrets.APP_REVIEW_PRIVATE_KEY }}
+    with:
+      pr: ${{ fromJSON(inputs.pr) }}
+      issue: ${{ fromJSON(inputs.issue) }}
+      admission_key: ${{ inputs.candidate_key }}
+      admission_retry_of: ${{ fromJSON(inputs.retry_of) }}

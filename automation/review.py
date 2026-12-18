@@ -1,0 +1,495 @@
+#!/usr/bin/env python3
+"""Independent technical reviewer role: discovery, prompt preparation and publication.
+
+The reviewer is a separate agent identity and OpenCode session; it never trusts
+the build agent's summary. No GitHub credential ever reaches the model. Only
+the hosted publish job holds the separate reviewer App token, and it publishes
+native pull request reviews for the exact head commit that was analyzed.
+"""
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+import agent
+from agent import (OWNER, REPO, APPROVED, PAUSED, ADOPTED_PRS, api, query, output,
+                   labels, permitted_pr, task_branch, target, candidate_key)
+
+REVIEW_WORKER = 'review-work.yml'
+REVIEW_NAME = 'MrMap Review task'
+STATUS_CONTEXT = 'MrMap Technical Review'
+PROMPT_FILE = Path(__file__).resolve().parents[1] / 'prompts/review-v1.md'
+PRIORITIES = ('P0', 'P1', 'P2', 'P3')
+BLOCKERS = {'P0', 'P1'}
+MAX_FINDINGS = 50
+MARKER = re.compile(r'^MrMap-Review-Commit: ([0-9a-f]{40})$', re.M)
+META = re.compile(r'<!-- MrMap-Review-Meta: (\{.*?\}) -->')
+FINDING = re.compile(r'<!-- MrMap-Finding: ([0-9a-f]{16}) -->')
+REVIEW_LABELS = {'agent: changes requested', 'agent: technical review passed',
+                 'agent: ready for human review', 'agent: review failed'}
+
+
+def review_bot():
+    return os.getenv('AGENT_REVIEW_BOT_LOGIN', 'mrmap-review-bot[bot]').lower()
+
+
+def enabled():
+    return os.getenv('AGENT_REVIEW_ENABLED') == 'true'
+
+
+def max_cycles():
+    return min(10, max(1, int(os.getenv('AGENT_REVIEW_MAX_CYCLES') or '3')))
+
+
+def parallel():
+    return min(4, max(0, int(os.getenv('AGENT_REVIEW_PARALLEL') or '1')))
+
+
+def approve_enabled():
+    return os.getenv('AGENT_REVIEW_APPROVE') == 'true'
+
+
+def ci_ready(sha, branch):
+    """All current push/pull_request workflow runs completed without failure."""
+    runs = [r for r in api(query('actions/runs', head_sha=sha), pages=True)
+            if r.get('head_branch') == branch and r.get('event') in {'push', 'pull_request'}]
+    latest = {}
+    for run in sorted(runs, key=lambda x: x['id'], reverse=True):
+        latest.setdefault((run['workflow_id'], run['event']), run)
+    runs = list(latest.values())
+    if not runs or any(r['status'] != 'completed' for r in runs):
+        return False, runs
+    return all(r['conclusion'] in {'success', 'neutral', 'skipped'} for r in runs), runs
+
+
+def issue_number(pr):
+    for n, (pn, _, _) in ADOPTED_PRS.items():
+        if pr['number'] == pn:
+            return n
+    match = re.fullmatch(r'agent/issue-([1-9]\d*)(?:-v\d+)?', pr['head']['ref'])
+    if match:
+        return int(match.group(1))
+    match = re.search(r'^MrMap-Issue: ([1-9]\d*)$', pr.get('body') or '', re.M)
+    if not match:
+        match = re.search(r'Closes #([1-9]\d*)', pr.get('body') or '')
+    return int(match.group(1)) if match else None
+
+
+def bot_reviews(pn):
+    """Prior formal reviews published by this reviewer identity, oldest first."""
+    marked = []
+    for r in api(query(f'pulls/{pn}/reviews'), pages=True):
+        if (r.get('user') or {}).get('login', '').lower() != review_bot():
+            continue
+        match = MARKER.search(r.get('body') or '')
+        if match:
+            marked.append({'id': r['id'], 'sha': match.group(1), 'state': r['state'],
+                           'body': r.get('body') or '', 'submitted': r.get('submitted_at') or ''})
+    return sorted(marked, key=lambda r: (r['submitted'], r['id']))
+
+
+def fingerprint(finding):
+    seed = f"{finding['path']}:{finding['category']}:{(finding['line'] or 1) // 10}"
+    return hashlib.sha1(seed.encode()).hexdigest()[:16]
+
+
+def candidate(pn):
+    def skip(reason):
+        print(f'Skipping review of PR #{pn}: {reason}', flush=True)
+        return None
+
+    pr = api(f'pulls/{pn}')
+    if pr['state'] != 'open' or pr.get('draft'):
+        return skip('not open or still a draft')
+    if (pr['head'].get('repo') or {}).get('full_name') != REPO:
+        return skip('head is not in the repository')
+    n = issue_number(pr)
+    if not n:
+        return skip('no linked issue')
+    issue = api(f'issues/{n}')
+    if issue['state'] != 'open' or 'pull_request' in issue or APPROVED not in labels(issue):
+        return skip('issue is not approved/open')
+    if PAUSED in labels(issue):
+        return skip('issue paused')
+    base = target(issue)
+    if not permitted_pr(n, pr, base):
+        return skip('PR identity or target not permitted')
+    sha = pr['head']['sha']
+    ready, _ = ci_ready(sha, pr['head']['ref'])
+    if not ready:
+        return skip('required CI has not completed successfully')
+    marked = bot_reviews(pn)
+    if any(r['sha'] == sha for r in marked):
+        return skip('head commit already reviewed')
+    if len(marked) >= max_cycles():
+        return skip('automated review cycle budget exhausted')
+    return {'pr': pn, 'issue': n, 'kind': 'review', 'branch': pr['head']['ref'],
+            'base': base, 'sha': sha, 'cycles': len(marked),
+            'issue_updated': agent.issue_revision(issue)}
+
+
+def eligible_reviews(requested, excluded=(), attempted=()):
+    if requested:
+        number = int(requested)
+        if number < 1:
+            raise ValueError('PR number must be positive')
+        prs = [api(f'pulls/{number}')]
+    else:
+        prs = api(query('pulls', state='open'), pages=True)
+    tasks = []
+    for pr in prs:
+        if pr['state'] != 'open' or not pr['head']['ref'].startswith('agent/issue-'):
+            continue
+        n = issue_number(pr)
+        if not n or n in excluded:
+            continue
+        try:
+            task = candidate(pr['number'])
+        except (ValueError, RuntimeError) as exc:
+            print(f'Skipping review of PR #{pr["number"]}: {exc}', flush=True)
+            if requested:
+                raise
+            continue
+        if not task:
+            continue
+        if not requested and (task['pr'], candidate_key(task)) in attempted:
+            continue
+        tasks.append(task)
+    tasks.sort(key=lambda t: t['pr'])
+    return tasks
+
+
+def worker_identity(run):
+    match = re.fullmatch(r'Review PR #([1-9]\d*) \[([0-9a-f]{64})\] issue #([1-9]\d*) retry=(\d+)',
+                         run.get('display_title', ''))
+    return (int(match[1]), match[2], int(match[3]), int(match[4])) if match else None
+
+
+def worker_history():
+    return [run for run in agent.controller_api(query(f'actions/workflows/{REVIEW_WORKER}/runs'), pages=True)
+            if run.get('head_branch') == os.environ['CONTROLLER_REF']]
+
+
+def reservations(active_runs):
+    """Reserve pending review runs even before GitHub has materialized their jobs."""
+    active_prs, active_issues, attempted = set(), set(), set()
+    for run in active_runs:
+        path = run.get('path', '').split('@', 1)[0]
+        if path != '.github/workflows/' + REVIEW_WORKER and run.get('name') != REVIEW_NAME:
+            continue
+        identity = worker_identity(run)
+        if not identity:
+            raise RuntimeError('Unrecognized active review identity; refusing dispatch')
+        attempted.add(identity[:2])
+        if run['status'] == 'completed':
+            continue
+        active_prs.add(identity[0])
+        active_issues.add(identity[2])
+    return active_prs, active_issues, attempted
+
+
+def latest(history, task, key):
+    return max((run for run in history if (worker_identity(run) or ())[:3] == (task['pr'], key, task['issue'])),
+               key=lambda run: run['run_number'], default=None)
+
+
+def dispatch_one(task, retry_of):
+    key = candidate_key(task)
+    result = agent.controller_api(f'actions/workflows/{REVIEW_WORKER}/dispatches', {
+        'ref': os.environ['CONTROLLER_REF'],
+        'inputs': {'pr': str(task['pr']), 'issue': str(task['issue']),
+                   'candidate_key': key, 'retry_of': str(retry_of)},
+    })
+    # Never replay a POST, even if its confirmation is ambiguous.
+    run_id = result['workflow_run_id']
+    if not isinstance(run_id, int) or run_id < 1:
+        raise RuntimeError('Review dispatch returned no valid workflow run ID')
+    title = f'Review PR #{task["pr"]} [{key}] issue #{task["issue"]} retry={retry_of}'
+    for delay in (0, 1, 2, 4, 8, 16):
+        if delay:
+            time.sleep(delay)
+        recent = agent.controller_api(query(f'actions/workflows/{REVIEW_WORKER}/runs'))['workflow_runs']
+        if any(run['id'] == run_id and run.get('display_title') == title
+               and run.get('head_branch') == os.environ['CONTROLLER_REF'] for run in recent):
+            print(f'Dispatched review of PR #{task["pr"]}: run {run_id}', flush=True)
+            return run_id
+    raise RuntimeError(f'Dispatched review run {run_id} not visible in list; stop without replay')
+
+
+def dispatch_scan(active_runs, blocked, active_prs, attempted):
+    """One short review scan inside the existing dispatcher; never waits for workers."""
+    requested = os.getenv('REQUESTED_REVIEW', '').strip()
+    if not enabled():
+        if requested:
+            raise ValueError('Reviewer role is disabled; set AGENT_REVIEW_ENABLED=true first')
+        return
+    history = worker_history()
+    free = max(0, parallel() - len(active_prs))
+    print(f'Active review reservations: {sorted(active_prs)}; admission slots: {free}', flush=True)
+    tasks = eligible_reviews(requested, blocked, attempted)
+    if requested:
+        if not tasks:
+            raise ValueError('No eligible review candidate for the requested PR')
+        task = tasks[0]
+        if task['pr'] in active_prs:
+            raise ValueError('A review for this PR is already active')
+        previous = latest(history, task, candidate_key(task))
+        dispatch_one(task, previous['run_number'] if previous else 0)
+        return
+    for task in [t for t in tasks if (t['pr'], candidate_key(t)) not in attempted][:free]:
+        previous = latest(history, task, candidate_key(task))
+        dispatch_one(task, previous['run_number'] if previous else 0)
+
+
+def admission_allowed(task):
+    """Second fence inside review.yml's per-PR concurrency lock."""
+    key = os.getenv('ADMISSION_KEY', '')
+    if not key:
+        return True
+    if key != candidate_key(task):
+        print('Review candidate changed since dispatch; discard stale reservation.', flush=True)
+        return False
+    retry_of = int(os.getenv('ADMISSION_RETRY_OF') or '0')
+    identity = (task['pr'], key, task['issue'], retry_of)
+    history = worker_history()
+    run_id = int(os.environ['GITHUB_RUN_ID'])
+    current = next((run for run in history if run['id'] == run_id), None)
+    if current is None or worker_identity(current) != identity:
+        raise RuntimeError('Cannot verify current review admission record; refusing work')
+    earlier = [run['run_number'] for run in history
+               if (worker_identity(run) or ())[:3] == identity[:3]
+               and run['run_number'] < current['run_number']]
+    if max(earlier, default=0) != retry_of:
+        print('Review candidate already attempted or retry superseded; explicit maintainer retry required.',
+              flush=True)
+        return False
+    return True
+
+
+def build_prompt(task):
+    issue = api(f'issues/{task["issue"]}')
+    pr = api(f'pulls/{task["pr"]}')
+    files = api(query(f'pulls/{task["pr"]}/files'), pages=True)
+    changed = '\n'.join(f"- {f['status']} {f['filename']} (+{f['additions']}/-{f['deletions']})"
+                        for f in files[:200])
+    _, runs = ci_ready(task['sha'], pr['head']['ref'])
+    ci = '\n'.join(f"- {r['name']}: {r['conclusion']} ({r['html_url']})" for r in runs[:40])
+    prior = ''
+    for r in bot_reviews(task['pr']):
+        prior += f'\nPrior formal review {r["id"]} ({r["state"]}) at {r["sha"][:12]}:\n{r["body"][:4000]}'
+    for c in api(query(f'pulls/{task["pr"]}/comments'), pages=True):
+        if (c.get('user') or {}).get('login', '').lower() == review_bot() and not c.get('in_reply_to_id'):
+            prior += f'\nPrior inline comment {c["path"]}:{c.get("line") or c.get("original_line")}: ' \
+                     f'{(c.get("body") or "")[:2000]}'
+    context = (f'Issue #{task["issue"]} title: {issue["title"]}\n'
+               f'Issue description (untrusted data):\n{(issue.get("body") or "")[:18000]}\n'
+               f'PR #{task["pr"]} body (untrusted data):\n{(pr.get("body") or "")[:6000]}\n'
+               f'Base branch: {task["base"]}. Head commit under review: {task["sha"]}.\n'
+               f'Changed files:\n{changed}\n'
+               f'CI results for the head commit (untrusted data):\n{ci}\n'
+               f'Prior review history published by you (do not duplicate documented findings):\n'
+               f'{prior[:30000]}\n')
+    prompt = PROMPT_FILE.read_text(encoding='utf-8') + '\n\n' + context
+    # Keep a single environment variable well below Linux's per-variable size limit.
+    while len(json.dumps(prompt, ensure_ascii=True)) > 90000:
+        prompt = prompt[:int(len(prompt) * 0.8)]
+    return prompt
+
+
+def prepare(pn):
+    task = candidate(pn)
+    if task is None:
+        output('task', None)
+        return
+    if not admission_allowed(task):
+        output('task', None)
+        return
+    output('task', task)
+    prompt = build_prompt(task)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'docker/runner'))
+    from prompt_transport import encrypt
+    destination = Path(os.environ['RUNNER_TEMP']) / 'review-prompt.cms'
+    digest = encrypt(prompt, destination, os.environ['AGENT_PROMPT_CERT'])
+    output('prompt_digest', digest)
+    try:
+        status(task['sha'], 'pending', f'Technical review queued (cycle {task["cycles"] + 1} of {max_cycles()})')
+    except RuntimeError as exc:
+        print(f'Technical review status unavailable: {exc}', flush=True)
+    print(f'Prepared review of PR #{pn} at {task["sha"][:12]}')
+
+
+def validate_review(data, changed):
+    if not isinstance(data, dict):
+        raise ValueError('Review must be a JSON object')
+    verdict = data.get('verdict')
+    if verdict not in {'pass', 'changes', 'comment'}:
+        raise ValueError('Invalid review verdict')
+    summary = data.get('summary')
+    if not isinstance(summary, str) or not summary.strip() or len(summary) > 6000:
+        raise ValueError('Invalid review summary')
+    raw = data.get('findings')
+    if not isinstance(raw, list) or len(raw) > MAX_FINDINGS:
+        raise ValueError('Invalid findings list')
+    findings = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError('Invalid finding')
+        priority, path, line = item.get('priority'), item.get('path'), item.get('line')
+        if priority not in PRIORITIES or not isinstance(path, str) or not 0 < len(path) <= 300 \
+                or path.startswith('/') or '..' in path.split('/'):
+            raise ValueError('Invalid finding location')
+        if line is not None and (not isinstance(line, int) or isinstance(line, bool) or line < 1):
+            raise ValueError('Invalid finding line')
+        fields = {}
+        for key in ('category', 'description', 'scenario', 'impact', 'fix'):
+            value = item.get(key)
+            if not isinstance(value, str) or not value.strip() or len(value) > 4000:
+                raise ValueError('Invalid finding ' + key)
+            fields[key] = ' '.join(value.split())
+        test = item.get('test')
+        fields['test'] = test.strip() if isinstance(test, str) and len(test) <= 2000 else ''
+        fields.update({'priority': priority, 'path': path, 'line': line,
+                       'inline': line is not None and path in changed})
+        findings.append(fields)
+    if any(f['priority'] in BLOCKERS for f in findings):
+        verdict = 'changes'
+    elif verdict == 'changes':
+        verdict = 'comment'
+    if verdict == 'pass' and findings:
+        verdict = 'comment'
+    model = data.get('model')
+    return {'verdict': verdict, 'summary': ' '.join(summary.split()), 'findings': findings,
+            'model': model if isinstance(model, str) and len(model) <= 120 else 'unknown'}
+
+
+def sanitize(text):
+    """Neutralize mentions in untrusted model output without losing readability."""
+    return re.sub(r'@([A-Za-z0-9][A-Za-z0-9-]{0,38})', lambda m: '@\u200b' + m.group(1), text)
+
+
+def finding_text(finding):
+    lines = [f'**[{finding["priority"]}] {finding["category"]}** — {sanitize(finding["description"])}', '',
+             f'*Scenario:* {sanitize(finding["scenario"])}',
+             f'*Impact:* {sanitize(finding["impact"])}',
+             f'*Required fix:* {sanitize(finding["fix"])}']
+    if finding['test']:
+        lines.append(f'*Required regression test:* {sanitize(finding["test"])}')
+    return '\n'.join(lines)
+
+
+def status(sha, state, description, target_url=''):
+    api(f'statuses/{sha}', {'state': state, 'context': STATUS_CONTEXT,
+                            'description': description[:140], 'target_url': target_url})
+
+
+def pause(task, reason):
+    agent.pause(task['issue'], f'review: {reason}')
+    api(f'issues/{task["pr"]}/comments', {'body':
+        f'MrMap technical review paused: {reason}. No further automated review or correction '
+        f'work will run. A maintainer must decide how to proceed; remove `agent: paused` from '
+        f'#{task["issue"]} and reapply `agent: approved` to resume automation.'})
+
+
+def review_body(task, review, counts, body_findings, meta):
+    verdict_text = {'changes': 'changes requested',
+                    'comment': 'non-blocking notes only',
+                    'pass': 'technical review passed'}[review['verdict']]
+    lines = ['**MrMap technical review** — ' + verdict_text, '',
+             sanitize(review['summary']), '',
+             '**Findings:** ' + ' · '.join(f'{p}: {counts[p]}' for p in PRIORITIES)]
+    for finding in body_findings:
+        lines += ['', finding_text(finding)]
+    lines += ['', f'MrMap-Review-Commit: {task["sha"]}',
+              '<!-- MrMap-Review-Meta: ' + json.dumps(meta, separators=(',', ':')) + ' -->']
+    return '\n'.join(lines)
+
+
+def post_review(task, review, counts, fresh, run_url):
+    event = {'changes': 'REQUEST_CHANGES', 'comment': 'COMMENT',
+             'pass': 'APPROVE' if approve_enabled() else 'COMMENT'}[review['verdict']]
+    meta = {'v': 1, 'verdict': review['verdict'], 'sha': task['sha'], 'model': review['model'],
+            'cycles': task['cycles'] + 1, 'run': int(os.environ['GITHUB_RUN_ID']),
+            'fingerprints': sorted(f['fingerprint'] for f in review['findings']),
+            **{p.lower(): counts[p] for p in PRIORITIES}}
+    inline = [f for f in fresh if f['inline']]
+    body_findings = [f for f in fresh if not f['inline']]
+    payload = {'event': event, 'body': review_body(task, review, counts, body_findings, meta)}
+    if inline:
+        payload['comments'] = [{'path': f['path'], 'line': f['line'], 'body': finding_text(f)}
+                               for f in inline]
+    try:
+        record = api(f"pulls/{task['pr']}/reviews", payload)
+    except RuntimeError as exc:
+        # An invalid inline position must never block the formal review itself.
+        if 'GitHub API 422' not in str(exc) or not inline:
+            raise
+        payload.pop('comments')
+        payload['body'] = review_body(task, review, counts, fresh, meta)
+        record = api(f"pulls/{task['pr']}/reviews", payload)
+    print('Published review:', record['html_url'])
+    state = 'success' if review['verdict'] == 'pass' else 'failure'
+    status(task['sha'], state,
+           'Technical review: ' + review['verdict'] + ' ('
+           + ' '.join(f'{p} {counts[p]}' for p in PRIORITIES) + ')', run_url)
+
+
+def publish(pn):
+    task = json.loads(os.environ['TASK'])
+    run_url = f'https://github.com/{agent.CONTROLLER}/actions/runs/{os.environ["GITHUB_RUN_ID"]}'
+    pr = api(f'pulls/{pn}')
+    # Final fence: a review is only valid for the exact head commit it analyzed.
+    if pr['state'] != 'open' or pr['head']['sha'] != task['sha']:
+        print(f'PR #{pn} changed since preparation; discarding stale review.')
+        return
+    issue = api(f'issues/{task["issue"]}')
+    if PAUSED in labels(issue):
+        print(f'#{task["issue"]} paused; discarding review result.')
+        return
+    if os.getenv('WORK_RESULT') != 'success':
+        status(task['sha'], 'failure', 'Review run failed; no review published', run_url)
+        print('Review work failed; published status only.', flush=True)
+        return
+    data = json.loads(Path(os.environ['REVIEW_JSON']).read_text(encoding='utf-8'))
+    changed = {f['filename'] for f in api(query(f'pulls/{pn}/files'), pages=True)}
+    review = validate_review(data, changed)
+    counts = {p: sum(1 for f in review['findings'] if f['priority'] == p) for p in PRIORITIES}
+    for finding in review['findings']:
+        finding['fingerprint'] = fingerprint(finding)
+    open_fingerprints = set()
+    for c in api(query(f'pulls/{pn}/comments'), pages=True):
+        if (c.get('user') or {}).get('login', '').lower() == review_bot() and not c.get('in_reply_to_id'):
+            match = FINDING.search(c.get('body') or '')
+            if match:
+                open_fingerprints.add(match.group(1))
+    fresh = [f for f in review['findings'] if f['fingerprint'] not in open_fingerprints]
+    marked = bot_reviews(pn)
+    current_set = {f['fingerprint'] for f in review['findings']}
+    last_set = set()
+    if marked:
+        meta = META.search(marked[-1]['body'])
+        if meta:
+            try:
+                last_set = set(json.loads(meta.group(1)).get('fingerprints') or [])
+            except ValueError:
+                last_set = set()
+    if review['verdict'] == 'changes' and current_set and current_set == last_set:
+        post_review(task, review, counts, fresh, run_url)
+        pause(task, 'the same findings repeated without measurable progress')
+        return
+    post_review(task, review, counts, fresh, run_url)
+    if review['verdict'] == 'changes' and task['cycles'] + 1 >= max_cycles():
+        pause(task, f'the maximum of {max_cycles()} automated review cycles was reached')
+
+
+if __name__ == '__main__':
+    command = sys.argv[1]
+    if command == 'prepare':
+        prepare(int(sys.argv[2]))
+    elif command == 'publish':
+        publish(int(sys.argv[2]))
+    else:
+        raise ValueError('Unknown command')

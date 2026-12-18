@@ -1,0 +1,301 @@
+name: Review one pull request
+run-name: 'Review PR #${{ inputs.pr }}'
+on:
+  workflow_call:
+    secrets:
+      APP_REVIEW_PRIVATE_KEY:
+        required: true
+    inputs:
+      pr:
+        type: number
+        required: true
+      issue:
+        type: number
+        required: true
+      admission_key:
+        type: string
+        default: ''
+      admission_retry_of:
+        type: number
+        default: 0
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: mrmap-pr-review-${{ inputs.pr }}
+  cancel-in-progress: false
+jobs:
+  # CI exercises the actual wrapper -> reusable workflow input contract
+  # without secrets, MrMap API calls, self-hosted runners or publication.
+  input_contract:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 2
+    steps:
+      - name: Check typed dispatch parameters
+        env:
+          PR_JSON: ${{ toJSON(inputs.pr) }}
+          ISSUE_JSON: ${{ toJSON(inputs.issue) }}
+          RETRY_JSON: ${{ toJSON(inputs.admission_retry_of) }}
+          KEY: ${{ inputs.admission_key }}
+        run: |
+          test "$PR_JSON" = 2147483647
+          test "$ISSUE_JSON" = 2147483646
+          test "$RETRY_JSON" = 0
+          test "$KEY" = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  prepare:
+    if: github.repository == 'mrmap-community/mrmap-agent' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.AGENT_ENABLED == 'true' && vars.AGENT_REVIEW_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: agent-github
+    timeout-minutes: 10
+    outputs:
+      task: ${{ steps.prepare.outputs.task }}
+      prompt_digest: ${{ steps.prepare.outputs.prompt_digest }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        id: app
+        with:
+          client-id: ${{ vars.APP_REVIEW_CLIENT_ID }}
+          private-key: ${{ secrets.APP_REVIEW_PRIVATE_KEY }}
+          owner: mrmap-community
+          repositories: mrmap
+          permission-contents: read
+          permission-issues: read
+          permission-pull-requests: read
+          permission-actions: read
+      - id: prepare
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR: ${{ inputs.pr }}
+          ADMISSION_KEY: ${{ inputs.admission_key }}
+          ADMISSION_RETRY_OF: ${{ inputs.admission_retry_of }}
+          CONTROLLER_TOKEN: ${{ github.token }}
+          CONTROLLER_REF: ${{ github.event.repository.default_branch }}
+          AGENT_REVIEWERS: ${{ vars.AGENT_REVIEWERS }}
+          AGENT_BOT_LOGIN: ${{ vars.AGENT_BOT_LOGIN }}
+          AGENT_BASE_BRANCH: ${{ vars.AGENT_BASE_BRANCH }}
+          AGENT_CI_REPAIR: ${{ vars.AGENT_CI_REPAIR }}
+          AGENT_PROMPT_CERT: ${{ vars.AGENT_PROMPT_CERT }}
+          AGENT_REVIEW_BOT_LOGIN: ${{ vars.AGENT_REVIEW_BOT_LOGIN }}
+          AGENT_REVIEW_MAX_CYCLES: ${{ vars.AGENT_REVIEW_MAX_CYCLES }}
+          AGENT_REVIEW_APPROVE: ${{ vars.AGENT_REVIEW_APPROVE }}
+        run: python3 automation/review.py prepare "$PR"
+      - name: Scan encrypted prompt envelope
+        if: steps.prepare.outputs.prompt_digest != ''
+        uses: ./.github/actions/publication-gate
+        with:
+          path: ${{ runner.temp }}/review-prompt.cms
+      - name: Transfer encrypted prompt
+        if: steps.prepare.outputs.prompt_digest != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: review-prompt-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.pr }}
+          path: ${{ runner.temp }}/review-prompt.cms
+          retention-days: 1
+          if-no-files-found: error
+      - name: Remove local prompt envelope
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/review-prompt.cms"
+  work:
+    needs: prepare
+    if: needs.prepare.outputs.task != '' && needs.prepare.outputs.task != 'null' && needs.prepare.outputs.prompt_digest != ''
+    runs-on:
+      group: mrmap-production
+      labels: ${{ fromJSON(vars.AGENT_REVIEW_RUNNER_LABELS || '["self-hosted","linux","mrmap-agent","opencode"]') }}
+    permissions: {}
+    # AGENT_REVIEW_TIMEOUT bounds the model call itself (default 60 minutes);
+    # this job timeout adds the fixed setup and teardown margin.
+    timeout-minutes: 75
+    env:
+      TASK: ${{ needs.prepare.outputs.task }}
+      PROMPT_DIGEST: ${{ fromJSON(needs.prepare.outputs.prompt_digest) }}
+      AGENT_MODEL: ${{ vars.AGENT_REVIEW_MODEL || vars.AGENT_MODEL }}
+      AGENT_REVIEW_TIMEOUT: ${{ vars.AGENT_REVIEW_TIMEOUT }}
+      OPENCODE_DISABLE_FREE_MODELS: '1'
+      SERENA_RUNNERS: ${{ vars.SERENA_RUNNERS }}
+      GIT_LFS_SKIP_SMUDGE: '1'
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - name: Download encrypted review prompt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: review-prompt-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.pr }}
+          path: ${{ runner.temp }}/review-prompt-${{ github.run_id }}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Run OpenCode technical review against local LLM
+        shell: bash
+        env:
+          PROMPT_ARCHIVE: ${{ runner.temp }}/review-prompt-${{ github.run_id }}/review-prompt.cms
+          REVIEW_JSON: ${{ runner.temp }}/review-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.pr }}.json
+        run: |
+          set +e
+          umask 077
+          phase_log=$(mktemp "$RUNNER_TEMP/private-phase.XXXXXXXX")
+          trap 'rm -f -- "$phase_log"' EXIT
+          phase_started=$SECONDS
+          (
+          set -e
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/mrmap-review.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          sha=$(jq -er '.sha' <<< "$TASK")
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          python3 -I /opt/mrmap-security/prompt_transport.py "$PROMPT_ARCHIVE" "$work/original-prompt.txt"
+          prompt=$(cat "$work/original-prompt.txt")
+          # Each runner has its own Linux account and persistent Git object cache.
+          cache="$HOME/.cache/mrmap-agent/repository.git"
+          mkdir -p "$(dirname "$cache")"
+          if [[ ! -f "$cache/HEAD" ]]; then
+            git init --bare -q "$cache"
+          fi
+          git --git-dir="$cache" config core.hooksPath /dev/null
+          trap 'cd "$RUNNER_TEMP"; git --git-dir="$cache" worktree remove --force "$work/repo" 2>/dev/null || true; rm -rf -- "$work"; git --git-dir="$cache" worktree prune' EXIT
+          git --git-dir="$cache" worktree prune
+          if git --git-dir="$cache" cat-file -e "$sha^{commit}" 2>/dev/null; then
+            echo "Git cache hit: $sha"
+          else
+            echo "Git cache miss: fetching $sha"
+            git --git-dir="$cache" fetch --no-tags --depth=1 https://github.com/mrmap-community/mrmap.git "$sha"
+          fi
+          git --git-dir="$cache" update-ref "refs/mrmap-cache/$sha" "$sha"
+          git --git-dir="$cache" worktree add --quiet --detach "$work/repo" "$sha"
+          cd "$work/repo"
+          test "$(git rev-parse HEAD)" = "$sha"
+          # No GitHub token or app key is provided to OpenCode. The reviewer
+          # analyzes code only; the hosted publish job owns all write access.
+          # Delegated accounts must not have a usable GitHub CLI login.
+          if gh auth token >/dev/null 2>&1; then
+            echo "Refusing delegated execution with an authenticated GitHub CLI." >&2
+            exit 1
+          fi
+          # Refuse misconfigured Docker profiles before delegated execution.
+          if [[ -n "${MUI_RECIPES_API_KEY:-}" ]]; then
+            echo "Refusing delegated execution with a MUI code-generation credential." >&2
+            exit 1
+          fi
+          if [[ "${RUNNER_POOL:-}" == mrmap-agent ]]; then
+            test "$(id -u)" -eq 1001
+            test -r /etc/opencode/opencode.json
+            test ! -w /etc/opencode/opencode.json
+            test ! -w /etc/opencode
+            test ! -r /run/secrets/registrar_key
+            test ! -S /var/run/docker.sock
+            jq -e 'any(.permissions[]?; .action == "mui-mcp_generateReactCode" and .resource == "*" and .effect == "deny") and ([.policies[]? | select(.action == "mcp.use" and .effect == "deny") | .resource] | contains(["github", "postgres", "sonarqube"])) and any(.policies[]?; .action == "tool.use" and .resource == "mui-mcp_generateReactCode:*" and .effect == "deny")' /etc/opencode/opencode.json >/dev/null
+          fi
+          # Allow only the two non-documentation project MCPs; Grounded Docs is host-managed.
+          if [[ -f opencode.json ]]; then
+            jq '.mcp.servers = ((.mcp.servers // {}) | with_entries(select(.key == "orm-lens" or .key == "playwright")))' opencode.json > "$work/opencode.json"
+            export OPENCODE_CONFIG="$work/opencode.json"
+          fi
+          if [[ -n "${SERENA_RUNNERS:-}" ]]; then
+            pair='^mrmap-runner-docker-([0-9a-f]{12}),mrmap-runner-docker-([0-9a-f]{12})$'
+            if [[ "$SERENA_RUNNERS" =~ $pair && "${BASH_REMATCH[1]}" != "${BASH_REMATCH[2]}" &&
+                  ",$SERENA_RUNNERS," == *",$RUNNER_NAME,"* ]]; then
+              python3 -I /opt/mrmap-runner/serena_pilot.py "$work"
+              export OPENCODE_CONFIG="$work/opencode.json"
+              guidance='Prefer tools.serena for Python and TypeScript symbol navigation. Its read-only source snapshot predates your edits. Verify current files in the checkout and use local search if needed.'
+              prompt="$prompt"$'\n'"$guidance"
+            fi
+          fi
+          # Runner-local profile overrides repository defaults; legacy runners keep defaults.
+          AGENT_MODEL="${MRMAP_RUNNER_REVIEW_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
+          : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
+          echo 'Runner model configured.'
+          export REVIEW_OUTPUT="$REVIEW_JSON"
+          limit=${AGENT_REVIEW_TIMEOUT:-60}
+          if [[ ! "$limit" =~ ^[0-9]+$ ]] || (( limit < 5 || limit > 240 )); then limit=60; fi
+          status=0
+          # Never publish raw model output; it may contain local credentials.
+          marker=$(cat /proc/sys/kernel/random/uuid)
+          echo "::stop-commands::$marker"
+          timeout --kill-after=20s "${limit}m" \
+            env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --log-level warn \
+              --model "$AGENT_MODEL" "$prompt" \
+            > /dev/null 2>&1 || status=$?
+          echo "::$marker::"
+          echo "OpenCode exit code: $status"
+          # Only normally completed reviews may proceed to publication.
+          if ((status != 0)); then exit "$status"; fi
+          # The reviewer must not modify the checkout; only the JSON result is consumed.
+          test "$(git rev-parse HEAD)" = "$sha"
+          test -z "$(git status --porcelain)"
+          test -s "$REVIEW_OUTPUT"
+          test "$(stat -c %s "$REVIEW_OUTPUT")" -le 200000
+          jq -e 'type == "object"' "$REVIEW_OUTPUT" >/dev/null
+          jq --arg model "$AGENT_MODEL" '. + {model: $model}' "$REVIEW_OUTPUT" > "$work/review.json"
+          mv "$work/review.json" "$REVIEW_OUTPUT"
+          ) > "$phase_log" 2>&1
+          phase_status=$?
+          rm -f -- "$phase_log"
+          printf "Phase review-1: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          exit "$phase_status"
+      - name: Scan publication payload
+        env:
+          PAYLOAD: ${{ runner.temp }}/review-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.pr }}.json
+        run: python3 -I /opt/mrmap-security/publication.py scan "$PAYLOAD"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: review-result-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.pr }}
+          path: ${{ runner.temp }}/review-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.pr }}.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Remove temporary review result
+        if: always()
+        env:
+          PAYLOAD: ${{ runner.temp }}/review-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.pr }}.json
+        run: rm -f -- "$PAYLOAD"
+  publish:
+    needs: [prepare, work]
+    if: >-
+      always() && !cancelled() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.task != '' && needs.prepare.outputs.task != 'null'
+    runs-on: ubuntu-latest
+    environment: agent-github
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Download validated review result
+        if: needs.work.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: review-result-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.pr }}
+          path: ${{ runner.temp }}/review-result
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        id: app
+        with:
+          client-id: ${{ vars.APP_REVIEW_CLIENT_ID }}
+          private-key: ${{ secrets.APP_REVIEW_PRIVATE_KEY }}
+          owner: mrmap-community
+          repositories: mrmap
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: write
+          permission-actions: read
+          permission-statuses: write
+      - name: Publish formal review (never execute agent code here)
+        env:
+          PR: ${{ inputs.pr }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          TASK: ${{ needs.prepare.outputs.task }}
+          WORK_RESULT: ${{ needs.work.result == 'success' && 'success' || 'failure' }}
+          REVIEW_JSON: ${{ runner.temp }}/review-result/review-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.pr }}.json
+          AGENT_REVIEWERS: ${{ vars.AGENT_REVIEWERS }}
+          AGENT_BOT_LOGIN: ${{ vars.AGENT_BOT_LOGIN }}
+          AGENT_BASE_BRANCH: ${{ vars.AGENT_BASE_BRANCH }}
+          AGENT_CI_REPAIR: ${{ vars.AGENT_CI_REPAIR }}
+          AGENT_REVIEW_BOT_LOGIN: ${{ vars.AGENT_REVIEW_BOT_LOGIN }}
+          AGENT_REVIEW_MAX_CYCLES: ${{ vars.AGENT_REVIEW_MAX_CYCLES }}
+          AGENT_REVIEW_APPROVE: ${{ vars.AGENT_REVIEW_APPROVE }}
+        run: python3 automation/review.py publish "$PR"

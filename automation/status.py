@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 from agent import (REPO, OWNER, APPROVED, PAUSED, DISPLAY_LABELS, RUNNER_LABELS,
                    ADOPTED_PRS, task_branch, permitted_pr, is_agent_runner)
+from review import META, MARKER, STATUS_CONTEXT, review_bot, REVIEW_LABELS
 
 CONTROLLER = OWNER + '/mrmap-agent'
 DRY = os.environ.get('DRY_RUN', 'true') == 'true'
@@ -26,6 +27,10 @@ OPTIONS = {
     'repairing': ('47fc9ee4', '25859316', '258d17e2'),
     'awaiting CI': ('ec548c39', '7438f164', '258d17e2'),
     'review': ('ec548c39', '7438f164', 'fb53d840'),
+    'changes requested': ('ec548c39', '7438f164', 'fb53d840'),
+    'technical review passed': ('ec548c39', '7438f164', 'fb53d840'),
+    'ready for human review': ('ec548c39', '7438f164', 'fb53d840'),
+    'review failed': ('4bc65d71', 'a05f98f9', 'eab3d339'),
     'ci failed': ('ec548c39', '7438f164', '56069303'),
     'failed': ('4bc65d71', 'a05f98f9', 'eab3d339'),
     'paused': ('4bc65d71', 'a05f98f9', 'eab3d339'),
@@ -221,6 +226,40 @@ def ci_phase(runs):
     return 'review'
 
 
+def review_state(n):
+    """Derive the technical review state of the issue's PR from native review data."""
+    branch = task_branch(n)
+    prs = gh(f'repos/{REPO}/pulls?state=open&head={quote(OWNER + ":" + branch)}')
+    if len(prs) != 1 or not permitted_pr(n, prs[0], prs[0]['base']['ref']) or prs[0].get('draft'):
+        return None
+    pr = prs[0]
+    sha = pr['head']['sha']
+    for r in sorted(pages(f'repos/{REPO}/pulls/{pr["number"]}/reviews?per_page=100', 'reviews'),
+                    key=lambda r: (r.get('submitted_at') or '', r['id'])):
+        if (r.get('user') or {}).get('login', '').lower() != review_bot():
+            continue
+        body = r.get('body') or ''
+        if not MARKER.search(body) or sha not in body:
+            continue
+        if r['state'] == 'CHANGES_REQUESTED':
+            return 'changes requested'
+        if r['state'] == 'APPROVED':
+            return 'technical review passed'
+        meta = META.search(body)
+        if meta:
+            try:
+                if json.loads(meta.group(1)).get('verdict') == 'pass':
+                    return 'ready for human review'
+            except ValueError:
+                pass
+        return 'technical review passed'
+    # No current review: a failed technical status explains an interrupted review.
+    for s in gh(f'repos/{REPO}/commits/{sha}/statuses?per_page=100'):
+        if s.get('context') == STATUS_CONTEXT:
+            return 'review failed' if s['state'] == 'failure' else None
+    return None
+
+
 def sync():
     tasks = discover_tasks()
     project, items = project_items()
@@ -251,12 +290,23 @@ def sync():
             pr = pr_phase(n)
             phase = 'failed' if phase == 'failed' else (pr or 'approved')
             runner = ''
+        review_phase = None
+        if issue['state'] == 'open' and not active and PAUSED not in labels:
+            try:
+                review_phase = review_state(n)
+            except RuntimeError as exc:
+                print(f'#{n}: review state unavailable: {exc}')
+        if review_phase and phase in ('approved', 'review'):
+            phase = review_phase
         if APPROVED not in labels and phase not in ('done', 'paused'):
             # Remove our transient metadata, but never override a human's board state.
             phase, runner = 'unapproved', ''
+            review_phase = None
         desired = set()
         if 'agent: ' + phase in DISPLAY_LABELS:
             desired.add('agent: ' + phase)
+        if review_phase:
+            desired.add('agent: ' + review_phase)
         if runner:
             if re.fullmatch(r'mrmap-runner-0[1-5]', runner):
                 desired.add('runner: ' + runner[-2:])
