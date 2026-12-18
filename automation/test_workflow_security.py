@@ -110,6 +110,34 @@ class WorkflowSecurity(unittest.TestCase):
             self.assertEqual(result.stderr, '')
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
+    def test_self_hosted_artifact_uploads_retry_the_transient_failure(self):
+        # The self-hosted work/repair jobs run untrusted model code (permissions: {},
+        # no actions/checkout), so they cannot use a repo-local composite action.
+        # The pinned actions/upload-artifact step is therefore retried inline against
+        # the transient "Failed to FinalizeArtifact: ECONNRESET" seen on the fleet.
+        # A genuine failure (e.g. a missing payload) must still fail the job: exactly
+        # one final attempt without continue-on-error, gated on the previous failure,
+        # and every attempt overwrites so a partial upload cannot block the retry.
+        prefix = 'actions/upload-artifact@'
+        critical = {'review.yml': ['work'], 'task.yml': ['work', 'repair']}
+        for filename, job_names in critical.items():
+            data = yaml.safe_load((ROOT / '.github/workflows' / filename).read_text())
+            for job_name in job_names:
+                with self.subTest(workflow=filename, job=job_name):
+                    steps = data['jobs'][job_name]['steps']
+                    retried = [s for s in steps
+                               if str(s.get('uses', '')).startswith(prefix)
+                               and (s.get('continue-on-error') or 'outcome' in str(s.get('if', '')))]
+                    self.assertEqual(len(retried), 3,
+                                     'expected two guarded retries plus one final attempt')
+                    finals = [s for s in retried if not s.get('continue-on-error')]
+                    self.assertEqual(len(finals), 1, 'exactly one unguarded final attempt')
+                    self.assertIn('outcome', str(finals[0].get('if', '')),
+                                  'final attempt must gate on the previous attempt failing')
+                    for step in retried:
+                        self.assertTrue(step['with'].get('overwrite'),
+                                        'every attempt must overwrite to replace a partial upload')
+
 
 class RecoverySecurity(unittest.TestCase):
     def source(self):
