@@ -241,8 +241,11 @@ def dispatch_scan(active_runs, blocked, active_prs, attempted):
         dispatch_one(task, previous['run_number'] if previous else 0)
         return
     for task in [t for t in tasks if (t['pr'], candidate_key(t)) not in attempted][:free]:
-        previous = latest(history, task, candidate_key(task))
-        dispatch_one(task, previous['run_number'] if previous else 0)
+        # Automatic scans never replay a candidate that already has a run;
+        # only an explicit maintainer review request (above) may retry one.
+        if latest(history, task, candidate_key(task)):
+            continue
+        dispatch_one(task, 0)
 
 
 def admission_allowed(task):
@@ -431,7 +434,8 @@ def post_review(task, review, counts, fresh, run_url):
         payload['body'] = review_body(task, review, counts, fresh, meta)
         record = api(f"pulls/{task['pr']}/reviews", payload)
     print('Published review:', record['html_url'])
-    state = 'success' if review['verdict'] == 'pass' else 'failure'
+    # Only blocking findings fail the technical status; advisory notes pass.
+    state = 'failure' if review['verdict'] == 'changes' else 'success'
     status(task['sha'], state,
            'Technical review: ' + review['verdict'] + ' ('
            + ' '.join(f'{p} {counts[p]}' for p in PRIORITIES) + ')', run_url)
@@ -454,6 +458,11 @@ def publish(pn):
         print('Review work failed; published status only.', flush=True)
         return
     data = json.loads(Path(os.environ['REVIEW_JSON']).read_text(encoding='utf-8'))
+    # Exactly-once publication: a concurrent or queued duplicate must never
+    # post a second review for the same head commit.
+    if any(r['sha'] == task['sha'] for r in bot_reviews(pn)):
+        print(f'PR #{pn} head already reviewed; discarding duplicate result.', flush=True)
+        return
     changed = {f['filename'] for f in api(query(f'pulls/{pn}/files'), pages=True)}
     review = validate_review(data, changed)
     counts = {p: sum(1 for f in review['findings'] if f['priority'] == p) for p in PRIORITIES}
