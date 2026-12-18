@@ -439,6 +439,9 @@ class CorrectionHandoverTests(unittest.TestCase):
 
 class StatusAndDashboardTests(unittest.TestCase):
     def test_review_state_is_derived_from_native_reviews(self):
+        identity = patch.dict(os.environ, {'AGENT_REVIEW_BOT_LOGIN': 'mrmap-review-bot[bot]'})
+        identity.start()
+        self.addCleanup(identity.stop)
         with patch.object(status_module, 'task_branch', return_value='agent/issue-1900'), \
                 patch.object(status_module, 'permitted_pr', return_value=True), \
                 patch.object(status_module, 'gh', side_effect=[
