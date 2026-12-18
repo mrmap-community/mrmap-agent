@@ -4,7 +4,7 @@ import json
 from urllib.parse import quote
 
 from agent import APPROVED, REPO, OWNER, is_agent_runner, task_branch, permitted_pr
-from status import CONTROLLER, gh, pages, task_groups, phase_of
+from status import CONTROLLER, gh, pages, rest_pages, task_groups, phase_of
 from review import worker_identity as review_identity, META, MARKER as REVIEW_MARKER, review_bot
 
 DASHBOARD = 10
@@ -117,7 +117,7 @@ def _review_rows_for(number):
     if len(prs) != 1 or not permitted_pr(number, prs[0], prs[0]['base']['ref']):
         return []
     pr = prs[0]
-    reviews = pages(f'repos/{REPO}/pulls/{pr["number"]}/reviews?per_page=100', 'reviews')
+    reviews = rest_pages(f'repos/{REPO}/pulls/{pr["number"]}/reviews?per_page=100')
     mine = [r for r in reviews if (r.get('user') or {}).get('login', '').lower() == review_bot()
             and REVIEW_MARKER.search(r.get('body') or '')]
     author = (pr.get('user') or {}).get('login', '').lower()
