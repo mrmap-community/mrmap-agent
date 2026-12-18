@@ -117,6 +117,12 @@ jobs:
       AGENT_REVIEW_TIMEOUT: ${{ vars.AGENT_REVIEW_TIMEOUT }}
       OPENCODE_DISABLE_FREE_MODELS: '1'
       SERENA_RUNNERS: ${{ vars.SERENA_RUNNERS }}
+      AGENT_CANARY_RUNNERS: ${{ vars.AGENT_CANARY_RUNNERS }}
+      AGENT_CANARY_REVIEW_TIMEOUT_MIN: ${{ vars.AGENT_CANARY_REVIEW_TIMEOUT_MIN }}
+      AGENT_CANARY_LOG_LEVEL: ${{ vars.AGENT_CANARY_LOG_LEVEL }}
+      AGENT_CANARY_MAX_BYTES: ${{ vars.AGENT_CANARY_MAX_BYTES }}
+      AGENT_CANARY_KEEP_TOKENS: ${{ vars.AGENT_CANARY_KEEP_TOKENS }}
+      AGENT_LOG_LEVEL: ${{ vars.AGENT_LOG_LEVEL }}
       GIT_LFS_SKIP_SMUDGE: '1'
       GIT_TERMINAL_PROMPT: '0'
     steps:
@@ -212,11 +218,30 @@ jobs:
           limit=${AGENT_REVIEW_TIMEOUT:-60}
           if [[ ! "$limit" =~ ^[0-9]+$ ]] || (( limit < 5 || limit > 240 )); then limit=60; fi
           status=0
+          # --- Canary levers (runner-name gated; unset vars keep current behavior) ---
+          OPENCODE_LOGLEVEL="${AGENT_LOG_LEVEL:-warn}"
+          if [[ -n "${AGENT_CANARY_RUNNERS:-}" ]] && [[ ",$AGENT_CANARY_RUNNERS," == *",$RUNNER_NAME,"* ]]; then
+            echo "Canary runner active (review): $RUNNER_NAME"
+            if [[ -n "${AGENT_CANARY_LOG_LEVEL:-}" ]]; then OPENCODE_LOGLEVEL="$AGENT_CANARY_LOG_LEVEL"; fi
+            if [[ "${AGENT_CANARY_REVIEW_TIMEOUT_MIN:-}" =~ ^[0-9]+$ ]]; then limit="$AGENT_CANARY_REVIEW_TIMEOUT_MIN"; fi
+            cfg="$work/opencode.json"
+            if [[ -n "${AGENT_CANARY_MAX_BYTES:-}" ]] || [[ -n "${AGENT_CANARY_KEEP_TOKENS:-}" ]]; then
+              if [[ ! -f "$cfg" ]]; then echo '{}' > "$cfg"; export OPENCODE_CONFIG="$cfg"; fi
+              if [[ -n "${AGENT_CANARY_MAX_BYTES:-}" ]]; then
+                jq --argjson n "$AGENT_CANARY_MAX_BYTES" '.tool_output = ((.tool_output // {}) + {max_bytes:$n})' "$cfg" > "$cfg.canary" && mv "$cfg.canary" "$cfg"
+              fi
+              if [[ -n "${AGENT_CANARY_KEEP_TOKENS:-}" ]]; then
+                jq --argjson k "$AGENT_CANARY_KEEP_TOKENS" '.compaction = ((.compaction // {}) + {keep:{tokens:$k}})' "$cfg" > "$cfg.canary" && mv "$cfg.canary" "$cfg"
+              fi
+            fi
+            canary_guidance='Work efficiently and converge. Use the read, grep and glob tools to inspect files instead of re-running grep, cat or sed in the shell. Never re-read a file you already read in full. Batch independent shell commands into one call. When your review is complete, produce the required JSON result and stop; do not repeat verification or exploration loops that produce no new finding.'
+            prompt="$prompt"$'\n'"$canary_guidance"
+          fi
           # Never publish raw model output; it may contain local credentials.
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"
           timeout --kill-after=20s "${limit}m" \
-            env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --log-level warn \
+            env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --log-level "$OPENCODE_LOGLEVEL" \
               --model "$AGENT_MODEL" "$prompt" \
             > /dev/null 2>&1 || status=$?
           echo "::$marker::"
