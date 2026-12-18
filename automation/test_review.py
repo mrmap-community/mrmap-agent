@@ -366,6 +366,21 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(len(payload['comments']), 1)
         self.assertEqual(fake.posts_to('statuses/' + SHA)[0]['state'], 'success')
 
+    def test_malformed_finding_location_degrades_to_body_note(self):
+        # Live failure (PR #2002): one finding with a path outside the diff
+        # raised and discarded the entire review. It must survive as a body note.
+        self.env()
+        fake = FakeGitHub()
+        bad = finding('P2')
+        bad['path'], bad['line'] = '/etc/passwd', 0
+        bad['description'] = 'Hallucinated location outside the diff.'
+        self.publish(fake, review_json('changes', [finding('P1'), bad]))
+        payload = fake.posts_to('pulls/1880/reviews')[0]
+        self.assertEqual(payload['event'], 'REQUEST_CHANGES')
+        self.assertEqual([c['path'] for c in payload['comments']], ['backend/mrmap/views.py'])
+        self.assertIn('Hallucinated location outside the diff.', payload['body'])
+        self.assertEqual(fake.posts_to('statuses/' + SHA)[0]['state'], 'failure')
+
     def test_duplicate_publication_at_a_reviewed_head_is_discarded(self):
         self.env()
         fake = FakeGitHub(reviews=[bot_review(sha=SHA)])
@@ -421,11 +436,10 @@ class PublicationTests(unittest.TestCase):
         self.publish(fake, review_json())
         self.assertEqual(fake.posts_to('pulls/1880/reviews'), [])
         self.assertEqual(fake.posts_to('statuses/' + SHA)[0]['state'], 'failure')
+        # Structurally broken reviews fail; merely malformed finding locations
+        # degrade to body notes (see test_malformed_finding_location_degrades_to_body_note).
         for broken in ({}, {'verdict': 'approve'}, {'verdict': 'pass', 'summary': 'x', 'findings': 'no'},
-                       {'verdict': 'pass', 'summary': 'x', 'findings': [finding(priority='P9')]},
-                       {'verdict': 'pass', 'summary': 'x', 'findings': [finding(path='/etc/passwd')]},
-                       {'verdict': 'pass', 'summary': 'x', 'findings': [finding(path='../x')]},
-                       {'verdict': 'pass', 'summary': 'x', 'findings': [finding(line=0)]}):
+                       {'verdict': 'pass', 'summary': 'x', 'findings': [finding(priority='P9')]}):
             with self.subTest(data=broken):
                 fake = FakeGitHub()
                 with patch.dict(os.environ, {'WORK_RESULT': 'success'}), self.assertRaises(ValueError):

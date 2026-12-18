@@ -31,6 +31,10 @@ ADOPTED_PRS = {
     1800: (1870, 'agent/issue-1800', 'mrmap-agent-bot'),
     1690: (1867, 'agent/issue-1690', 'mrmap-agent-worker-2'),
     1779: (1876, 'agent/issue-1779-v2', 'mrmap-agent-bot'),
+    # Orphaned November branches taken over as open PRs on 2026-12-18 after
+    # maintainer approval; the agent continues the work on these exact branches.
+    1499: (2024, 'agent/issue-1499', 'mrmap-agent-bot'),
+    1777: (2025, 'agent/issue-1777', 'mrmap-agent-bot'),
 }
 
 
