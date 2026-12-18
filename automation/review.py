@@ -353,11 +353,18 @@ def validate_review(data, changed):
         if line is not None and (not isinstance(line, int) or isinstance(line, bool) or line < 1):
             line = None
         fields = {}
-        for key in ('category', 'description', 'scenario', 'impact', 'fix'):
+        for key in ('category', 'scenario', 'impact', 'fix'):
             value = item.get(key)
             if not isinstance(value, str) or not value.strip() or len(value) > 4000:
                 raise ValueError('Invalid finding ' + key)
             fields[key] = ' '.join(value.split())
+        # `description` is the finding headline; scenario/impact/fix carry the substance.
+        # A missing, blank or oversized headline must never discard an otherwise complete,
+        # actionable review (observed live: a full review was rejected only because the
+        # model omitted this optional field). Degrade to no headline, mirroring `test`.
+        description = item.get('description')
+        fields['description'] = (' '.join(description.split())[:4000]
+                                 if isinstance(description, str) and description.strip() else '')
         test = item.get('test')
         fields['test'] = test.strip() if isinstance(test, str) and len(test) <= 2000 else ''
         fields.update({'priority': priority, 'path': path, 'line': line,
@@ -380,7 +387,10 @@ def sanitize(text):
 
 
 def finding_text(finding):
-    lines = [f'**[{finding["priority"]}] {finding["category"]}** — {sanitize(finding["description"])}', '',
+    headline = f'**[{finding["priority"]}] {finding["category"]}**'
+    if finding['description']:
+        headline += f' — {sanitize(finding["description"])}'
+    lines = [headline, '',
              f'*Scenario:* {sanitize(finding["scenario"])}',
              f'*Impact:* {sanitize(finding["impact"])}',
              f'*Required fix:* {sanitize(finding["fix"])}']
