@@ -75,6 +75,49 @@ class PublicationPolicy(unittest.TestCase):
         self.assertEqual(output.getvalue(), 'Publication blocked: scanner unavailable, invalid or failed.\n')
 
 
+class CredentialExemption(unittest.TestCase):
+    """No scanner needed: path matching and the text-patch credential redaction."""
+
+    @staticmethod
+    def diff(path, lines):
+        return (b'diff --git a/' + path + b' b/' + path + b'\nindex ' + b'a' * 40 + b'..' +
+                b'b' * 40 + b' 100644\n--- a/' + path + b'\n+++ b/' + path +
+                b'\n@@ -1 +1,' + str(len(lines)).encode() + b' @@\n' +
+                b''.join(b'+' + line + b'\n' for line in lines))
+
+    def test_is_exempt_matches_test_owned_paths(self):
+        for name in ('tests/performance/load.js', 'a/tests/performance/k6/x.js',
+                     'k6/main.js', 'backend/tests/fixtures/users.json',
+                     'registry/app_test.py', 'frontend/src/dashboard.spec.ts',
+                     'scripts/http_process_bench.py'):
+            with self.subTest(name=name):
+                self.assertTrue(publication.is_exempt(name))
+
+    def test_is_exempt_rejects_other_paths(self):
+        for name in ('backend/extras/settings.py', 'scripts/other.py', 'README.md',
+                     'tests/performance_notes.md', 'scripts/http_process_bench.pyx',
+                     'tests/performance', 'fixtures.txt', 'src/app.tsx',
+                     'registry/tests_query_performance.py', 'passwords.txt',
+                     'backend/tests/django/extras/test_ssrf_host_policy.py'):
+            with self.subTest(name=name):
+                self.assertFalse(publication.is_exempt(name))
+
+    def test_redact_only_blanks_credential_assignment_on_test_files(self):
+        noisy = b'const apiKey = "aaaaaaaaaaaaaaaaaaaa1234";'
+        secret = b'token = "gh' + b'p_Ab9kLm2Np3Qr4St5Uv6Wx7Yz8Cd9Ef0Gh1Ij"'
+        patch = (self.diff(b'tests/performance/load.js', [noisy, secret])
+                 + self.diff(b'backend/app.py', [noisy]))
+        redacted = publication.redact_credentials(patch)
+        # Test-file credential-assignment line is blanked below the rule threshold;
+        # its real high-entropy secret value is left untouched for upstream detectors.
+        self.assertIn(b'+const apiKey = "redacted";', redacted)
+        self.assertIn(secret, redacted)
+        # The non-test file keeps its credential-assignment line verbatim.
+        self.assertIn(b'+const apiKey = "aaaaaaaaaaaaaaaaaaaa1234";', redacted)
+        # Non-patch input is returned unchanged.
+        self.assertEqual(publication.redact_credentials(b'not a diff'), b'not a diff')
+
+
 class ActualScanner(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -101,6 +144,30 @@ class ActualScanner(unittest.TestCase):
                 b'b' * 40 + b' 100644\n--- a/' + path + b'\n+++ b/' + path +
                 b'\n@@ -1 +1,' + str(len(lines)).encode() + b' @@\n-old\n' +
                 b''.join(b'+    ' + line + b'\n' for line in lines))
+
+    def scan_patch(self, body, base='a' * 40):
+        # The publication gate scans a candidate patch file as one blob; a recognised
+        # patch name plus a 40-hex base is what enables the test-path relaxation.
+        f = self.payload / 'candidate.patch'
+        f.write_bytes(body)
+        publication.scan([self.payload], self.binary, base)
+
+    def test_credential_assignment_exempt_on_test_patch(self):
+        noisy = self.patch_bytes(b'tests/performance/load.js',
+                                 [b'const apiKey = "aaaaaaaaaaaaaaaaaaaa1234";'])
+        self.scan_patch(noisy)  # must not raise
+
+    def test_credential_assignment_still_blocks_outside_test_paths_in_patch(self):
+        noisy = self.patch_bytes(b'backend/extras/settings.py',
+                                 [b'const apiKey = "aaaaaaaaaaaaaaaaaaaa1234";'])
+        with self.assertRaises(publication.Finding):
+            self.scan_patch(noisy)
+
+    def test_real_secret_and_header_still_block_on_test_path_in_patch(self):
+        for line in (self.secret, b'Authorization: Bearer A9b8C7d6E5f4G3h2',
+                     b'http://10.23.42.5:8080/v1'):
+            with self.subTest(kind=line[:12]), self.assertRaises(publication.Finding):
+                self.scan_patch(self.patch_bytes(b'tests/performance/load.js', [line]))
 
     def test_six_reviewed_lines_pass_only_in_the_correct_patch(self):
         data = b''.join(self.patch_bytes(path, sorted(lines)) for path, lines in publication.EXAMPLES.items())
