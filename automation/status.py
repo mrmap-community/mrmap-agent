@@ -256,8 +256,16 @@ def review_state(n):
         if meta:
             try:
                 data = json.loads(meta.group(1))
-                if data.get('verdict') == 'pass' and data.get('sha') == sha:
-                    return 'ready for human review'
+                if data.get('sha') == sha:
+                    if data.get('verdict') == 'changes':
+                        return 'changes requested'
+                    if data.get('verdict') == 'pass':
+                        return 'ready for human review'
+                    # P0/P1 are blockers in review.validate_review; P2/P3
+                    # notes belong to the human gate, not a terminal agent state.
+                    if (data.get('verdict') == 'comment' and data.get('p0') == 0
+                            and data.get('p1') == 0):
+                        return 'ready for human review'
             except ValueError:
                 pass
         return 'technical review passed'
