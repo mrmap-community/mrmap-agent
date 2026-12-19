@@ -239,22 +239,33 @@ def review_state(n):
         return None
     pr = prs[0]
     sha = pr['head']['sha']
+    # Only the newest non-dismissed review for the exact current head counts.
     for r in sorted(rest_pages(f'repos/{REPO}/pulls/{pr["number"]}/reviews?per_page=100'),
-                    key=lambda r: (r.get('submitted_at') or '', r['id'])):
+                    key=lambda r: (r.get('submitted_at') or '', r['id']), reverse=True):
         if (r.get('user') or {}).get('login', '').lower() != review_bot():
             continue
         body = r.get('body') or ''
-        if not MARKER.search(body) or sha not in body:
+        marker = MARKER.search(body)
+        if not marker or marker.group(1) != sha or r.get('state') == 'DISMISSED':
             continue
         if r['state'] == 'CHANGES_REQUESTED':
             return 'changes requested'
         if r['state'] == 'APPROVED':
-            return 'technical review passed'
+            return 'ready for human review'
         meta = META.search(body)
         if meta:
             try:
-                if json.loads(meta.group(1)).get('verdict') == 'pass':
-                    return 'ready for human review'
+                data = json.loads(meta.group(1))
+                if data.get('sha') == sha:
+                    if data.get('verdict') == 'changes':
+                        return 'changes requested'
+                    if data.get('verdict') == 'pass':
+                        return 'ready for human review'
+                    # P0/P1 are blockers in review.validate_review; P2/P3
+                    # notes belong to the human gate, not a terminal agent state.
+                    if (data.get('verdict') == 'comment' and data.get('p0') == 0
+                            and data.get('p1') == 0):
+                        return 'ready for human review'
             except ValueError:
                 pass
         return 'technical review passed'
@@ -301,6 +312,9 @@ def sync():
                 review_phase = review_state(n)
             except RuntimeError as exc:
                 print(f'#{n}: review state unavailable: {exc}')
+        # A positive review must never hide failed, pending or missing CI.
+        if review_phase == 'ready for human review' and phase != 'review':
+            review_phase = 'technical review passed'
         if review_phase and phase in ('approved', 'review'):
             phase = review_phase
         if APPROVED not in labels and phase not in ('done', 'paused'):
