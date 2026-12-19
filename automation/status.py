@@ -239,21 +239,24 @@ def review_state(n):
         return None
     pr = prs[0]
     sha = pr['head']['sha']
+    # Only the newest non-dismissed review for the exact current head counts.
     for r in sorted(rest_pages(f'repos/{REPO}/pulls/{pr["number"]}/reviews?per_page=100'),
-                    key=lambda r: (r.get('submitted_at') or '', r['id'])):
+                    key=lambda r: (r.get('submitted_at') or '', r['id']), reverse=True):
         if (r.get('user') or {}).get('login', '').lower() != review_bot():
             continue
         body = r.get('body') or ''
-        if not MARKER.search(body) or sha not in body:
+        marker = MARKER.search(body)
+        if not marker or marker.group(1) != sha or r.get('state') == 'DISMISSED':
             continue
         if r['state'] == 'CHANGES_REQUESTED':
             return 'changes requested'
         if r['state'] == 'APPROVED':
-            return 'technical review passed'
+            return 'ready for human review'
         meta = META.search(body)
         if meta:
             try:
-                if json.loads(meta.group(1)).get('verdict') == 'pass':
+                data = json.loads(meta.group(1))
+                if data.get('verdict') == 'pass' and data.get('sha') == sha:
                     return 'ready for human review'
             except ValueError:
                 pass
@@ -301,6 +304,9 @@ def sync():
                 review_phase = review_state(n)
             except RuntimeError as exc:
                 print(f'#{n}: review state unavailable: {exc}')
+        # A positive review must never hide failed, pending or missing CI.
+        if review_phase == 'ready for human review' and phase != 'review':
+            review_phase = 'technical review passed'
         if review_phase and phase in ('approved', 'review'):
             phase = review_phase
         if APPROVED not in labels and phase not in ('done', 'paused'):
