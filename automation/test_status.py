@@ -109,3 +109,26 @@ class StatusTests(unittest.TestCase):
         with patch('status.gh', return_value=[pr]), patch('status.permitted_pr', return_value=True), patch(
                 'status.review_bot', return_value='review-bot'), patch('status.rest_pages', return_value=[review, newer]):
             self.assertEqual(review_state(1281), 'changes requested')
+
+
+    def test_comment_verdict_readiness_respects_blocker_counts(self):
+        import json
+        from unittest.mock import patch
+        from status import review_state
+        sha = 'a' * 40
+        pr = {'number': 2019, 'head': {'sha': sha}, 'base': {'ref': 'develop'}}
+        for verdict, p0, p1, p2, p3, expected in [
+            ('comment', 0, 0, 0, 1, 'ready for human review'),
+            ('comment', 0, 0, 3, 4, 'ready for human review'),
+            ('comment', 0, 1, 0, 0, 'technical review passed'),
+            ('comment', None, 0, 0, 1, 'technical review passed'),
+            ('changes', 0, 1, 0, 0, 'changes requested'),
+        ]:
+            with self.subTest(verdict=verdict, p0=p0, p1=p1, p2=p2):
+                meta = dict(verdict=verdict, sha=sha, p0=p0, p1=p1, p2=p2, p3=p3)
+                review = {'id': 1, 'state': 'COMMENTED', 'user': {'login': 'review-bot'},
+                          'body': 'MrMap-Review-Commit: ' + sha + '\n<!-- MrMap-Review-Meta: '
+                                  + json.dumps(meta) + ' -->'}
+                with patch('status.gh', return_value=[pr]), patch('status.permitted_pr', return_value=True), patch(
+                        'status.review_bot', return_value='review-bot'), patch('status.rest_pages', return_value=[review]):
+                    self.assertEqual(review_state(1281), expected)
