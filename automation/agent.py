@@ -23,7 +23,11 @@ BOT = os.getenv('AGENT_BOT_LOGIN', 'mrmap-opencode[bot]')
 REVIEWERS = {x.strip().lower() for x in os.getenv('AGENT_REVIEWERS', '').split(',') if x.strip()}
 BASE = os.getenv('AGENT_BASE_BRANCH') or 'develop'
 CI = os.getenv('AGENT_CI_REPAIR') == 'true'
+CI_BUDGET = int(os.getenv('AGENT_CI_REPAIR_BUDGET') or '8')
+if CI_BUDGET < 1:
+    raise ValueError('AGENT_CI_REPAIR_BUDGET must be positive')
 APPROVED, PAUSED = 'agent: approved', 'agent: paused'
+REPAIR_COMMIT = re.compile(r'^MrMap-CI: [0-9a-f]{40}$', re.M)
 
 # Maintainer-approved handover of these exact legacy PRs only.
 # Issue -> (PR number, existing branch, original author). No fallback to new work.
@@ -385,8 +389,6 @@ def candidate(n, context=False):
         else:
             if not CI:
                 return skip('CI repair disabled')
-            if len(re.findall(r'^MrMap-CI: [0-9a-f]{40}$', messages, re.M)) >= 3:
-                return skip('CI repair budget exhausted')
             runs = [r for r in api(query('actions/runs', head_sha=sha), pages=True)
                     if r.get('head_branch') == branch and r.get('event') in {'push', 'pull_request'}]
             # Keep latest run for each workflow/event; do not repair while checks still running.
@@ -398,6 +400,18 @@ def candidate(n, context=False):
             failed = [r for r in latest.values() if r['conclusion'] == 'failure']
             if not failed or f'MrMap-CI: {sha}' in messages:
                 return None
+            # The budget counts repair commits of the current episode only: any
+            # real change (feature, review or conflict commit) restarts it, so
+            # the factory never stops permanently while input keeps arriving.
+            repairs = 0
+            for c in reversed(commits):
+                if REPAIR_COMMIT.search(c['commit']['message']):
+                    repairs += 1
+                else:
+                    break
+            if repairs >= CI_BUDGET:
+                escalate_ci(n, pn, sha, failed)
+                return skip(f'CI repair budget of {CI_BUDGET} consecutive repairs exhausted; escalated to humans')
             task['kind'] = 'ci'
             task['failed'] = sorted([r['id'], r.get('run_attempt', 1)] for r in failed)
             if context:
@@ -717,6 +731,19 @@ def forbidden(path):
 def pause(n, reason):
     api(f'issues/{n}/labels', {'labels': [PAUSED]})
     print(f'Paused #{n}: {reason}. Review the safe Actions status; remove {PAUSED!r} and reapply {APPROVED!r} to retry an unchanged candidate.')
+
+
+def escalate_ci(n, pn, sha, failed):
+    """Budget exhaustion must never end quietly: one visible comment keeps the human in the loop."""
+    marker = f'<!-- mrmap-ci-escalation {sha} -->'
+    if any(marker in (c.get('body') or '') for c in api(query(f'issues/{n}/comments'), pages=True)):
+        return
+    links = '\n'.join(f'- {r["name"]}: {r["html_url"]}' for r in failed[:5])
+    body = (f'{marker}\n\u26d4 The CI repair budget of {CI_BUDGET} consecutive repair commits '
+            f'is exhausted on PR #{pn}.\n\nFailing workflows at head `{sha[:10]}`:\n{links}\n\n'
+            'Push any regular commit to the branch to grant a fresh repair budget, '
+            'or fix the failure directly.')
+    api(f'issues/{n}/comments', {'body': body})
 
 
 def scan_for_publication(patch, base_sha):
