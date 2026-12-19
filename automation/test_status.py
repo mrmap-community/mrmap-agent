@@ -85,3 +85,27 @@ class StatusTests(unittest.TestCase):
             with patch('status.subprocess.run', return_value=CompletedProcess([], 1, '', f'HTTP {code}')) as run:
                 self.assertEqual(run_api(['gh'], read_only=read).returncode, 1)
                 self.assertEqual(run.call_count, 1)
+
+
+    def test_current_native_approval_is_ready_for_human_review(self):
+        from unittest.mock import patch
+        from status import review_state
+        sha = 'a' * 40
+        pr = {'number': 2019, 'head': {'sha': sha}, 'base': {'ref': 'develop'}}
+        review = {'id': 1, 'state': 'APPROVED', 'user': {'login': 'review-bot'},
+                  'body': 'MrMap-Review-Commit: ' + sha}
+        with patch('status.gh', return_value=[pr]), patch('status.permitted_pr', return_value=True), patch(
+                'status.review_bot', return_value='review-bot'), patch('status.rest_pages', return_value=[review]):
+            self.assertEqual(review_state(1281), 'ready for human review')
+
+    def test_latest_current_review_overrides_older_approval(self):
+        from unittest.mock import patch
+        from status import review_state
+        sha = 'a' * 40
+        pr = {'number': 2019, 'head': {'sha': sha}, 'base': {'ref': 'develop'}}
+        review = {'id': 1, 'state': 'APPROVED', 'user': {'login': 'review-bot'},
+                  'body': 'MrMap-Review-Commit: ' + sha}
+        newer = dict(review, id=2, state='CHANGES_REQUESTED')
+        with patch('status.gh', return_value=[pr]), patch('status.permitted_pr', return_value=True), patch(
+                'status.review_bot', return_value='review-bot'), patch('status.rest_pages', return_value=[review, newer]):
+            self.assertEqual(review_state(1281), 'changes requested')
