@@ -24,7 +24,7 @@ class SonarDiagnostics(unittest.TestCase):
 class TaskSelection(unittest.TestCase):
     def setUp(self):
         self.issue = {'state': 'open', 'labels': [{'name': agent.APPROVED}], 'updated_at': 'time', 'title': 'feat: Example', 'body': 'Test'}
-        self.blockers, self.children, self.prs, self.commits, self.reviews, self.runs = [], [], [], [], [], []
+        self.blockers, self.children, self.prs, self.commits, self.reviews, self.runs, self.comments = [], [], [], [], [], [], []
         self.linked, self.orphan = 0, None
         self.sha = 'a' * 40
         self.base_sha = 'b' * 40
@@ -45,6 +45,10 @@ class TaskSelection(unittest.TestCase):
         if path == 'pulls/8/commits': return self.commits
         if path == 'pulls/8/reviews': return self.reviews
         if path == 'actions/runs': return self.runs
+        if path == 'issues/7/comments':
+            if args:
+                self.comments.append(args[0])
+            return self.comments
         raise AssertionError(path)
 
     def candidate(self, ci=False):
@@ -179,10 +183,40 @@ class TaskSelection(unittest.TestCase):
         self.runs[0]['status'] = 'in_progress'
         self.assertIsNone(self.candidate(ci=True))
 
-    def test_ci_cap(self):
+    def ci_failure(self):
         self.own_pr()
-        self.commits = [{'commit': {'message': 'MrMap-CI: ' + x * 40}} for x in 'bcd']
-        self.assertIsNone(self.candidate(ci=True))
+        self.runs = [{'id': 42, 'workflow_id': 3, 'event': 'pull_request', 'head_branch': 'agent/issue-7',
+                      'status': 'completed', 'conclusion': 'failure', 'name': 'Quality Assurance',
+                      'html_url': 'https://github.com/mrmap-community/mrmap/actions/runs/42'}]
+
+    def repair_commits(self, count):
+        # Distinct non-head shas keep the repairs out of the head-marker check.
+        self.commits = [{'commit': {'message': 'fix: repair\n\nMrMap-CI: ' + x * 40}} for x in 'bcdef'[:count]]
+
+    def test_ci_cap(self):
+        self.ci_failure()
+        self.repair_commits(3)
+        with patch.object(agent, 'CI_BUDGET', 3):
+            self.assertIsNone(self.candidate(ci=True))
+        self.assertEqual(len(self.comments), 1)
+        self.assertIn('mrmap-ci-escalation', self.comments[0]['body'])
+        self.assertIn('runs/42', self.comments[0]['body'])
+
+    def test_ci_cap_escalation_is_deduplicated(self):
+        self.ci_failure()
+        self.repair_commits(3)
+        with patch.object(agent, 'CI_BUDGET', 3):
+            self.assertIsNone(self.candidate(ci=True))
+            self.assertIsNone(self.candidate(ci=True))
+        self.assertEqual(len(self.comments), 1)
+
+    def test_ci_budget_counts_current_episode_only(self):
+        # A real commit after earlier repairs restarts the budget.
+        self.ci_failure()
+        self.commits = ([{'commit': {'message': 'feat: change\n\nCloses #7'}}]
+                        + [{'commit': {'message': 'fix: repair\n\nMrMap-CI: ' + x * 40}} for x in 'bcdef'[:2]])
+        with patch.object(agent, 'CI_BUDGET', 3):
+            self.assertEqual(self.candidate(ci=True)['kind'], 'ci')
 
     def adopted_pr(self):
         self.own_pr()

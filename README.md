@@ -77,6 +77,9 @@ covers preparation, coding, validation and publication, including recovery.
 `AGENT_PARALLEL` is the maximum number of distinct active automatic issue
 reservations across runs (including queued and hosted validation work; default
 1). `AGENT_BATCH` limits new dispatches per scan (default 10, maximum 20).
+`AGENT_CI_REPAIR_BUDGET` is the number of consecutive repair commits the agent
+may push for one CI episode before it stops and posts an escalation comment on
+the issue (default 8); any regular commit on the branch restarts the budget.
 Explicit artifact recovery retains its separate human entry point and is
 included in capacity observations. Native self-hosted runner scheduling still
 determines actual online capacity. No new queue, PAT, service or runner is
