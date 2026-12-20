@@ -422,23 +422,23 @@ class PublicationTests(unittest.TestCase):
         payload = fake.posts_to('pulls/1880/reviews')[0]
         self.assertNotIn('comments', payload)
 
-    def test_repeated_identical_findings_pause_for_a_human(self):
+    def test_repeated_identical_findings_hold_for_diagnosis(self):
         self.env()
         fp = review.fingerprint({**finding(), 'fingerprint': None})
         fake = FakeGitHub(reviews=[bot_review(sha=SHA[:39] + '0', fingerprints=[fp])])
         self.publish(fake, review_json())
         self.assertEqual(len(fake.posts_to('pulls/1880/reviews')), 1)
-        self.assertEqual(fake.posts_to('issues/1900/labels'), [{'labels': ['agent: paused']}])
-        self.assertEqual(len(fake.posts_to('issues/1880/comments')), 1)
+        self.assertEqual(fake.posts_to('issues/1900/labels'), [])
+        self.assertEqual(len(fake.posts_to('issues/1880/comments')), 0)
 
-    def test_max_cycles_pauses_after_the_final_review(self):
+    def test_max_cycles_holds_after_the_final_review(self):
         self.env(AGENT_REVIEW_MAX_CYCLES='3')
         task = dict(REVIEW_TASK, cycles=2)
         with patch.dict(os.environ, {'TASK': json.dumps(task)}):
             fake = FakeGitHub()
             self.publish(fake, review_json())
         self.assertEqual(len(fake.posts_to('pulls/1880/reviews')), 1)
-        self.assertEqual(fake.posts_to('issues/1900/labels'), [{'labels': ['agent: paused']}])
+        self.assertEqual(fake.posts_to('issues/1900/labels'), [])
 
     def test_model_or_tool_failure_is_contained(self):
         self.env(WORK_RESULT='failure')
@@ -773,6 +773,14 @@ class DiagnosisTests(unittest.TestCase):
         bodies = [data['body'] for path, data in fake.posts if path == 'issues/1900/comments']
         self.assertEqual(''.join(bodies), '')
 
+    def test_missed_request_is_recreated_from_native_stalled_review(self):
+        self.env()
+        marked = [bot_review(sha=SHA[:39] + c, review_id=500 + i) for i, c in enumerate('bc')]
+        marked.append(bot_review(sha=SHA, review_id=502))
+        task, fake = self.candidate(reviews=marked)
+        self.assertIsNone(task)
+        self.assertIn('mrmap-diagnosis-request', fake.posts_to('issues/1900/comments')[0]['body'])
+
     def test_diagnosis_dispatch_is_identifiable_and_typed(self):
         self.env()
         task = dict(REVIEW_TASK, kind='diagnosis')
@@ -871,15 +879,14 @@ class DiagnosisTests(unittest.TestCase):
                 patch.object(review, 'api', fake.api), patch.object(agent, 'api', fake.api):
             review.publish(1880)
 
-    def test_repeated_findings_pause_and_request_a_diagnosis(self):
+    def test_repeated_findings_hold_and_request_a_diagnosis(self):
         self.env()
         fp = review.fingerprint({**finding(), 'fingerprint': None})
         fake = FakeGitHub(reviews=[bot_review(sha=SHA[:39] + '0', fingerprints=[fp])])
         self.publish_review(fake, review_json())
         self.assertEqual(len(fake.posts_to('pulls/1880/reviews')), 1)
-        self.assertEqual(fake.posts_to('issues/1900/labels'), [{'labels': ['agent: paused']}])
+        self.assertEqual(fake.posts_to('issues/1900/labels'), [])
         bodies = [data['body'] for path, data in fake.posts if path == 'issues/1900/comments']
-        self.assertIn(f'<!-- mrmap-review-automated-pause 1880 {SHA} -->', ''.join(bodies))
         self.assertIn(f'<!-- mrmap-diagnosis-request 1880 {SHA} -->', ''.join(bodies))
 
     def test_exhausted_review_cycles_request_a_diagnosis(self):

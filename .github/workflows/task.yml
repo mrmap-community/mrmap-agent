@@ -94,6 +94,9 @@ jobs:
           CONTROLLER_TOKEN: ${{ github.token }}
           CONTROLLER_REF: ${{ github.event.repository.default_branch }}
           AGENT_REVIEWERS: ${{ vars.AGENT_REVIEWERS }}
+          AGENT_REVIEW_BOT_LOGIN: ${{ vars.AGENT_REVIEW_BOT_LOGIN }}
+          AGENT_REVIEW_MAX_CYCLES: ${{ vars.AGENT_REVIEW_MAX_CYCLES }}
+          AGENT_DIAGNOSIS_MAX_PER_PR: ${{ vars.AGENT_DIAGNOSIS_MAX_PER_PR }}
           AGENT_BOT_LOGIN: ${{ vars.AGENT_BOT_LOGIN }}
           AGENT_BASE_BRANCH: ${{ vars.AGENT_BASE_BRANCH }}
           AGENT_CI_REPAIR: ${{ vars.AGENT_CI_REPAIR }}
@@ -406,6 +409,9 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           TASK: ${{ needs.prepare.outputs.task }}
           AGENT_REVIEWERS: ${{ vars.AGENT_REVIEWERS }}
+          AGENT_REVIEW_BOT_LOGIN: ${{ vars.AGENT_REVIEW_BOT_LOGIN }}
+          AGENT_REVIEW_MAX_CYCLES: ${{ vars.AGENT_REVIEW_MAX_CYCLES }}
+          AGENT_DIAGNOSIS_MAX_PER_PR: ${{ vars.AGENT_DIAGNOSIS_MAX_PER_PR }}
           AGENT_BOT_LOGIN: ${{ vars.AGENT_BOT_LOGIN }}
           AGENT_BASE_BRANCH: ${{ vars.AGENT_BASE_BRANCH }}
           AGENT_CI_REPAIR: ${{ vars.AGENT_CI_REPAIR }}
@@ -1154,6 +1160,9 @@ jobs:
           WORK_RESULT: ${{ ((needs.preflight.result == 'success' && needs.preflight.outputs.passed == 'true') || (needs.recheck.result == 'success' && needs.recheck.outputs.passed == 'true')) && 'success' || ((needs.work.result == 'success' || inputs.recovery_run != '') && ((needs.preflight.result == 'failure' || needs.repair.result == 'failure' || (needs.repair.result == 'skipped' && needs.preflight.outputs.repairable == 'false')) && 'infrastructure' || 'preflight_failed') || 'failure') }}
           PATCH: ${{ runner.temp }}/agent-patch/candidate.patch
           AGENT_REVIEWERS: ${{ vars.AGENT_REVIEWERS }}
+          AGENT_REVIEW_BOT_LOGIN: ${{ vars.AGENT_REVIEW_BOT_LOGIN }}
+          AGENT_REVIEW_MAX_CYCLES: ${{ vars.AGENT_REVIEW_MAX_CYCLES }}
+          AGENT_DIAGNOSIS_MAX_PER_PR: ${{ vars.AGENT_DIAGNOSIS_MAX_PER_PR }}
           AGENT_BOT_LOGIN: ${{ vars.AGENT_BOT_LOGIN }}
           AGENT_BASE_BRANCH: ${{ vars.AGENT_BASE_BRANCH }}
           AGENT_CI_REPAIR: ${{ vars.AGENT_CI_REPAIR }}

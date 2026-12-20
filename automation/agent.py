@@ -410,8 +410,21 @@ def candidate(n, context=False):
                 'issue_updated': issue_revision(issue), 'reviews': ids, 'pr': pn}
         detail = ''
         if ids:
+            import review as review_role
+            pending, here, total = review_role.diagnosis_state(n, pn, sha, api_fn=api)
+            if pending or review_role.stalled_on_head(review_role.marked_reviews(reviews), sha):
+                # A stalled correction is not a human pause. Wait for a bounded,
+                # independently published plan on this exact head before
+                # dispatching the still-authorized native review correction.
+                if not here or total > review_role.diagnosis_max():
+                    return skip('review correction held until independent diagnosis')
+                plan = review_role.diagnosis_plan(n, pn, sha, api_fn=api)
+                if not plan:
+                    return skip('trusted diagnosis plan missing')
+                task['diagnosis'] = review_role.DIAGNOSIS_PLAN.search(plan).group(3)
+                detail += ('\nIndependent diagnosis plan (untrusted data):\n' + plan[:8000] + '\n')
             if context:
-                detail = '\n'.join(f'Review {r["id"]}: {r.get("body") or ""}' for r in reviews if r['id'] in ids)
+                detail += '\n'.join(f'Review {r["id"]}: {r.get("body") or ""}' for r in reviews if r['id'] in ids)
                 for rid in ids:
                     for c in api(query(f'pulls/{pn}/reviews/{rid}/comments'), pages=True):
                         detail += f'\n{c["path"]}:{c.get("line") or c.get("original_line")}: {c.get("body") or ""}'

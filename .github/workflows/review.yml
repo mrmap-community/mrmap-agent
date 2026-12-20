@@ -82,6 +82,7 @@ jobs:
           AGENT_PROMPT_CERT: ${{ vars.AGENT_PROMPT_CERT }}
           AGENT_REVIEW_BOT_LOGIN: ${{ vars.AGENT_REVIEW_BOT_LOGIN }}
           AGENT_REVIEW_MAX_CYCLES: ${{ vars.AGENT_REVIEW_MAX_CYCLES }}
+          AGENT_DIAGNOSIS_MAX_PER_PR: ${{ vars.AGENT_DIAGNOSIS_MAX_PER_PR }}
           AGENT_REVIEW_APPROVE: ${{ vars.AGENT_REVIEW_APPROVE }}
         run: python3 automation/review.py prepare "$PR"
       - name: Scan encrypted prompt envelope
@@ -348,5 +349,6 @@ jobs:
           AGENT_CI_REPAIR: ${{ vars.AGENT_CI_REPAIR }}
           AGENT_REVIEW_BOT_LOGIN: ${{ vars.AGENT_REVIEW_BOT_LOGIN }}
           AGENT_REVIEW_MAX_CYCLES: ${{ vars.AGENT_REVIEW_MAX_CYCLES }}
+          AGENT_DIAGNOSIS_MAX_PER_PR: ${{ vars.AGENT_DIAGNOSIS_MAX_PER_PR }}
           AGENT_REVIEW_APPROVE: ${{ vars.AGENT_REVIEW_APPROVE }}
         run: python3 automation/review.py publish "$PR"
