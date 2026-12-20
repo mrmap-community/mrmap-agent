@@ -164,7 +164,10 @@ def discover_tasks():
             previous = tasks.get(n)
             if previous and previous[3] and not active:
                 continue
-            tasks[n] = (phase, runner, current_job_link(run, group), active)
+            # The completion time lets a recorded failure be reconciled with
+            # newer CI evidence for the current head (see resolve_phase).
+            tasks[n] = (phase, runner, current_job_link(run, group), active,
+                        run.get('updated_at') or '')
     return tasks
 
 
@@ -205,21 +208,52 @@ def mutate_field(project, item, name, value, old):
         gql('mutation($p:ID!,$i:ID!,$f:ID!,$v:ProjectV2FieldValue!){updateProjectV2ItemFieldValue(input:{projectId:$p,itemId:$i,fieldId:$f,value:$v}){projectV2Item{id}}}', variables)
 
 
-def pr_phase(n):
+def open_pr(n):
+    """The single permitted open PR of the task branch, or None.
+
+    A draft PR, a foreign head or an ambiguous adopted/legacy pair carries
+    no agent evidence and never contributes to readiness."""
     branch = task_branch(n)
     prs = gh(f'repos/{REPO}/pulls?state=open&head={quote(OWNER + ":" + branch)}')
     if n in ADOPTED_PRS and branch != f'agent/issue-{n}':
         if gh(f'repos/{REPO}/pulls?state=open&head={quote(OWNER + ":agent/issue-" + str(n))}'):
             return None
-    if len(prs) != 1 or not permitted_pr(n, prs[0], prs[0]['base']['ref']):
+    if (len(prs) != 1 or prs[0].get('draft')
+            or not permitted_pr(n, prs[0], prs[0]['base']['ref'])):
         return None
-    sha = prs[0]['head']['sha']
-    runs = pages(f'repos/{REPO}/actions/runs?head_sha={sha}&per_page=100', 'workflow_runs')
+    return prs[0]
+
+
+def head_ci_runs(pr):
+    """Latest push/pull_request run per workflow and event for the exact head."""
+    runs = pages(f'repos/{REPO}/actions/runs?head_sha={pr["head"]["sha"]}&per_page=100',
+                 'workflow_runs')
     latest = {}
     for run in sorted(runs, key=lambda r: r['id'], reverse=True):
         if run.get('event') in ('push', 'pull_request'):
             latest.setdefault((run['workflow_id'], run['event']), run)
-    return ci_phase(latest.values())
+    return list(latest.values())
+
+
+def pr_phase(n):
+    pr = open_pr(n)
+    if pr is None:
+        return None
+    return ci_phase(head_ci_runs(pr))
+
+
+def reconcile_failure(n, at):
+    """Reconcile a recorded task failure with the current PR head (#69).
+
+    Only CI evidence for the exact current head created after the failed
+    run supersedes it. Returns the current CI phase when the failure is
+    stale, or None when it still describes the head: no permitted PR, no
+    recorded failure time, or no newer runs (failure on the current head)."""
+    pr = open_pr(n)
+    if pr is None or not at:
+        return None
+    newer = [run for run in head_ci_runs(pr) if (run.get('created_at') or '') > at]
+    return ci_phase(newer) if newer else None
 
 
 def ci_phase(runs):
@@ -233,11 +267,9 @@ def ci_phase(runs):
 
 def review_state(n):
     """Derive the technical review state of the issue's PR from native review data."""
-    branch = task_branch(n)
-    prs = gh(f'repos/{REPO}/pulls?state=open&head={quote(OWNER + ":" + branch)}')
-    if len(prs) != 1 or not permitted_pr(n, prs[0], prs[0]['base']['ref']) or prs[0].get('draft'):
+    pr = open_pr(n)
+    if pr is None:
         return None
-    pr = prs[0]
     sha = pr['head']['sha']
     # Only the newest non-dismissed review for the exact current head counts.
     for r in sorted(rest_pages(f'repos/{REPO}/pulls/{pr["number"]}/reviews?per_page=100'),
@@ -276,6 +308,53 @@ def review_state(n):
     return None
 
 
+def apply_review(phase, review_phase):
+    """Merge the review verdict into the CI phase without hiding a gate."""
+    # A positive review must never hide failed, pending or missing CI.
+    if review_phase == 'ready for human review' and phase != 'review':
+        review_phase = 'technical review passed'
+    if review_phase and phase in ('approved', 'review'):
+        phase = review_phase
+    return phase, review_phase
+
+
+def resolve_phase(n, task, state, labels):
+    """Board phase and review phase, reconciled with current PR evidence.
+
+    Explicit human states always win: closed is done, a paused label is
+    paused. A recorded task failure only stands while the current head has
+    no newer CI evidence; stale failures are replaced by the phases the
+    head shows today. Readiness never comes from this function alone:
+    pr_phase requires a permitted non-draft PR and open required CI, and
+    apply_review keeps failed, pending or missing CI unready."""
+    if state == 'closed':
+        phase, review_phase = 'done', None
+    else:
+        phase, runner, link, active, at = task or ('approved', '', None, False, '')
+        if PAUSED in labels:
+            phase, review_phase = 'paused', None
+        elif active:
+            review_phase = None
+        elif phase == 'failed':
+            stale = reconcile_failure(n, at)
+            phase, review_phase = evidence_phase(n, stale if stale is not None else 'failed')
+        else:
+            phase, review_phase = evidence_phase(n, pr_phase(n) or 'approved')
+    if APPROVED not in labels and phase not in ('done', 'paused'):
+        phase, review_phase = 'unapproved', None
+    return phase, review_phase
+
+
+def evidence_phase(n, phase):
+    """Extend a CI-derived phase with the native review state of the head."""
+    try:
+        review_phase = review_state(n)
+    except RuntimeError as exc:
+        print(f'#{n}: review state unavailable: {exc}')
+        review_phase = None
+    return apply_review(phase, review_phase)
+
+
 def sync():
     tasks = discover_tasks()
     project, items = project_items()
@@ -297,26 +376,11 @@ def sync():
         labels = {l['name'] for l in issue['labels']}
         item = items.get(n)
         old_link = ((item or {}).get('run') or {}).get('text')
-        phase, runner, link, active = tasks.get(n, ('approved', '', old_link, False))
-        if issue['state'] == 'closed':
-            phase, runner = 'done', ''
-        elif PAUSED in labels:
-            phase, runner = 'paused', ''
-        elif not active:
-            pr = pr_phase(n)
-            phase = 'failed' if phase == 'failed' else (pr or 'approved')
+        task = tasks.get(n)
+        phase, runner, link, active, at = task or ('approved', '', old_link, False, '')
+        phase, review_phase = resolve_phase(n, task, issue['state'], labels)
+        if issue['state'] == 'closed' or PAUSED in labels or not active:
             runner = ''
-        review_phase = None
-        if issue['state'] == 'open' and not active and PAUSED not in labels:
-            try:
-                review_phase = review_state(n)
-            except RuntimeError as exc:
-                print(f'#{n}: review state unavailable: {exc}')
-        # A positive review must never hide failed, pending or missing CI.
-        if review_phase == 'ready for human review' and phase != 'review':
-            review_phase = 'technical review passed'
-        if review_phase and phase in ('approved', 'review'):
-            phase = review_phase
         if APPROVED not in labels and phase not in ('done', 'paused'):
             # Remove our transient metadata, but never override a human's board state.
             phase, runner = 'unapproved', ''
