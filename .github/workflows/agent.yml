@@ -56,7 +56,11 @@ jobs:
           owner: mrmap-community
           repositories: mrmap
           permission-contents: read
-          permission-issues: read
+          # The discovery step runs only merged controller code (no model execution)
+          # and must post the human handoff it promises (#68): escalation, diagnosis
+          # request and pause comments plus labels. A read-only issues token
+          # silently 403s every one of them.
+          permission-issues: write
           permission-pull-requests: read
           permission-actions: read
       - name: Discover and dispatch independent issue runs

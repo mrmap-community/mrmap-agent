@@ -588,12 +588,12 @@ def pause(task, reason):
     api(f'issues/{task["pr"]}/comments', {'body':
         f'MrMap technical review paused: {reason}. No further automated review or correction '
         f'work will run. A maintainer must decide how to proceed; remove `agent: paused` from '
-        f'#{task["issue"]} and reapply `agent: approved` to resume automation.'})
+        f'#{task["issue"]} and reapply `agent: approved` to resume automation.'}, retries=2)
     # Mark the pause on the issue as machine-made: unlike a human pause it opens
     # exactly one bounded door, the independent diagnosis of this very head (#71).
     api(f'issues/{task["issue"]}/comments', {'body':
         f'<!-- mrmap-review-automated-pause {task["pr"]} {task["sha"]} -->\n'
-        f'MrMap review automation paused itself on head `{task["sha"][:10]}`: {reason}.'})
+        f'MrMap review automation paused itself on head `{task["sha"][:10]}`: {reason}.'}, retries=2)
 
 
 def request_diagnosis(task, reason):
@@ -604,7 +604,7 @@ def request_diagnosis(task, reason):
     api(f'issues/{task["issue"]}/comments', {'body':
         f'{marker}\nMrMap automation stalled on PR #{task["pr"]}: {reason}. A bounded independent '
         f'diagnosis will examine the CI runs and review history for head `{task["sha"][:10]}` '
-        f'and post a plan before any further automated repair (see #68/#71).'})
+        f'and post a plan before any further automated repair (see #68/#71).'}, retries=2)
 
 
 def review_body(task, review, counts, body_findings, meta):
