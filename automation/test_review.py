@@ -71,7 +71,7 @@ def bot_review_body(sha=SHA, verdict='changes', fingerprints=(), cycles=1):
 
 
 def bot_review(sha=SHA, state='CHANGES_REQUESTED', fingerprints=(), review_id=501):
-    return {'id': review_id, 'state': state, 'user': {'login': 'mrmap-review-bot[bot]'},
+    return {'id': review_id, 'state': state, 'commit_id': sha, 'user': {'login': 'mrmap-review-bot[bot]'},
             'body': bot_review_body(sha, 'changes' if state == 'CHANGES_REQUESTED' else 'pass',
                                     fingerprints), 'submitted_at': '2026-12-18T10:00:00Z'}
 

@@ -93,10 +93,32 @@ class StatusTests(unittest.TestCase):
         sha = 'a' * 40
         pr = {'number': 2019, 'head': {'sha': sha}, 'base': {'ref': 'develop'}}
         review = {'id': 1, 'state': 'APPROVED', 'user': {'login': 'review-bot'},
-                  'body': 'MrMap-Review-Commit: ' + sha}
+                  'body': 'MrMap-Review-Commit: ' + sha, 'commit_id': sha}
         with patch('status.gh', return_value=[pr]), patch('status.permitted_pr', return_value=True), patch(
                 'status.review_bot', return_value='review-bot'), patch('status.rest_pages', return_value=[review]):
             self.assertEqual(review_state(1281), 'ready for human review')
+
+    def test_marker_cannot_override_native_review_commit(self):
+        from unittest.mock import patch
+        from status import review_state
+        sha = 'a' * 40
+        pr = {'number': 2019, 'head': {'sha': sha}, 'base': {'ref': 'develop'}}
+        review = {'id': 1, 'state': 'APPROVED', 'user': {'login': 'review-bot'},
+                  'body': 'MrMap-Review-Commit: ' + sha, 'commit_id': 'b' * 40}
+        with patch('status.gh', side_effect=[[pr], []]), patch('status.permitted_pr', return_value=True), patch(
+                'status.review_bot', return_value='review-bot'), patch('status.rest_pages', return_value=[review]):
+            self.assertIsNone(review_state(1281))
+
+    def test_approved_issues_without_build_history_are_tracked(self):
+        from unittest.mock import patch
+        from status import tracked_numbers
+        def gh(path, **kwargs):
+            if 'labels=agent%3A%20approved' in path:
+                self.assertIn('state=open', path)
+                return [[{'number': 1499}, {'number': 2024, 'pull_request': {}}]]
+            return [[]]
+        with patch('status.gh', side_effect=gh):
+            self.assertEqual(tracked_numbers({7: {}}, {8: {'run': {'text': 'old run'}}}), {7, 8, 1499})
 
     def test_latest_current_review_overrides_older_approval(self):
         from unittest.mock import patch
@@ -104,7 +126,7 @@ class StatusTests(unittest.TestCase):
         sha = 'a' * 40
         pr = {'number': 2019, 'head': {'sha': sha}, 'base': {'ref': 'develop'}}
         review = {'id': 1, 'state': 'APPROVED', 'user': {'login': 'review-bot'},
-                  'body': 'MrMap-Review-Commit: ' + sha}
+                  'body': 'MrMap-Review-Commit: ' + sha, 'commit_id': sha}
         newer = dict(review, id=2, state='CHANGES_REQUESTED')
         with patch('status.gh', return_value=[pr]), patch('status.permitted_pr', return_value=True), patch(
                 'status.review_bot', return_value='review-bot'), patch('status.rest_pages', return_value=[review, newer]):
@@ -120,13 +142,15 @@ class StatusTests(unittest.TestCase):
         for verdict, p0, p1, p2, p3, expected in [
             ('comment', 0, 0, 0, 1, 'ready for human review'),
             ('comment', 0, 0, 3, 4, 'ready for human review'),
-            ('comment', 0, 1, 0, 0, 'technical review passed'),
-            ('comment', None, 0, 0, 1, 'technical review passed'),
+            ('comment', 0, 1, 0, 0, 'review failed'),
+            ('comment', None, 0, 0, 1, 'review failed'),
+            ('pass', 0, 1, 0, 0, 'review failed'),
             ('changes', 0, 1, 0, 0, 'changes requested'),
         ]:
             with self.subTest(verdict=verdict, p0=p0, p1=p1, p2=p2):
                 meta = dict(verdict=verdict, sha=sha, p0=p0, p1=p1, p2=p2, p3=p3)
                 review = {'id': 1, 'state': 'COMMENTED', 'user': {'login': 'review-bot'},
+                          'commit_id': sha,
                           'body': 'MrMap-Review-Commit: ' + sha + '\n<!-- MrMap-Review-Meta: '
                                   + json.dumps(meta) + ' -->'}
                 with patch('status.gh', return_value=[pr]), patch('status.permitted_pr', return_value=True), patch(
