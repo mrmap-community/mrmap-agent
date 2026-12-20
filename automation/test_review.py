@@ -853,10 +853,20 @@ class DiagnosisTests(unittest.TestCase):
         bodies = [data['body'] for path, data in fake.posts if path == 'issues/1900/comments']
         self.assertIn(f'<!-- mrmap-diagnosis-request 1880 {SHA} -->', ''.join(bodies))
 
+    def test_diagnosis_includes_failed_ci_evidence_without_printing_it(self):
+        from subprocess import CompletedProcess, TimeoutExpired
+        failure = ci_run('failure')
+        with patch.object(review.subprocess, 'run', return_value=CompletedProcess([], 0, 'test_extent FAILED', '')) as log:
+            self.assertIn('test_extent FAILED', review.diagnosis_ci_evidence([failure, ci_run()]))
+            log.assert_called_once()
+            self.assertIn('--log-failed', log.call_args.args[0])
+        with patch.object(review.subprocess, 'run', side_effect=TimeoutExpired('gh', 90)):
+            self.assertIn('unavailable', review.diagnosis_ci_evidence([failure]))
+
     def test_diagnosis_prompt_and_workflow_are_contracted(self):
         text = (ROOT / 'prompts/diagnosis-v1.md').read_text(encoding='utf-8')
         for required in ('root_cause', 'plan', 'evidence', 'confidence', 'untrusted',
-                         'at most three', 'one JSON object'):
+                         'at most three', 'one JSON object', 'REVIEW_OUTPUT', 'only file you may write'):
             self.assertIn(required, text)
         wrapper = yaml.safe_load((ROOT / '.github/workflows/review-work.yml').read_text())
         triggers = wrapper[True] if True in wrapper else wrapper['on']

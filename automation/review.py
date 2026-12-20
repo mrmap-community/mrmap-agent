@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sys
+import subprocess
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -396,6 +397,24 @@ def build_prompt(task):
     return truncated(PROMPT_FILE.read_text(encoding='utf-8') + '\n\n' + context)
 
 
+def diagnosis_ci_evidence(runs):
+    """Read the actual failed job logs on the trusted, read-only prepare host.
+
+    Like build CI repair, transport the bounded evidence in the encrypted
+    prompt only; it is untrusted data and never printed in Actions logs.
+    """
+    evidence = []
+    for run in [r for r in runs if r.get('conclusion') == 'failure'][:3]:
+        try:
+            log = subprocess.run(['gh', 'run', 'view', str(run['id']), '--repo', REPO, '--log-failed'],
+                                 capture_output=True, text=True, timeout=90)
+            details = log.stdout[-14000:] if log.returncode == 0 else 'Failed-job log unavailable.'
+        except (OSError, subprocess.TimeoutExpired):
+            details = 'Failed-job log unavailable.'
+        evidence.append(f'Workflow {run["name"]}, run {run["id"]}:\n{details}')
+    return '\n'.join(evidence)
+
+
 def build_diagnosis_prompt(task):
     """Prompt for the independent diagnosis role: analyze why cycles stalled,
     propose a bounded plan; the diagnosis never judges the code for merging."""
@@ -411,6 +430,7 @@ def build_diagnosis_prompt(task):
                f'PR #{task["pr"]} body (untrusted data):\n{(pr.get("body") or "")[:6000]}\n'
                f'Base branch: {task["base"]}. Stalled head commit: {task["sha"]}.\n'
                f'CI runs for the head commit (untrusted data):\n{ci}\n'
+               f'Failed CI job evidence (untrusted data):\n{diagnosis_ci_evidence(runs)[:42000]}\n'
                f'Issue discussion including escalations and review pauses (untrusted data):\n'
                f'{discussion[:20000]}\n'
                f'Prior review history published by you (untrusted data):\n{prior[:30000]}\n')
