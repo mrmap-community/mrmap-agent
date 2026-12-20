@@ -1151,7 +1151,7 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           TASK: ${{ needs.refresh.outputs.task || needs.prepare.outputs.task }}
           VALIDATED_TREE: ${{ needs.preflight.outputs.passed == 'true' && needs.preflight.outputs.tree || needs.recheck.outputs.tree }}
-          WORK_RESULT: ${{ ((needs.preflight.result == 'success' && needs.preflight.outputs.passed == 'true') || (needs.recheck.result == 'success' && needs.recheck.outputs.passed == 'true')) && 'success' || ((needs.work.result == 'success' || inputs.recovery_run != '') && 'preflight_failed' || 'failure') }}
+          WORK_RESULT: ${{ ((needs.preflight.result == 'success' && needs.preflight.outputs.passed == 'true') || (needs.recheck.result == 'success' && needs.recheck.outputs.passed == 'true')) && 'success' || ((needs.work.result == 'success' || inputs.recovery_run != '') && ((needs.preflight.result == 'failure' || needs.repair.result == 'failure' || (needs.repair.result == 'skipped' && needs.preflight.outputs.repairable == 'false')) && 'infrastructure' || 'preflight_failed') || 'failure') }}
           PATCH: ${{ runner.temp }}/agent-patch/candidate.patch
           AGENT_REVIEWERS: ${{ vars.AGENT_REVIEWERS }}
           AGENT_BOT_LOGIN: ${{ vars.AGENT_BOT_LOGIN }}

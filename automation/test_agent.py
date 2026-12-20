@@ -1,3 +1,4 @@
+import os
 import unittest
 from unittest.mock import patch
 import agent
@@ -508,6 +509,224 @@ class RefreshTask(unittest.TestCase):
         with patch.object(agent, 'candidate', return_value={**task, 'sha': 'b' * 40}):
             with self.assertRaises(ValueError):
                 agent.refresh_task(task)
+
+
+class FailureClassification(unittest.TestCase):
+    """#70: transient infrastructure/API/model failures vs deterministic code."""
+
+    def job(self, name, conclusion='failure'):
+        return {'name': 'task / ' + name, 'status': 'completed', 'conclusion': conclusion}
+
+    def run(self, conclusion='failure'):
+        return {'status': 'completed', 'conclusion': conclusion, 'id': 1}
+
+    def classify(self, *failed, conclusion='failure', jobs=None, **run):
+        if jobs is None:
+            jobs = [self.job(name) for name in failed] if failed else []
+        return agent.classify_failure({**self.run(conclusion), **run}, jobs=jobs)
+
+    def test_infrastructure_stages_are_transient(self):
+        for stage in ('prepare', 'refresh', 'preflight', 'publish', 'recovery', 'work', 'repair'):
+            with self.subTest(stage=stage):
+                self.assertEqual(self.classify(stage), 'transient')
+
+    def test_red_repair_outcome_is_deterministic(self):
+        # Repair completed and the recheck still reported red code.
+        jobs = [self.job('recheck', 'success'), self.job('preflight_failed')]
+        self.assertEqual(self.classify(jobs=jobs), 'deterministic')
+
+    def test_model_death_during_repair_is_transient(self):
+        jobs = [self.job('repair'), self.job('preflight_failed')]
+        self.assertEqual(self.classify(jobs=jobs), 'transient')
+
+    def test_unrepairable_infrastructure_is_transient(self):
+        jobs = [self.job('preflight', 'success'), self.job('preflight_failed'),
+                {'name': 'task / repair', 'status': 'completed', 'conclusion': 'skipped'}]
+        self.assertEqual(self.classify(jobs=jobs), 'transient')
+
+    def test_recheck_job_death_is_deterministic(self):
+        self.assertEqual(self.classify('recheck'), 'deterministic')
+
+    def test_run_level_transient_conclusions(self):
+        for conclusion in ('cancelled', 'timed_out', 'action_required'):
+            with self.subTest(conclusion=conclusion):
+                self.assertEqual(self.classify(conclusion=conclusion), 'transient')
+
+    def test_runner_loss_without_jobs_is_transient(self):
+        self.assertEqual(self.classify(), 'transient')
+
+    def test_unclassified_stage_or_missing_evidence_fails_closed(self):
+        self.assertEqual(self.classify('mystery'), 'deterministic')
+        with patch.object(agent, 'worker_jobs', return_value=None):
+            self.assertEqual(agent.classify_failure(self.run()), 'deterministic')
+
+    def test_success_and_active_runs_are_not_failures(self):
+        self.assertIsNone(self.classify(conclusion='success'))
+        self.assertIsNone(agent.classify_failure({'status': 'in_progress', 'conclusion': None}))
+
+
+class TransientRecovery(TaskSelection):
+    """#70: bounded automatic recovery without duplicate reservations."""
+
+    def setUp(self):
+        super().setUp()
+        self.events = None
+        self.job_map = {}
+
+    def api(self, path, *args, **kwargs):
+        base = path.split('?')[0]
+        if base == 'issues':
+            return [{'number': 7}]
+        if base == 'issues/7/events' and self.events is not None:
+            return list(self.events)
+        return super().api(path, *args, **kwargs)
+
+    def worker_run(self, number=1, conclusion='failure', at='2026-12-01T00:00:00Z',
+                   retry_of=0, status='completed'):
+        return {'id': 100 + number, 'run_number': number, 'status': status,
+                'conclusion': conclusion if status == 'completed' else None,
+                'head_branch': 'main',
+                'created_at': at, 'updated_at': at,
+                'html_url': f'https://github.com/run/{100 + number}',
+                'display_title': f"Process issue #7 [{agent.candidate_key(self.candidate())}] retry={retry_of}"}
+
+    def select(self, history, failed_stage='work'):
+        for run in history:
+            self.job_map.setdefault(run['id'], [{'name': 'task / ' + failed_stage,
+                                                 'status': 'completed', 'conclusion': 'failure'}])
+        with patch.dict(os.environ, {'AGENT_ENABLED': 'true'}), \
+                patch.object(agent, 'REVIEWERS', {'maintainer'}), \
+                patch.object(agent, 'api', side_effect=self.api), \
+                patch.object(agent, 'BASE', 'develop'), \
+                patch.object(agent, 'worker_jobs', side_effect=lambda rid: self.job_map.get(rid, [])):
+            return agent.eligible_tasks(
+                '', attempted={(7, agent.candidate_key(self.candidate()))}, history=history)
+
+    def test_transient_streak_retries_without_reapproval(self):
+        self.assertEqual([t['issue'] for t in self.select([self.worker_run(1)])], [7])
+
+    def test_repeated_transient_failures_stop_at_cap_and_escalate_once(self):
+        history = [self.worker_run(n) for n in (1, 2, 3)]
+        self.assertEqual(self.select(history), [])
+        self.assertEqual(len(self.comments), 1)
+        self.assertIn('Automatic recovery stopped after 3', self.comments[0]['body'])
+        self.assertIn('run 3:', self.comments[0]['body'])
+        self.assertEqual(self.select(history), [])
+        self.assertEqual(len(self.comments), 1)
+
+    def test_backoff_cooldown_delays_the_next_attempt(self):
+        future = self.worker_run(1, at='2999-01-01T00:00:00Z')
+        self.assertEqual(self.select([future]), [])
+        self.assertEqual(self.comments, [])
+
+    def test_deterministic_failure_is_not_retried_or_escalated_here(self):
+        history = [self.worker_run(1)]
+        self.assertEqual(self.select(history, failed_stage='recheck'), [])
+        self.assertEqual(self.comments, [])
+
+    def test_explicit_human_pause_blocks_recovery(self):
+        self.issue['labels'].append({'name': agent.PAUSED})
+        self.assertEqual(self.select([self.worker_run(1)]), [])
+
+    def test_revoked_authorization_blocks_recovery(self):
+        approval = {'event': 'labeled', 'label': {'name': agent.APPROVED},
+                    'actor': {'login': 'maintainer'}, 'created_at': '2026-12-01T00:00:00Z'}
+        self.events = [approval, dict(approval, event='unlabeled')]
+        self.assertEqual(self.select([self.worker_run(1)]), [])
+
+    def test_active_retry_reserves_the_issue(self):
+        failed = self.worker_run(1)
+        retry = self.worker_run(2, status='in_progress', retry_of=1)
+        active, attempted = agent.reservations([failed, retry], [])
+        self.assertEqual(active, {7})
+        self.assertIn((7, agent.candidate_key(self.candidate())), attempted)
+
+    def test_priority_orders_existing_pr_repair_before_new_work(self):
+        tasks = [{'issue': 4, 'kind': 'new'}, {'issue': 3, 'kind': 'ci'},
+                 {'issue': 2, 'kind': 'review'}, {'issue': 1, 'kind': 'conflict'}]
+        with patch.dict(os.environ, {'AGENT_ENABLED': 'true'}), \
+                patch.object(agent, 'REVIEWERS', {'maintainer'}), \
+                patch.object(agent, 'api', return_value=[{'number': n} for n in (4, 3, 2, 1)]), \
+                patch.object(agent, 'candidate', side_effect=lambda n: next(t for t in tasks if t['issue'] == n)):
+            self.assertEqual([t['kind'] for t in agent.eligible_tasks('')],
+                             ['conflict', 'review', 'ci', 'new'])
+
+
+class RecoveryWiring(unittest.TestCase):
+    def job(self, name, conclusion='failure'):
+        return {'name': 'task / ' + name, 'status': 'completed', 'conclusion': conclusion}
+
+    def test_publish_infrastructure_and_failure_do_not_pause(self):
+        import json
+        import os
+        task = {'issue': 7, 'kind': 'new'}
+        for result in ('infrastructure', 'failure'):
+            with self.subTest(result=result), \
+                    patch.dict(os.environ, {'TASK': json.dumps(task), 'WORK_RESULT': result}), \
+                    patch.object(agent, 'candidate', return_value=task), \
+                    patch.object(agent, 'pause') as pause, \
+                    patch.object(agent, 'git') as git:
+                agent.publish()
+                pause.assert_not_called()
+                git.assert_not_called()
+
+    def test_publish_unknown_result_pauses_fail_closed(self):
+        import json
+        import os
+        task = {'issue': 7, 'kind': 'new'}
+        with patch.dict(os.environ, {'TASK': json.dumps(task), 'WORK_RESULT': 'mystery'}), \
+                patch.object(agent, 'candidate', return_value=task), \
+                patch.object(agent, 'pause') as pause:
+            agent.publish()
+            pause.assert_called_once()
+
+    def test_ci_exhaustion_requests_independent_diagnosis(self):
+        selection = TaskSelection()
+        selection.setUp()
+        with patch.object(agent, 'api', side_effect=selection.api):
+            agent.escalate_ci(7, 8, 'a' * 40, [{'name': 'Quality Assurance', 'html_url': 'u'}])
+        self.assertIn('<!-- mrmap-diagnosis-request 8 ' + 'a' * 40 + ' -->',
+                      selection.comments[0]['body'])
+
+    def test_task_workflow_classifies_infrastructure_without_pause(self):
+        from pathlib import Path
+        text = (Path(__file__).resolve().parents[1] / '.github/workflows/task.yml').read_text()
+        line = next(l for l in text.splitlines() if l.strip().startswith('WORK_RESULT:'))
+        self.assertIn("'infrastructure'", line)
+        self.assertIn('needs.repair.result == \'skipped\' && needs.preflight.outputs.repairable == \'false\'', line)
+        self.assertIn("'preflight_failed'", line)
+        dispatcher = (Path(__file__).resolve().parents[1] / '.github/workflows/agent.yml').read_text()
+        self.assertIn('AGENT_TRANSIENT_RETRIES: ${{ vars.AGENT_TRANSIENT_RETRIES }}', dispatcher)
+
+    def test_get_reads_retry_transient_status_but_writes_never_replay(self):
+        from unittest.mock import MagicMock
+        from urllib.error import HTTPError
+
+        def response():
+            resp = MagicMock()
+            resp.__enter__ = lambda s: s
+            resp.headers.get = lambda key, default='': default
+            return resp
+
+        def error(code, retry_after=None):
+            return HTTPError('https://api.github.com/x', code, 'err',
+                             {} if retry_after is None else {'Retry-After': retry_after}, None)
+
+        for err, data, retries in ((error(403, '1'), None, True),
+                                   (error(403), None, False),
+                                   (error(502), {'x': 1}, False)):
+            with self.subTest(code=err.code, write=data is not None):
+                responses = [err] + [response() for _ in range(3)]
+                with patch.dict(os.environ, {'GH_TOKEN': 'test'}), \
+                        patch.object(agent, 'urlopen', side_effect=responses) as open_, \
+                        patch.object(agent.time, 'sleep'), \
+                        patch.object(agent.json, 'load', return_value=[]):
+                    if retries:
+                        self.assertEqual(agent.api('issues/7'), [])
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            agent.api('issues/7', data=data)
+                self.assertEqual(open_.call_count, 2 if retries else 1)
 
 
 if __name__ == '__main__':

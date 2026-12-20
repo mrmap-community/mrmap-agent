@@ -26,6 +26,16 @@ CI = os.getenv('AGENT_CI_REPAIR') == 'true'
 CI_BUDGET = int(os.getenv('AGENT_CI_REPAIR_BUDGET') or '8')
 if CI_BUDGET < 1:
     raise ValueError('AGENT_CI_REPAIR_BUDGET must be positive')
+# #70: bounded automatic recovery for transient infrastructure, API and
+# model failures. An unchanged candidate may be re-dispatched at most this
+# many times in a row, with a per-streak backoff in minutes.
+TRANSIENT_RETRIES = int(os.getenv('AGENT_TRANSIENT_RETRIES') or '3')
+RETRY_BACKOFF_MINUTES = int(os.getenv('AGENT_RETRY_BACKOFF_MINUTES') or '30')
+if TRANSIENT_RETRIES < 1 or RETRY_BACKOFF_MINUTES < 1:
+    raise ValueError('recovery limits must be positive')
+# Idempotent reads only; mutations are never replayed. A 403 retries solely
+# when GitHub signals a secondary rate limit via Retry-After.
+RETRYABLE_READ = {403, 429, 500, 502, 503, 504}
 APPROVED, PAUSED = 'agent: approved', 'agent: paused'
 REPAIR_COMMIT = re.compile(r'^MrMap-CI: [0-9a-f]{40}$', re.M)
 
@@ -74,6 +84,7 @@ def permitted_pr(n, pr, base):
 def api(path, data=None, missing=False, pages=False, *, token=None, version='2022-11-28'):
     url = API + (path if path.startswith('/') else f'/repos/{REPO}/{path}')
     result = []
+    attempts = 0
     while url:
         req = Request(url, data=json.dumps(data).encode() if data is not None else None,
                       headers={'Authorization': 'Bearer ' + (os.environ['GH_TOKEN'] if token is None else token),
@@ -87,7 +98,15 @@ def api(path, data=None, missing=False, pages=False, *, token=None, version='202
         except HTTPError as exc:
             if missing and exc.code == 404:
                 return None
+            # Bounded backoff on idempotent reads only (#70): secondary rate
+            # limits answer 403 with Retry-After, permission errors do not.
+            if (data is None and attempts < 2 and exc.code in RETRYABLE_READ
+                    and not (exc.code == 403 and not exc.headers.get('Retry-After'))):
+                attempts += 1
+                time.sleep(min(float(exc.headers.get('Retry-After') or 1), 30))
+                continue
             raise RuntimeError(f'GitHub API {exc.code}: {path}') from None
+        attempts = 0
         if not pages:
             return value
         result.extend(value if isinstance(value, list) else value['workflow_runs'])
@@ -474,8 +493,16 @@ def eligible_tasks(requested, excluded=(), attempted=(), *, history=()):
             if not requested and identity in attempted:
                 previous = latest_attempt(history, identity)
                 started = previous and previous.get('created_at')
-                if not started or not authorized_approval(n, after=started):
+                if not started:
                     continue
+                # A fresh authorization releases the candidate as before;
+                # otherwise only a bounded transient-failure streak recovers
+                # automatically (#70). Authorization and candidate identity
+                # stay exactly those of the authorized generation.
+                if not authorized_approval(n, after=started):
+                    if not transient_retry_available(history, identity):
+                        escalate_transient(n, identity, history)
+                        continue
             tasks.append(task)
         except (ValueError, RuntimeError) as exc:
             print(f'Skipping #{n}: {exc}')
@@ -515,10 +542,129 @@ def worker_identity(run):
     return (int(match[1]), match[2], int(match[3])) if match else None
 
 
+# Task workflow job classes for failure recovery (#70). Infrastructure
+# stages only perform GitHub API, git or artifact work, so their failure is
+# re-entrant for the same authorized candidate. Model stages describe the
+# current attempt, not the candidate, and die transiently within bounds. A
+# recheck that fails at job level describes the repaired candidate itself.
+TRANSIENT_STAGES = {'prepare', 'refresh', 'preflight', 'publish', 'recovery'}
+MODEL_STAGES = {'work', 'repair'}
+DETERMINISTIC_STAGES = {'recheck'}
+SUCCESSFUL = ('success', 'skipped', 'neutral')
+TRANSIENT_RUN = ('cancelled', 'timed_out', 'action_required')
+
+
+def job_stage(job):
+    return job['name'].removeprefix('task / ')
+
+
+def classify_failure(run, jobs=None):
+    """Classify a completed worker run as 'transient' or 'deterministic'.
+
+    Transient covers infrastructure, API and model attempt failures: the
+    same authorized candidate may be re-dispatched after a bounded backoff.
+    Deterministic means the current head still fails validation and an
+    unchanged retry would only loop. Unknown stages classify deterministically
+    (fail closed), and unavailable job evidence never enables a retry."""
+    if run.get('status') != 'completed':
+        return None
+    conclusion = run.get('conclusion')
+    if conclusion in SUCCESSFUL:
+        return None
+    if conclusion in TRANSIENT_RUN:
+        return 'transient'
+    if conclusion != 'failure':
+        return 'deterministic'
+    if jobs is None:
+        jobs = worker_jobs(run['id'])
+    if jobs is None:
+        return 'deterministic'
+    failed = [job for job in jobs
+              if job.get('status') == 'completed' and job.get('conclusion') not in SUCCESSFUL]
+    if not failed:
+        # The run died before materializing any job (for example a runner
+        # loss); there is no candidate-describing evidence.
+        return 'transient'
+    stages = {job_stage(job) for job in failed}
+    if stages & DETERMINISTIC_STAGES:
+        return 'deterministic'
+    if 'preflight_failed' in stages:
+        # The reporting job fails both when preflight declared the candidate
+        # unrepairable (infrastructure) and when the repair left the code red.
+        repair = next((job for job in jobs if job_stage(job) == 'repair'), None)
+        if repair is None or repair.get('conclusion') != 'success':
+            return 'transient'
+        return 'deterministic'
+    if stages <= TRANSIENT_STAGES | MODEL_STAGES:
+        return 'transient'
+    return 'deterministic'
+
+
+def transient_state(history, identity, classify=classify_failure):
+    """Consecutive transient failures of one candidate since the last attempt
+    that described the code. The native Actions run records are the durable
+    attempt history; no separate counter store exists."""
+    runs = sorted((run for run in history if (worker_identity(run) or ())[:2] == identity
+                   and run.get('status') == 'completed'),
+                  key=lambda run: run['run_number'])
+    streak = 0
+    for run in reversed(runs):
+        if classify(run) != 'transient':
+            break
+        streak += 1
+    return streak, (runs[-1].get('updated_at') if runs else '')
+
+
+def transient_retry_available(history, identity, now=None):
+    """Bounded automatic recovery for one candidate identity (#70)."""
+    streak, at = transient_state(history, identity)
+    if not streak or streak >= TRANSIENT_RETRIES:
+        return False
+    try:
+        done = datetime.strptime(at, '%Y-%m-%dT%H:%M:%SZ')
+    except (TypeError, ValueError):
+        return False
+    now = now or datetime.now()
+    return (now - done).total_seconds() >= RETRY_BACKOFF_MINUTES * streak * 60
+
+
+def escalate_transient(n, identity, history):
+    """A capped transient streak ends with visible evidence, not silence."""
+    streak, _ = transient_state(history, identity)
+    if streak < TRANSIENT_RETRIES:
+        return
+    marker = f'<!-- mrmap-transient-escalation {identity[1]} {streak} -->'
+    if any(marker in (c.get('body') or '') for c in api(query(f'issues/{n}/comments'), pages=True)):
+        return
+    runs = [run for run in history if (worker_identity(run) or ())[:2] == identity]
+    links = '\n'.join(f'- run {run["run_number"]}: {run["html_url"]} ({run.get("conclusion")})'
+                      for run in runs[-streak:][-3:])
+    body = (f'{marker}\n\u26d4 Automatic recovery stopped after {streak} consecutive '
+            f'infrastructure, API or model failures of this candidate '
+            f'(backoff {RETRY_BACKOFF_MINUTES} minutes per attempt).\n\n{links}\n\n'
+            'Any change to the candidate restarts recovery automatically; no re-approval is '
+            f'required for a new generation. Add {PAUSED!r} to stop all automatic attempts.')
+    api(f'issues/{n}/comments', {'body': body})
+
+
 def controller_api(path, data=None, *, pages=False):
     # The controller's GITHUB_TOKEN is never the cross-repo MrMap app token.
     return api(f'/repos/{CONTROLLER}/{path}', data, pages=pages,
                token=os.environ['CONTROLLER_TOKEN'], version='2026-03-10')
+
+
+_JOB_CACHE = {}
+
+
+def worker_jobs(run_id):
+    """Job records of a controller worker run, read once per dispatch scan.
+    None signals unavailable evidence, which never enables a retry."""
+    if run_id not in _JOB_CACHE:
+        try:
+            _JOB_CACHE[run_id] = controller_api(f'actions/runs/{run_id}/jobs')['jobs']
+        except (RuntimeError, KeyError):
+            _JOB_CACHE[run_id] = None
+    return _JOB_CACHE[run_id]
 
 
 def worker_history():
@@ -608,6 +754,7 @@ def dispatch():
         raise ValueError('AGENT_PARALLEL must be positive')
     history = worker_history()
     active_runs = active_controller_runs()
+    _JOB_CACHE.clear()
     active, attempted = reservations(history, active_runs)
     import review
     review_prs, review_issues, review_attempted = review.reservations(active_runs)
@@ -742,7 +889,11 @@ def escalate_ci(n, pn, sha, failed):
     body = (f'{marker}\n\u26d4 The CI repair budget of {CI_BUDGET} consecutive repair commits '
             f'is exhausted on PR #{pn}.\n\nFailing workflows at head `{sha[:10]}`:\n{links}\n\n'
             'Push any regular commit to the branch to grant a fresh repair budget, '
-            'or fix the failure directly.')
+            'or fix the failure directly.\n\n'
+            f'<!-- mrmap-diagnosis-request {pn} {sha} -->\n'
+            'Independent diagnosis has been requested for this head; a bounded separate '
+            'review will compare the current findings and CI logs before any further '
+            'automatic repair (see #68/#71).')
     api(f'issues/{n}/comments', {'body': body})
 
 
@@ -769,11 +920,18 @@ def publish():
     if current != task:
         print(f'#{n} changed since preparation; discarding stale work.')
         return
-    if os.getenv('WORK_RESULT') != 'success':
-        reason = ('Preflight or its single repair failed; no validated patch'
-                  if os.getenv('WORK_RESULT') == 'preflight_failed'
-                  else 'OpenCode or artifact job failed')
-        pause(n, reason)
+    result = os.getenv('WORK_RESULT')
+    if result != 'success':
+        # Transient infrastructure/API/model stage deaths keep the approved
+        # candidate available for the bounded automatic recovery (#70);
+        # an explicit human pause remains the only manual brake.
+        if result in ('infrastructure', 'failure'):
+            print(f'#{n} failed on a recoverable stage; bounded automatic recovery applies.')
+            return
+        if result == 'preflight_failed':
+            pause(n, 'Preflight or its single repair failed; no validated patch')
+            return
+        pause(n, f'Unexpected work result {result!r}')
         return
     if task['kind'] == 'new':
         issue = api(f'issues/{n}')
