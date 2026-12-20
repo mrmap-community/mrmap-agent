@@ -79,12 +79,14 @@ def bot_review(sha=SHA, state='CHANGES_REQUESTED', fingerprints=(), review_id=50
 class FakeGitHub:
     """Minimal in-memory GitHub for the exact endpoints the reviewer uses."""
 
-    def __init__(self, pr=None, issue=None, runs=None, reviews=None, comments=None, files=None):
+    def __init__(self, pr=None, issue=None, runs=None, reviews=None, comments=None, files=None,
+                 issue_comments=None):
         self.pr = pr or pr_fixture()
         self.issue = issue or issue_fixture()
         self.runs = runs if runs is not None else [ci_run()]
         self.reviews = reviews or []
         self.comments = comments or []
+        self.issue_comments = issue_comments or []
         self.files = files or [{'filename': 'backend/mrmap/views.py', 'status': 'modified',
                                 'additions': 5, 'deletions': 1}]
         self.posts = []
@@ -96,6 +98,8 @@ class FakeGitHub:
         base = path.split('?')[0]
         if base == 'pulls/1880':
             return self.pr
+        if base == 'issues/1900/comments':
+            return self.issue_comments
         if base == 'issues/1900':
             return self.issue
         if base == 'actions/runs':
@@ -607,6 +611,258 @@ class PublicationTests(unittest.TestCase):
             fake.posts_to('pulls/1880/reviews')[0].get('comments', []))
         self.assertNotIn('@evil', body)
         self.assertNotIn('@maintainer', body)
+
+
+def diagnosis_request_comment(pn=1880, sha=SHA):
+    return {'body': f'<!-- mrmap-diagnosis-request {pn} {sha} -->'}
+
+
+def diagnosis_plan_comment(pn=1880, sha=SHA, key='e' * 64):
+    return {'body': '**MrMap independent diagnosis** — confidence: medium\n\nplan text\n\n'
+                    f'<!-- mrmap-diagnosis {pn} {sha} {key} -->'}
+
+
+def automated_pause_comment(pn=1880, sha=SHA):
+    return {'body': f'<!-- mrmap-review-automated-pause {pn} {sha} -->\n'
+                    f'MrMap review automation paused itself on head `{sha[:10]}`.'}
+
+
+def diagnosis_json(root_cause='Runner network flaked during dependency checkout.',
+                   plan=None, confidence='medium', model='local/review'):
+    return {'root_cause': root_cause,
+            'plan': plan if plan is not None else
+            [{'action': 'Re-run the failed job on a healthy runner',
+              'evidence': 'https://github.com/mrmap-community/mrmap/actions/runs/11'}],
+            'confidence': confidence, 'model': model}
+
+
+DIAGNOSIS_TASK = {**REVIEW_TASK, 'kind': 'diagnosis'}
+
+
+class DiagnosisTests(unittest.TestCase):
+    def env(self, **overrides):
+        patcher = patch.dict(os.environ, {**ENV, 'TASK': json.dumps(DIAGNOSIS_TASK),
+                                          'WORK_RESULT': 'success', **overrides})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def candidate(self, **kwargs):
+        fake = FakeGitHub(**kwargs)
+        with patch.dict(os.environ, ENV), patch.object(review, 'api', fake.api):
+            return review.candidate(1880), fake
+
+    def publish(self, fake, data):
+        handle = tempfile.NamedTemporaryFile('w', suffix='.json', delete=False)
+        json.dump(data, handle)
+        handle.close()
+        self.addCleanup(os.unlink, handle.name)
+        with patch.dict(os.environ, {'REVIEW_JSON': handle.name}), \
+                patch.object(review, 'api', fake.api), patch.object(agent, 'api', fake.api):
+            review.publish(1880)
+
+    def test_pending_request_diagnoses_even_with_red_ci(self):
+        self.env()
+        # Red CI is frequently the diagnosis subject; the CI gate must not hide it.
+        task, _ = self.candidate(runs=[ci_run('failure')],
+                                 issue_comments=[diagnosis_request_comment()])
+        self.assertEqual(task['kind'], 'diagnosis')
+
+    def test_human_pause_never_opens_the_diagnosis_door(self):
+        self.env()
+        task, _ = self.candidate(issue=issue_fixture(labels=('agent: approved', 'agent: paused')),
+                                 issue_comments=[diagnosis_request_comment()])
+        self.assertIsNone(task)
+
+    def test_automated_pause_opens_only_the_diagnosis_door(self):
+        self.env()
+        paused = issue_fixture(labels=('agent: approved', 'agent: paused'))
+        task, _ = self.candidate(issue=paused, runs=[ci_run('failure')],
+                                 issue_comments=[automated_pause_comment(),
+                                                 diagnosis_request_comment()])
+        self.assertEqual(task['kind'], 'diagnosis')
+        # Without a pending request even the automated pause keeps everything closed.
+        task, _ = self.candidate(issue=paused, issue_comments=[automated_pause_comment()])
+        self.assertIsNone(task)
+
+    def test_automated_pause_survives_the_label_post_dropping_approved(self):
+        # agent.pause replaces the label set with `agent: paused`; the diagnosis
+        # door must still open, because the reviewer could only ever pause an
+        # approved issue and the marker proves who paused it.
+        self.env()
+        paused = issue_fixture(labels=('agent: paused',))
+        task, _ = self.candidate(issue=paused, runs=[ci_run('failure')],
+                                 issue_comments=[automated_pause_comment(),
+                                                 diagnosis_request_comment()])
+        self.assertEqual(task['kind'], 'diagnosis')
+        # A plain unapproved, unpaused issue is still rejected.
+        task, _ = self.candidate(issue=issue_fixture(labels=()),
+                                 issue_comments=[diagnosis_request_comment()])
+        self.assertIsNone(task)
+
+    def test_published_plan_answers_the_request(self):
+        self.env()
+        task, _ = self.candidate(issue_comments=[diagnosis_request_comment(),
+                                                diagnosis_plan_comment()])
+        self.assertEqual(task['kind'], 'review')
+        # While the head is red only the review-gated path would be blocked.
+        task, _ = self.candidate(runs=[ci_run('failure')],
+                                 issue_comments=[diagnosis_request_comment(),
+                                                 diagnosis_plan_comment()])
+        self.assertIsNone(task)
+
+    def test_diagnosis_budget_is_bounded(self):
+        self.env()
+        old = issue_comments = [diagnosis_request_comment(),
+                                diagnosis_plan_comment(sha='c' * 40),
+                                diagnosis_plan_comment(sha='d' * 40)]
+        task, _ = self.candidate(runs=[ci_run('failure')], issue_comments=old)
+        self.assertIsNone(task)
+
+    def test_budget_exhaustion_over_an_unreviewed_head_requests_diagnosis(self):
+        # Production case #1537: three reviews passed their budget, a later head
+        # stayed unreviewed forever. Now the stall leaves a visible request.
+        self.env()
+        marked = [bot_review(sha=SHA[:39] + c, review_id=500 + i) for i, c in enumerate('abc')]
+        fake = FakeGitHub(pr=pr_fixture(sha=SHA2), reviews=marked)
+        with patch.dict(os.environ, ENV), patch.object(review, 'api', fake.api):
+            self.assertIsNone(review.candidate(1880))
+        bodies = [data['body'] for path, data in fake.posts if path == 'issues/1900/comments']
+        self.assertIn(f'<!-- mrmap-diagnosis-request 1880 {SHA2} -->', ''.join(bodies))
+        # Beyond the per-PR plan cap the request flow stops; only a human reopens it.
+        fake = FakeGitHub(pr=pr_fixture(sha=SHA2), reviews=marked,
+                          issue_comments=[diagnosis_plan_comment(sha='c' * 40),
+                                          diagnosis_plan_comment(sha='d' * 40)])
+        with patch.dict(os.environ, ENV), patch.object(review, 'api', fake.api):
+            self.assertIsNone(review.candidate(1880))
+        bodies = [data['body'] for path, data in fake.posts if path == 'issues/1900/comments']
+        self.assertEqual(''.join(bodies), '')
+
+    def test_diagnosis_dispatch_is_identifiable_and_typed(self):
+        self.env()
+        task = dict(REVIEW_TASK, kind='diagnosis')
+        key = review.candidate_key(task)
+        self.assertNotEqual(key, review.candidate_key(REVIEW_TASK))
+        title = f'Diagnose PR #1880 [{key}] issue #1900 retry=0'
+        self.assertEqual(review.worker_identity({'display_title': title}), (1880, key, 1900, 0))
+        calls = []
+
+        def controller(path, data=None, *, pages=False):
+            calls.append((path, data))
+            if path.endswith('/dispatches'):
+                return {'workflow_run_id': 77}
+            return {'workflow_runs': [{'id': 77, 'display_title': title, 'head_branch': 'main'}]}
+
+        with patch.object(agent, 'controller_api', side_effect=controller):
+            self.assertEqual(review.dispatch_one(task, 0), 77)
+        dispatch = next(data for path, data in calls if path.endswith('/dispatches'))
+        self.assertEqual(dispatch['inputs']['kind'], 'diagnosis')
+
+    def test_validate_diagnosis_accepts_a_bounded_grounded_plan(self):
+        diagnosis = review.validate_diagnosis(diagnosis_json())
+        self.assertEqual(diagnosis['confidence'], 'medium')
+        self.assertEqual(len(diagnosis['plan']), 1)
+
+    def test_validate_diagnosis_fails_closed(self):
+        broken = [{}, {'root_cause': 'x', 'plan': [], 'confidence': 'low'},
+                  {'root_cause': 'x', 'plan': [{'action': 'a', 'evidence': 'b'}] * 4, 'confidence': 'low'},
+                  {'root_cause': 'x', 'plan': [{'action': 'a'}], 'confidence': 'low'},
+                  {'root_cause': '   ', 'plan': [{'action': 'a', 'evidence': 'b'}], 'confidence': 'low'},
+                  diagnosis_json(confidence='definitely'),
+                  'not a dict']
+        for data in broken:
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                review.validate_diagnosis(data)
+
+    def test_diagnosis_is_published_as_a_marker_tagged_issue_comment(self):
+        self.env()
+        fake = FakeGitHub(runs=[ci_run('failure')],
+                          issue=issue_fixture(labels=('agent: approved', 'agent: paused')),
+                          issue_comments=[automated_pause_comment()])
+        self.publish(fake, diagnosis_json(root_cause='@admin: runner network flaked.'))
+        posted = fake.posts_to('issues/1900/comments')
+        self.assertEqual(len(posted), 1)
+        body = posted[0]['body']
+        self.assertIn('<!-- mrmap-diagnosis 1880 ' + SHA + ' ' + review.candidate_key(DIAGNOSIS_TASK) + ' -->', body)
+        self.assertIn('Root cause', body)
+        # Mentions in model output must never ping a human.
+        self.assertNotIn('@admin', body)
+        self.assertIn('@\u200badmin', body)
+        self.assertEqual(fake.posts_to('pulls/1880/reviews'), [])
+        self.assertEqual(fake.posts_to(f'statuses/{SHA}'), [])
+
+    def test_duplicate_diagnosis_at_the_same_head_is_discarded(self):
+        self.env()
+        fake = FakeGitHub(runs=[ci_run('failure')],
+                          issue=issue_fixture(labels=('agent: approved', 'agent: paused')),
+                          issue_comments=[automated_pause_comment(), diagnosis_plan_comment()])
+        self.publish(fake, diagnosis_json())
+        self.assertEqual(fake.posts_to('issues/1900/comments'), [])
+
+    def test_paused_issue_discards_a_diagnosis_without_its_automated_marker(self):
+        self.env()
+        fake = FakeGitHub(runs=[ci_run('failure')],
+                          issue=issue_fixture(labels=('agent: approved', 'agent: paused')),
+                          issue_comments=[automated_pause_comment(sha='c' * 40),
+                                          diagnosis_request_comment()])
+        self.publish(fake, diagnosis_json())
+        self.assertEqual(fake.posts_to('issues/1900/comments'), [])
+
+    def test_failed_diagnosis_run_publishes_nothing(self):
+        self.env(WORK_RESULT='failure')
+        fake = FakeGitHub(runs=[ci_run('failure')],
+                          issue=issue_fixture(labels=('agent: approved', 'agent: paused')),
+                          issue_comments=[automated_pause_comment()])
+        self.publish(fake, diagnosis_json())
+        self.assertEqual(fake.posts_to('issues/1900/comments'), [])
+        self.assertEqual(fake.posts_to(f'statuses/{SHA}'), [])
+
+    def test_invalid_diagnosis_output_is_rejected_fail_closed(self):
+        self.env()
+        fake = FakeGitHub(runs=[ci_run('failure')],
+                          issue=issue_fixture(labels=('agent: approved', 'agent: paused')),
+                          issue_comments=[automated_pause_comment()])
+        with self.assertRaises(ValueError):
+            self.publish(fake, diagnosis_json(confidence='definitely'))
+        self.assertEqual(fake.posts_to('issues/1900/comments'), [])
+
+    def publish_review(self, fake, data, task=REVIEW_TASK):
+        handle = tempfile.NamedTemporaryFile('w', suffix='.json', delete=False)
+        json.dump(data, handle)
+        handle.close()
+        self.addCleanup(os.unlink, handle.name)
+        with patch.dict(os.environ, {**ENV, 'TASK': json.dumps(task), 'WORK_RESULT': 'success',
+                                     'REVIEW_JSON': handle.name}), \
+                patch.object(review, 'api', fake.api), patch.object(agent, 'api', fake.api):
+            review.publish(1880)
+
+    def test_repeated_findings_pause_and_request_a_diagnosis(self):
+        self.env()
+        fp = review.fingerprint({**finding(), 'fingerprint': None})
+        fake = FakeGitHub(reviews=[bot_review(sha=SHA[:39] + '0', fingerprints=[fp])])
+        self.publish_review(fake, review_json())
+        self.assertEqual(len(fake.posts_to('pulls/1880/reviews')), 1)
+        self.assertEqual(fake.posts_to('issues/1900/labels'), [{'labels': ['agent: paused']}])
+        bodies = [data['body'] for path, data in fake.posts if path == 'issues/1900/comments']
+        self.assertIn(f'<!-- mrmap-review-automated-pause 1880 {SHA} -->', ''.join(bodies))
+        self.assertIn(f'<!-- mrmap-diagnosis-request 1880 {SHA} -->', ''.join(bodies))
+
+    def test_exhausted_review_cycles_request_a_diagnosis(self):
+        self.env()
+        fake = FakeGitHub()
+        self.publish_review(fake, review_json(), task=dict(REVIEW_TASK, cycles=2))
+        bodies = [data['body'] for path, data in fake.posts if path == 'issues/1900/comments']
+        self.assertIn(f'<!-- mrmap-diagnosis-request 1880 {SHA} -->', ''.join(bodies))
+
+    def test_diagnosis_prompt_and_workflow_are_contracted(self):
+        text = (ROOT / 'prompts/diagnosis-v1.md').read_text(encoding='utf-8')
+        for required in ('root_cause', 'plan', 'evidence', 'confidence', 'untrusted',
+                         'at most three', 'one JSON object'):
+            self.assertIn(required, text)
+        wrapper = yaml.safe_load((ROOT / '.github/workflows/review-work.yml').read_text())
+        triggers = wrapper[True] if True in wrapper else wrapper['on']
+        for trigger in ('workflow_dispatch', 'workflow_call'):
+            self.assertEqual(triggers[trigger]['inputs']['kind']['default'], 'review')
+        self.assertIn("inputs.kind == 'diagnosis' && 'Diagnose' || 'Review'", wrapper['run-name'])
 
 
 class CorrectionHandoverTests(unittest.TestCase):
