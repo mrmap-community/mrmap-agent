@@ -109,7 +109,7 @@ class StalledReviewSelfHeals(unittest.TestCase):
 
     def test_repeated_findings_pause_request_diagnose_and_answer(self):
         fp = review.fingerprint({**_review_tests.finding(), 'fingerprint': None})
-        gh = _review_tests.FakeGitHub(reviews=[{'id': 501, 'state': 'CHANGES_REQUESTED',
+        gh = _review_tests.FakeGitHub(reviews=[{'id': 501, 'state': 'CHANGES_REQUESTED', 'commit_id': 'c' * 40,
                                   'user': {'login': 'mrmap-review-bot[bot]'},
                                   'submitted_at': '2026-12-18T10:00:00Z',
                                   'body': ('**review**\nMrMap-Review-Commit: ' + 'c' * 40 +
@@ -140,6 +140,7 @@ class StalledReviewSelfHeals(unittest.TestCase):
         # The stalled head now carries the published formal review; like GitHub,
         # the fake shows it as reviewed and the loop stops without a human.
         gh.reviews.append({'id': 502, 'state': 'CHANGES_REQUESTED',
+                           'commit_id': gh.posts_to('pulls/1880/reviews')[-1]['commit_id'],
                            'user': {'login': 'mrmap-review-bot[bot]'},
                            'body': gh.posts_to('pulls/1880/reviews')[-1]['body'],
                            'submitted_at': '2026-12-18T12:00:00Z'})

@@ -71,7 +71,7 @@ def bot_review_body(sha=SHA, verdict='changes', fingerprints=(), cycles=1):
 
 
 def bot_review(sha=SHA, state='CHANGES_REQUESTED', fingerprints=(), review_id=501):
-    return {'id': review_id, 'state': state, 'user': {'login': 'mrmap-review-bot[bot]'},
+    return {'id': review_id, 'state': state, 'commit_id': sha, 'user': {'login': 'mrmap-review-bot[bot]'},
             'body': bot_review_body(sha, 'changes' if state == 'CHANGES_REQUESTED' else 'pass',
                                     fingerprints), 'submitted_at': '2026-12-18T10:00:00Z'}
 
@@ -94,7 +94,8 @@ class FakeGitHub:
     def api(self, path, data=None, missing=False, pages=False, **kwargs):
         if data is not None:
             self.posts.append((path, data))
-            return {'html_url': f'https://github.com/{agent.REPO}/pull/1880#review'}
+            return {'html_url': f'https://github.com/{agent.REPO}/pull/1880#review',
+                    'commit_id': data.get('commit_id')}
         base = path.split('?')[0]
         if base == 'pulls/1880':
             return self.pr
@@ -146,6 +147,18 @@ class CandidateTests(unittest.TestCase):
         fake = FakeGitHub(reviews=[bot_review(sha=SHA)])
         with patch.object(review, 'api', fake.api):
             self.assertIsNone(review.candidate(1880))
+
+    def test_mismatched_or_missing_native_commit_does_not_consume_review_cycle(self):
+        self.env()
+        for commit_id in (SHA2, None):
+            with self.subTest(commit_id=commit_id):
+                record = bot_review(sha=SHA)
+                record['commit_id'] = commit_id
+                fake = FakeGitHub(reviews=[record])
+                with patch.object(review, 'api', fake.api):
+                    task = review.candidate(1880)
+                self.assertEqual(task['sha'], SHA)
+                self.assertEqual(task['cycles'], 0)
 
     def test_new_commit_triggers_a_re_review_with_a_new_candidate(self):
         self.env()
@@ -340,6 +353,7 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(len(posted), 1)
         payload = posted[0]
         self.assertEqual(payload['event'], 'REQUEST_CHANGES')
+        self.assertEqual(payload['commit_id'], SHA)
         self.assertEqual(payload['comments'][0]['path'], 'backend/mrmap/views.py')
         self.assertEqual(payload['comments'][0]['line'], 42)
         self.assertIn('MrMap-Review-Commit: ' + SHA, payload['body'])
@@ -347,6 +361,42 @@ class PublicationTests(unittest.TestCase):
         statuses = fake.posts_to('statuses/' + SHA)
         self.assertEqual(statuses[0]['state'], 'failure')
         self.assertEqual(statuses[0]['context'], 'MrMap Technical Review')
+
+    def test_inline_422_fallback_remains_pinned_to_analyzed_commit(self):
+        self.env()
+
+        class InlineRejected(FakeGitHub):
+            def api(self, path, data=None, **kwargs):
+                if path == 'pulls/1880/reviews' and data and 'comments' in data:
+                    self.posts.append((path, dict(data)))
+                    self.pr = pr_fixture(sha=SHA2)
+                    raise RuntimeError('GitHub API 422 invalid inline position')
+                return super().api(path, data, **kwargs)
+
+        fake = InlineRejected()
+        self.publish(fake, review_json())
+        attempts = fake.posts_to('pulls/1880/reviews')
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual([attempt['commit_id'] for attempt in attempts], [SHA, SHA])
+        self.assertNotIn('comments', attempts[1])
+        self.assertEqual(fake.posts_to('statuses/' + SHA2), [])
+
+    def test_unexpected_native_commit_never_sets_status_or_pauses(self):
+        self.env(AGENT_REVIEW_MAX_CYCLES='1')
+
+        class WrongCommit(FakeGitHub):
+            def api(self, path, data=None, **kwargs):
+                result = super().api(path, data, **kwargs)
+                if path == 'pulls/1880/reviews' and data:
+                    result['commit_id'] = SHA2
+                return result
+
+        fake = WrongCommit()
+        with self.assertRaisesRegex(RuntimeError, 'does not match'):
+            self.publish(fake, review_json())
+        self.assertEqual(len(fake.posts_to('pulls/1880/reviews')), 1)
+        self.assertEqual(fake.posts_to('statuses/' + SHA), [])
+        self.assertEqual(fake.posts_to('issues/1900/labels'), [])
 
     def test_technical_pass_does_not_replace_human_approval(self):
         self.env()
@@ -1010,7 +1060,7 @@ class LifecycleSimulationTests(unittest.TestCase):
             self.assertEqual(first['event'], 'REQUEST_CHANGES')
             self.assertIn('MrMap-Review-Commit: ' + SHA, first['body'])
             # 3. The correction agent takes over the confirmed finding.
-            gh.reviews.append({'id': 501, 'state': 'CHANGES_REQUESTED',
+            gh.reviews.append({'id': 501, 'state': 'CHANGES_REQUESTED', 'commit_id': SHA,
                                'user': {'login': 'mrmap-review-bot[bot]'},
                                'body': first['body'], 'submitted_at': '2026-12-18T10:00:00Z'})
             gh.comments.append({'user': {'login': 'mrmap-review-bot[bot]'}, 'in_reply_to_id': None,
@@ -1032,7 +1082,7 @@ class LifecycleSimulationTests(unittest.TestCase):
             self.assertEqual(second['event'], 'COMMENT')
             self.assertIn('technical review passed', second['body'])
             self.assertIn('MrMap-Review-Commit: ' + SHA2, second['body'])
-            gh.reviews.append({'id': 502, 'state': 'COMMENTED',
+            gh.reviews.append({'id': 502, 'state': 'COMMENTED', 'commit_id': SHA2,
                                'user': {'login': 'mrmap-review-bot[bot]'},
                                'body': second['body'], 'submitted_at': '2026-12-18T11:00:00Z'})
             # 6. No further candidate exists for the reviewed head (loop guard).

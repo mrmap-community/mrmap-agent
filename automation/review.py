@@ -104,7 +104,9 @@ def bot_reviews(pn):
         if (r.get('user') or {}).get('login', '').lower() != review_bot():
             continue
         match = MARKER.search(r.get('body') or '')
-        if match:
+        # A marker is not evidence that GitHub attached the review to that
+        # commit. Never let a mismatched review consume a head's review cycle.
+        if match and r.get('commit_id') == match.group(1):
             marked.append({'id': r['id'], 'sha': match.group(1), 'state': r['state'],
                            'body': r.get('body') or '', 'submitted': r.get('submitted_at') or ''})
     return sorted(marked, key=lambda r: (r['submitted'], r['id']))
@@ -630,7 +632,11 @@ def post_review(task, review, counts, fresh, run_url):
             **{p.lower(): counts[p] for p in PRIORITIES}}
     inline = [f for f in fresh if f['inline']]
     body_findings = [f for f in fresh if not f['inline']]
-    payload = {'event': event, 'body': review_body(task, review, counts, body_findings, meta)}
+    # GitHub defaults to the *latest* head if commit_id is omitted, which
+    # can change between the final fence and this request. Pin both the
+    # inline review and any body-only fallback to the analyzed commit.
+    payload = {'event': event, 'commit_id': task['sha'],
+               'body': review_body(task, review, counts, body_findings, meta)}
     if inline:
         payload['comments'] = [{'path': f['path'], 'line': f['line'], 'body': finding_text(f)}
                                for f in inline]
@@ -643,6 +649,10 @@ def post_review(task, review, counts, fresh, run_url):
         payload.pop('comments')
         payload['body'] = review_body(task, review, counts, fresh, meta)
         record = api(f"pulls/{task['pr']}/reviews", payload)
+    if record.get('commit_id') != task['sha']:
+        # Do not advertise a successful technical status or pause the issue
+        # on the basis of an unexpectedly attached review. Never replay it.
+        raise RuntimeError('Published review commit does not match the analyzed head')
     print('Published review:', record['html_url'])
     # Only blocking findings fail the technical status; advisory notes pass.
     state = 'failure' if review['verdict'] == 'changes' else 'success'
