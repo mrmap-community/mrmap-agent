@@ -252,8 +252,13 @@ def reconcile_failure(n, at):
     pr = open_pr(n)
     if pr is None or not at:
         return None
-    newer = [run for run in head_ci_runs(pr) if (run.get('created_at') or '') > at]
-    return ci_phase(newer) if newer else None
+    runs = head_ci_runs(pr)
+    # A newer run proves the worker record is stale, but is not proof that
+    # every other workflow on the same head succeeded. Reconcile against
+    # the complete latest-per-workflow set, never just the newer subset.
+    if not any((run.get('created_at') or '') > at for run in runs):
+        return None
+    return ci_phase(runs)
 
 
 def ci_phase(runs):
@@ -278,7 +283,8 @@ def review_state(n):
             continue
         body = r.get('body') or ''
         marker = MARKER.search(body)
-        if not marker or marker.group(1) != sha or r.get('state') == 'DISMISSED':
+        if (not marker or marker.group(1) != sha or r.get('commit_id') != sha
+                or r.get('state') == 'DISMISSED'):
             continue
         if r['state'] == 'CHANGES_REQUESTED':
             return 'changes requested'
@@ -291,7 +297,8 @@ def review_state(n):
                 if data.get('sha') == sha:
                     if data.get('verdict') == 'changes':
                         return 'changes requested'
-                    if data.get('verdict') == 'pass':
+                    if (data.get('verdict') == 'pass' and data.get('p0') == 0
+                            and data.get('p1') == 0):
                         return 'ready for human review'
                     # P0/P1 are blockers in review.validate_review; P2/P3
                     # notes belong to the human gate, not a terminal agent state.
@@ -300,7 +307,9 @@ def review_state(n):
                         return 'ready for human review'
             except ValueError:
                 pass
-        return 'technical review passed'
+        # Unknown or inconsistent metadata is not evidence of a successful
+        # technical review and must not enter the human queue.
+        return 'review failed'
     # No current review: a failed technical status explains an interrupted review.
     for s in gh(f'repos/{REPO}/commits/{sha}/statuses?per_page=100'):
         if s.get('context') == STATUS_CONTEXT:
@@ -311,8 +320,10 @@ def review_state(n):
 def apply_review(phase, review_phase):
     """Merge the review verdict into the CI phase without hiding a gate."""
     # A positive review must never hide failed, pending or missing CI.
-    if review_phase == 'ready for human review' and phase != 'review':
-        review_phase = 'technical review passed'
+    if review_phase in {'ready for human review', 'technical review passed'} and phase != 'review':
+        # The project's Ready for human view includes both labels. Keep
+        # positive review evidence out of that view until CI is green.
+        review_phase = None
     if review_phase and phase in ('approved', 'review'):
         phase = review_phase
     return phase, review_phase
@@ -355,15 +366,22 @@ def evidence_phase(n, phase):
     return apply_review(phase, review_phase)
 
 
+def tracked_numbers(tasks, items):
+    # Existing run links keep old tasks discoverable beyond the recent run window.
+    numbers = set(tasks) | {n for n, i in items.items() if (i.get('run') or {}).get('text')}
+    # Recover orphaned display labels; also include approved/paused open issues
+    # without any build run (e.g. adopted PRs awaiting their first review).
+    for label in sorted(DISPLAY_LABELS | RUNNER_LABELS | {APPROVED, PAUSED}):
+        state = 'open' if label in {APPROVED, PAUSED} else 'all'
+        for page in gh(f'repos/{REPO}/issues?state={state}&per_page=100&labels={quote(label)}', paginate=True):
+            numbers.update(i['number'] for i in page if 'pull_request' not in i)
+    return numbers
+
+
 def sync():
     tasks = discover_tasks()
     project, items = project_items()
-    # Existing run links keep old tasks discoverable beyond the recent run window.
-    numbers = set(tasks) | {n for n, i in items.items() if (i.get('run') or {}).get('text')}
-    # Also recover orphaned display labels even if the project update failed.
-    for label in sorted(DISPLAY_LABELS | RUNNER_LABELS):
-        for page in gh(f'repos/{REPO}/issues?state=all&per_page=100&labels={quote(label)}', paginate=True):
-            numbers.update(i['number'] for i in page if 'pull_request' not in i)
+    numbers = tracked_numbers(tasks, items)
     existing = {l['name'] for page in gh(f'repos/{REPO}/labels?per_page=100', paginate=True) for l in page}
     for label in sorted((DISPLAY_LABELS | RUNNER_LABELS) - existing):
         print('Ensure label:', label)

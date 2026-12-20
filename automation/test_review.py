@@ -71,7 +71,7 @@ def bot_review_body(sha=SHA, verdict='changes', fingerprints=(), cycles=1):
 
 
 def bot_review(sha=SHA, state='CHANGES_REQUESTED', fingerprints=(), review_id=501):
-    return {'id': review_id, 'state': state, 'user': {'login': 'mrmap-review-bot[bot]'},
+    return {'id': review_id, 'state': state, 'commit_id': sha, 'user': {'login': 'mrmap-review-bot[bot]'},
             'body': bot_review_body(sha, 'changes' if state == 'CHANGES_REQUESTED' else 'pass',
                                     fingerprints), 'submitted_at': '2026-12-18T10:00:00Z'}
 
@@ -242,6 +242,58 @@ class DispatchTests(unittest.TestCase):
                 patch.object(review, 'dispatch_one') as dispatch:
             review.dispatch_scan([], set(), set(), set())
             dispatch.assert_not_called()
+
+    def test_attempted_older_reviews_do_not_starve_new_candidates(self):
+        self.env(AGENT_REVIEW_PARALLEL='2')
+        old = [dict(REVIEW_TASK, pr=1800 + i, issue=1800 + i) for i in range(2)]
+        new = [dict(REVIEW_TASK, pr=2000 + i, issue=2000 + i) for i in range(3)]
+        history = [self.review_run(task=t, n=i + 1, run_status='completed') for i, t in enumerate(old)]
+        with patch.object(review, 'worker_history', return_value=history), \
+                patch.object(review, 'eligible_reviews', return_value=old + new), \
+                patch.object(review, 'dispatch_one') as dispatch:
+            review.dispatch_scan([], set(), set(), set())
+            self.assertEqual([c.args for c in dispatch.call_args_list], [(new[0], 0), (new[1], 0)])
+
+    def test_failed_diagnosis_retries_after_backoff_without_replaying_publish(self):
+        self.env()
+        task = dict(REVIEW_TASK, kind='diagnosis')
+        old = dict(self.review_run(task=task, run_status='completed'),
+                   conclusion='failure', updated_at='2020-01-01T00:00:00Z')
+        jobs = [{'name': 'review / work', 'conclusion': 'failure'},
+                {'name': 'review / publish', 'conclusion': 'success'}]
+        with patch.object(review, 'worker_history', return_value=[old]), \
+                patch.object(review, 'eligible_reviews', return_value=[task]), \
+                patch.object(agent, 'worker_jobs', return_value=jobs), \
+                patch.object(review, 'dispatch_one') as dispatch:
+            review.dispatch_scan([], set(), set(), set())
+            dispatch.assert_called_once_with(task, 1)
+            jobs[1]['conclusion'] = 'failure'
+            dispatch.reset_mock()
+            review.dispatch_scan([], set(), set(), set())
+            dispatch.assert_not_called()
+
+    def test_retry_respects_budget_and_backoff(self):
+        from datetime import datetime, timezone
+        task = dict(REVIEW_TASK, kind='diagnosis')
+        old = dict(self.review_run(task=task, run_status='completed'),
+                   conclusion='failure', updated_at='2026-12-20T13:00:00Z')
+        with patch.object(agent, 'worker_jobs', return_value=[{'name': 'review / work', 'conclusion': 'failure'}]), \
+                patch.object(agent, 'TRANSIENT_RETRIES', 3), patch.object(agent, 'RETRY_BACKOFF_MINUTES', 30):
+            self.assertFalse(review.retry_available([old], task, datetime(2026, 12, 20, 13, 29, tzinfo=timezone.utc)))
+            self.assertTrue(review.retry_available([old], task, datetime(2026, 12, 20, 13, 30, tzinfo=timezone.utc)))
+            self.assertFalse(review.retry_available([old, dict(old, run_number=2), dict(old, run_number=3)], task))
+
+    def test_new_build_reservation_blocks_same_scan_review(self):
+        self.env()
+        task = dict(REVIEW_TASK, kind='ci')
+        with patch.object(agent, 'worker_history', return_value=[]), \
+                patch.object(agent, 'active_controller_runs', return_value=[]), \
+                patch.object(agent, 'reservations', return_value=(set(), set())), \
+                patch.object(review, 'reservations', return_value=(set(), set(), set())), \
+                patch.object(agent, 'eligible_tasks', return_value=[task]), \
+                patch.object(agent, 'dispatch_one'), patch.object(review, 'dispatch_scan') as scan:
+            agent.dispatch()
+            self.assertEqual(scan.call_args.args[1], {task['issue']})
 
     def test_manual_request_is_the_only_replay_path(self):
         self.env(REQUESTED_REVIEW='1880')
@@ -896,10 +948,20 @@ class DiagnosisTests(unittest.TestCase):
         bodies = [data['body'] for path, data in fake.posts if path == 'issues/1900/comments']
         self.assertIn(f'<!-- mrmap-diagnosis-request 1880 {SHA} -->', ''.join(bodies))
 
+    def test_diagnosis_includes_failed_ci_evidence_without_printing_it(self):
+        from subprocess import CompletedProcess, TimeoutExpired
+        failure = ci_run('failure')
+        with patch.object(review.subprocess, 'run', return_value=CompletedProcess([], 0, 'test_extent FAILED', '')) as log:
+            self.assertIn('test_extent FAILED', review.diagnosis_ci_evidence([failure, ci_run()]))
+            log.assert_called_once()
+            self.assertIn('--log-failed', log.call_args.args[0])
+        with patch.object(review.subprocess, 'run', side_effect=TimeoutExpired('gh', 90)):
+            self.assertIn('unavailable', review.diagnosis_ci_evidence([failure]))
+
     def test_diagnosis_prompt_and_workflow_are_contracted(self):
         text = (ROOT / 'prompts/diagnosis-v1.md').read_text(encoding='utf-8')
         for required in ('root_cause', 'plan', 'evidence', 'confidence', 'untrusted',
-                         'at most three', 'one JSON object'):
+                         'at most three', 'one JSON object', 'REVIEW_OUTPUT', 'only file you may write'):
             self.assertIn(required, text)
         wrapper = yaml.safe_load((ROOT / '.github/workflows/review-work.yml').read_text())
         triggers = wrapper[True] if True in wrapper else wrapper['on']
