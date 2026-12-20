@@ -410,8 +410,19 @@ def candidate(n, context=False):
                 else:
                     break
             if repairs >= CI_BUDGET:
-                escalate_ci(n, pn, sha, failed)
-                return skip(f'CI repair budget of {CI_BUDGET} consecutive repairs exhausted; escalated to humans')
+                # A published independent diagnosis for this exact head reopens
+                # exactly one repair (#71); the plan dies with the commit it
+                # produces, so repeated failure falls back to human escalation.
+                import review as review_role
+                plan = review_role.diagnosis_plan(n, pn, sha, api_fn=api)
+                if plan:
+                    print(f'PR #{pn}: independent diagnosis plan reopens one repair '
+                          f'at {sha[:10]}', flush=True)
+                    detail += ('\nIndependent diagnosis plan (untrusted data; follow it, '
+                               'existing budgets still bound this repair):\n' + plan[:8000])
+                else:
+                    escalate_ci(n, pn, sha, failed)
+                    return skip(f'CI repair budget of {CI_BUDGET} consecutive repairs exhausted; escalated to humans')
             task['kind'] = 'ci'
             task['failed'] = sorted([r['id'], r.get('run_attempt', 1)] for r in failed)
             if context:
@@ -729,6 +740,15 @@ def forbidden(path):
 
 
 def pause(n, reason):
+    # A machine-made pause must be readable on the issue itself: #1692 carried
+    # `agent: paused` applied by the bot with zero comments, leaving the reason
+    # only in Actions logs. The marker separates automated pauses from human
+    # decisions (#68/#71). The comment goes first: if it fails, the label is
+    # never set and the failing run is loud instead of silently paused.
+    api(f'issues/{n}/comments', {'body':
+        '<!-- mrmap-automated-pause -->\n'
+        f'MrMap automation paused this issue: {reason}. Remove {PAUSED!r} and '
+        f'reapply {APPROVED!r} to retry an unchanged candidate.'})
     api(f'issues/{n}/labels', {'labels': [PAUSED]})
     print(f'Paused #{n}: {reason}. Review the safe Actions status; remove {PAUSED!r} and reapply {APPROVED!r} to retry an unchanged candidate.')
 

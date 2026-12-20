@@ -1,5 +1,5 @@
 name: MrMap Review task
-run-name: 'Review PR #${{ inputs.pr }} [${{ inputs.candidate_key }}] issue #${{ inputs.issue }} retry=${{ inputs.retry_of }}'
+run-name: "${{ inputs.kind == 'diagnosis' && 'Diagnose' || 'Review' }} PR #${{ inputs.pr }} [${{ inputs.candidate_key }}] issue #${{ inputs.issue }} retry=${{ inputs.retry_of }}"
 on:
   workflow_dispatch:
     inputs:
@@ -19,6 +19,10 @@ on:
         description: Latest prior review run number for explicit maintainer retry, otherwise zero
         type: string
         default: '0'
+      kind:
+        description: review or diagnosis (independent stalled-cycle analysis, #71)
+        type: string
+        default: 'review'
   workflow_call:
     secrets:
       APP_REVIEW_PRIVATE_KEY:
@@ -36,6 +40,9 @@ on:
       retry_of:
         type: string
         default: '0'
+      kind:
+        type: string
+        default: 'review'
 permissions:
   contents: read
   actions: read

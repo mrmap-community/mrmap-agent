@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import patch
 import agent
+import review
 
 
 class SonarDiagnostics(unittest.TestCase):
@@ -25,12 +26,15 @@ class TaskSelection(unittest.TestCase):
     def setUp(self):
         self.issue = {'state': 'open', 'labels': [{'name': agent.APPROVED}], 'updated_at': 'time', 'title': 'feat: Example', 'body': 'Test'}
         self.blockers, self.children, self.prs, self.commits, self.reviews, self.runs, self.comments = [], [], [], [], [], [], []
+        self.posts = []
         self.linked, self.orphan = 0, None
         self.sha = 'a' * 40
         self.base_sha = 'b' * 40
 
     def api(self, path, *args, **kwargs):
         path = path.split('?')[0]
+        if args:
+            self.posts.append((path, args[0]))
         if path == 'issues/7': return self.issue
         if path == 'issues/7/events': return [{'event': 'labeled', 'label': {'name': agent.APPROVED}, 'actor': {'login': 'maintainer'}}]
         if path == 'collaborators/maintainer/permission': return {'permission': 'write'}
@@ -49,6 +53,8 @@ class TaskSelection(unittest.TestCase):
             if args:
                 self.comments.append(args[0])
             return self.comments
+        if path == 'issues/7/labels':
+            return {'labels': self.issue['labels']}
         raise AssertionError(path)
 
     def candidate(self, ci=False):
@@ -217,6 +223,30 @@ class TaskSelection(unittest.TestCase):
                         + [{'commit': {'message': 'fix: repair\n\nMrMap-CI: ' + x * 40}} for x in 'bcdef'[:2]])
         with patch.object(agent, 'CI_BUDGET', 3):
             self.assertEqual(self.candidate(ci=True)['kind'], 'ci')
+
+    def test_ci_cap_reopens_once_with_a_published_diagnosis_plan(self):
+        # #71: a published diagnosis for the exact head replaces silent
+        # escalation with one further bounded repair; without it the human gate stays closed.
+        self.ci_failure()
+        self.repair_commits(3)
+        plan = '<!-- mrmap-diagnosis 8 ' + 'a' * 40 + ' ' + 'e' * 64 + ' -->\nplan'
+        with patch.object(agent, 'CI_BUDGET', 3), \
+                patch.object(review, 'diagnosis_plan', return_value=plan) as granted:
+            task = self.candidate(ci=True)
+        self.assertEqual(task['kind'], 'ci')
+        self.assertEqual(self.comments, [])
+        granted.assert_called_once()
+
+    def test_pause_leaves_a_visible_marker_comment_on_the_issue(self):
+        # Production case #1692: the bot paused with `agent: paused` and zero
+        # comments. Pauses are now self-documenting and marked as machine-made.
+        with patch.object(agent, 'api', side_effect=self.api):
+            agent.pause(7, 'Preflight or its single repair failed; no validated patch')
+        self.assertEqual(len(self.comments), 1)
+        self.assertIn('<!-- mrmap-automated-pause -->', self.comments[0]['body'])
+        self.assertIn('Preflight or its single repair failed', self.comments[0]['body'])
+        self.assertEqual([path for path, _ in self.posts if path == 'issues/7/labels'],
+                         ['issues/7/labels'])
 
     def adopted_pr(self):
         self.own_pr()

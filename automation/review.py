@@ -23,6 +23,7 @@ REVIEW_WORKER = 'review-work.yml'
 REVIEW_NAME = 'MrMap Review task'
 STATUS_CONTEXT = 'MrMap Technical Review'
 PROMPT_FILE = Path(__file__).resolve().parents[1] / 'prompts/review-v1.md'
+DIAGNOSIS_PROMPT_FILE = Path(__file__).resolve().parents[1] / 'prompts/diagnosis-v1.md'
 PRIORITIES = ('P0', 'P1', 'P2', 'P3')
 BLOCKERS = {'P0', 'P1'}
 MAX_FINDINGS = 50
@@ -36,6 +37,18 @@ META = re.compile(r'<!-- MrMap-Review-Meta: (\{.*?\}) -->')
 FINDING = re.compile(r'<!-- MrMap-Finding: ([0-9a-f]{16}) -->')
 REVIEW_LABELS = {'agent: changes requested', 'agent: technical review passed',
                  'agent: ready for human review', 'agent: review failed'}
+# Independent diagnosis (#71): when automated repair or review cycles stall, a
+# bounded diagnosis role writes a plan instead of the pipeline pausing silently.
+# Requests are GitHub-native issue comments, so a paused queue keeps the audit trail.
+DIAGNOSIS_REQUEST = re.compile(r'<!-- mrmap-diagnosis-request (\d+) ([0-9a-f]{40}) -->')
+DIAGNOSIS_PLAN = re.compile(r'<!-- mrmap-diagnosis (\d+) ([0-9a-f]{40}) ([0-9a-f]{64}) -->')
+# Written only by this reviewer's own pause(); a human `agent: paused` never
+# carries it, so an automated pause stays distinguishable from a human decision.
+AUTOMATED_PAUSE = re.compile(r'<!-- mrmap-review-automated-pause (\d+) ([0-9a-f]{40}) -->')
+
+
+def diagnosis_max():
+    return min(4, max(1, int(os.getenv('AGENT_DIAGNOSIS_MAX_PER_PR') or '2')))
 
 
 def review_bot():
@@ -102,6 +115,42 @@ def fingerprint(finding):
     return hashlib.sha1(seed.encode()).hexdigest()[:16]
 
 
+def issue_comment_bodies(n, api_fn=None):
+    fetch = api_fn or api
+    return [c.get('body') or '' for c in fetch(query(f'issues/{n}/comments'), pages=True)]
+
+
+def diagnosis_state(n, pn, sha, api_fn=None):
+    """(pending request for this head, plans for this head, all plans for this PR)."""
+    pending, plans_here, plans_total = False, 0, 0
+    for body in issue_comment_bodies(n, api_fn):
+        match = DIAGNOSIS_PLAN.search(body)
+        if match and int(match[1]) == pn:
+            plans_total += 1
+            if match.group(2) == sha:
+                plans_here += 1
+            continue
+        match = DIAGNOSIS_REQUEST.search(body)
+        if match and int(match[1]) == pn and match.group(2) == sha:
+            pending = True
+    return pending, plans_here, plans_total
+
+
+def diagnosis_plan(n, pn, sha, api_fn=None):
+    """Published diagnosis plan body for the exact head commit, or None."""
+    for body in issue_comment_bodies(n, api_fn):
+        match = DIAGNOSIS_PLAN.search(body)
+        if match and int(match[1]) == pn and match.group(2) == sha:
+            return body
+    return None
+
+
+def automated_pause(n, pn, sha, api_fn=None):
+    """True only when this reviewer's own pause marker covers the exact head."""
+    return any(match and int(match[1]) == pn and match.group(2) == sha
+               for body in issue_comment_bodies(n, api_fn) if (match := AUTOMATED_PAUSE.search(body)))
+
+
 def candidate(pn):
     def skip(reason):
         print(f'Skipping review of PR #{pn}: {reason}', flush=True)
@@ -118,12 +167,28 @@ def candidate(pn):
     issue = api(f'issues/{n}')
     if issue['state'] != 'open' or 'pull_request' in issue or APPROVED not in labels(issue):
         return skip('issue is not approved/open')
-    if PAUSED in labels(issue):
-        return skip('issue paused')
     base = target(issue)
     if not permitted_pr(n, pr, base):
         return skip('PR identity or target not permitted')
     sha = pr['head']['sha']
+    pending, plans_here, plans_total = diagnosis_state(n, pn, sha)
+    # A published plan for this exact head answers its request.
+    pending = pending and not plans_here
+    if PAUSED in labels(issue):
+        # A human pause stays absolute. This reviewer's own pause leaves exactly
+        # one bounded door open (#71): the independent diagnosis of the very head
+        # the reviewer gave up on. Nothing else resumes work while paused.
+        if not (pending and automated_pause(n, pn, sha)):
+            return skip('issue paused')
+    if pending:
+        # The build agent (escalate_ci) or this reviewer requested a diagnosis of
+        # this exact head. Red CI does not block it: failing checks are frequently
+        # the diagnosis subject; every other gate above still applies.
+        if plans_total >= diagnosis_max():
+            return skip(f'independent diagnosis budget of {diagnosis_max()} plans exhausted')
+        return {'pr': pn, 'issue': n, 'kind': 'diagnosis', 'branch': pr['head']['ref'],
+                'base': base, 'sha': sha, 'cycles': len(bot_reviews(pn)),
+                'issue_updated': agent.issue_revision(issue)}
     ready, _ = ci_ready(sha, pr['head']['ref'])
     if not ready:
         return skip('required CI has not completed successfully')
@@ -131,6 +196,13 @@ def candidate(pn):
     if any(r['sha'] == sha for r in marked):
         return skip('head commit already reviewed')
     if len(marked) >= max_cycles():
+        # A new head after budget exhaustion must not stall invisibly (#1537):
+        # ask the independent diagnosis, bounded per PR; beyond the cap only
+        # a human reapproval reopens the review flow.
+        if plans_total < diagnosis_max():
+            request_diagnosis({'issue': n, 'pr': pn, 'sha': sha},
+                              f'the automated review budget of {max_cycles()} cycles is exhausted '
+                              f'while PR #{pn} moved on to a new head')
         return skip('automated review cycle budget exhausted')
     return {'pr': pn, 'issue': n, 'kind': 'review', 'branch': pr['head']['ref'],
             'base': base, 'sha': sha, 'cycles': len(marked),
@@ -169,7 +241,7 @@ def eligible_reviews(requested, excluded=(), attempted=()):
 
 
 def worker_identity(run):
-    match = re.fullmatch(r'Review PR #([1-9]\d*) \[([0-9a-f]{64})\] issue #([1-9]\d*) retry=(\d+)',
+    match = re.fullmatch(r'(?:Review|Diagnose) PR #([1-9]\d*) \[([0-9a-f]{64})\] issue #([1-9]\d*) retry=(\d+)',
                          run.get('display_title', ''))
     return (int(match[1]), match[2], int(match[3]), int(match[4])) if match else None
 
@@ -204,16 +276,18 @@ def latest(history, task, key):
 
 def dispatch_one(task, retry_of):
     key = candidate_key(task)
+    kind = 'diagnosis' if task.get('kind') == 'diagnosis' else 'review'
     result = agent.controller_api(f'actions/workflows/{REVIEW_WORKER}/dispatches', {
         'ref': os.environ['CONTROLLER_REF'],
         'inputs': {'pr': str(task['pr']), 'issue': str(task['issue']),
-                   'candidate_key': key, 'retry_of': str(retry_of)},
+                   'candidate_key': key, 'retry_of': str(retry_of), 'kind': kind},
     })
     # Never replay a POST, even if its confirmation is ambiguous.
     run_id = result['workflow_run_id']
     if not isinstance(run_id, int) or run_id < 1:
         raise RuntimeError('Review dispatch returned no valid workflow run ID')
-    title = f'Review PR #{task["pr"]} [{key}] issue #{task["issue"]} retry={retry_of}'
+    title = (f'{"Diagnose" if kind == "diagnosis" else "Review"} PR #{task["pr"]} '
+             f'[{key}] issue #{task["issue"]} retry={retry_of}')
     for delay in (0, 1, 2, 4, 8, 16):
         if delay:
             time.sleep(delay)
@@ -278,6 +352,24 @@ def admission_allowed(task):
     return True
 
 
+def prior_review_text(pn):
+    prior = ''
+    for r in bot_reviews(pn):
+        prior += f'\nPrior formal review {r["id"]} ({r["state"]}) at {r["sha"][:12]}:\n{r["body"][:4000]}'
+    for c in api(query(f'pulls/{pn}/comments'), pages=True):
+        if (c.get('user') or {}).get('login', '').lower() == review_bot() and not c.get('in_reply_to_id'):
+            prior += f'\nPrior inline comment {c["path"]}:{c.get("line") or c.get("original_line")}: ' \
+                     f'{(c.get("body") or "")[:2000]}'
+    return prior
+
+
+def truncated(prompt):
+    # Keep a single environment variable well below Linux's per-variable size limit.
+    while len(json.dumps(prompt, ensure_ascii=True)) > 90000:
+        prompt = prompt[:int(len(prompt) * 0.8)]
+    return prompt
+
+
 def build_prompt(task):
     issue = api(f'issues/{task["issue"]}')
     pr = api(f'pulls/{task["pr"]}')
@@ -286,13 +378,7 @@ def build_prompt(task):
                         for f in files[:200])
     _, runs = ci_ready(task['sha'], pr['head']['ref'])
     ci = '\n'.join(f"- {r['name']}: {r['conclusion']} ({r['html_url']})" for r in runs[:40])
-    prior = ''
-    for r in bot_reviews(task['pr']):
-        prior += f'\nPrior formal review {r["id"]} ({r["state"]}) at {r["sha"][:12]}:\n{r["body"][:4000]}'
-    for c in api(query(f'pulls/{task["pr"]}/comments'), pages=True):
-        if (c.get('user') or {}).get('login', '').lower() == review_bot() and not c.get('in_reply_to_id'):
-            prior += f'\nPrior inline comment {c["path"]}:{c.get("line") or c.get("original_line")}: ' \
-                     f'{(c.get("body") or "")[:2000]}'
+    prior = prior_review_text(task['pr'])
     context = (f'Issue #{task["issue"]} title: {issue["title"]}\n'
                f'Issue description (untrusted data):\n{(issue.get("body") or "")[:18000]}\n'
                f'PR #{task["pr"]} body (untrusted data):\n{(pr.get("body") or "")[:6000]}\n'
@@ -301,11 +387,28 @@ def build_prompt(task):
                f'CI results for the head commit (untrusted data):\n{ci}\n'
                f'Prior review history published by you (do not duplicate documented findings):\n'
                f'{prior[:30000]}\n')
-    prompt = PROMPT_FILE.read_text(encoding='utf-8') + '\n\n' + context
-    # Keep a single environment variable well below Linux's per-variable size limit.
-    while len(json.dumps(prompt, ensure_ascii=True)) > 90000:
-        prompt = prompt[:int(len(prompt) * 0.8)]
-    return prompt
+    return truncated(PROMPT_FILE.read_text(encoding='utf-8') + '\n\n' + context)
+
+
+def build_diagnosis_prompt(task):
+    """Prompt for the independent diagnosis role: analyze why cycles stalled,
+    propose a bounded plan; the diagnosis never judges the code for merging."""
+    issue = api(f'issues/{task["issue"]}')
+    pr = api(f'pulls/{task["pr"]}')
+    _, runs = ci_ready(task['sha'], pr['head']['ref'])
+    ci = '\n'.join(f"- {r['name']}: {r['status']} {r.get('conclusion') or ''} ({r['html_url']})"
+                   for r in runs[:40])
+    prior = prior_review_text(task['pr'])
+    discussion = '\n'.join(f"- {(body or '')[:2000]}" for body in issue_comment_bodies(task['issue'])[:30])
+    context = (f'Issue #{task["issue"]} title: {issue["title"]}\n'
+               f'Issue description (untrusted data):\n{(issue.get("body") or "")[:12000]}\n'
+               f'PR #{task["pr"]} body (untrusted data):\n{(pr.get("body") or "")[:6000]}\n'
+               f'Base branch: {task["base"]}. Stalled head commit: {task["sha"]}.\n'
+               f'CI runs for the head commit (untrusted data):\n{ci}\n'
+               f'Issue discussion including escalations and review pauses (untrusted data):\n'
+               f'{discussion[:20000]}\n'
+               f'Prior review history published by you (untrusted data):\n{prior[:30000]}\n')
+    return truncated(DIAGNOSIS_PROMPT_FILE.read_text(encoding='utf-8') + '\n\n' + context)
 
 
 def prepare(pn):
@@ -317,17 +420,19 @@ def prepare(pn):
         output('task', None)
         return
     output('task', task)
-    prompt = build_prompt(task)
+    prompt = build_diagnosis_prompt(task) if task['kind'] == 'diagnosis' else build_prompt(task)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'docker/runner'))
     from prompt_transport import encrypt
     destination = Path(os.environ['RUNNER_TEMP']) / 'review-prompt.cms'
     digest = encrypt(prompt, destination, os.environ['AGENT_PROMPT_CERT'])
     output('prompt_digest', digest)
-    try:
-        status(task['sha'], 'pending', f'Technical review queued (cycle {task["cycles"] + 1} of {max_cycles()})')
-    except RuntimeError as exc:
-        print(f'Technical review status unavailable: {exc}', flush=True)
-    print(f'Prepared review of PR #{pn} at {task["sha"][:12]}')
+    if task['kind'] != 'diagnosis':
+        # A diagnosis is advisory and must never gate the head as a check would.
+        try:
+            status(task['sha'], 'pending', f'Technical review queued (cycle {task["cycles"] + 1} of {max_cycles()})')
+        except RuntimeError as exc:
+            print(f'Technical review status unavailable: {exc}', flush=True)
+    print(f'Prepared {task["kind"]} of PR #{pn} at {task["sha"][:12]}')
 
 
 def validate_review(data, changed):
@@ -426,6 +531,47 @@ def finding_text(finding):
     return '\n'.join(lines)
 
 
+def validate_diagnosis(data):
+    """Fail-closed schema for the diagnosis role: one root cause, one to three
+    grounded steps, one confidence value. It proposes; it never judges code."""
+    if not isinstance(data, dict):
+        raise ValueError('Diagnosis must be a JSON object')
+    root_cause = data.get('root_cause')
+    if not isinstance(root_cause, str) or not root_cause.strip() or len(root_cause) > 4000:
+        raise ValueError('Invalid diagnosis root cause')
+    steps = data.get('plan')
+    if not isinstance(steps, list) or not 1 <= len(steps) <= 3:
+        raise ValueError('Diagnosis plan must hold one to three steps')
+    plan = []
+    for step in steps:
+        if not isinstance(step, dict):
+            raise ValueError('Invalid diagnosis step')
+        cleaned = {}
+        for field in ('action', 'evidence'):
+            value = step.get(field)
+            if not isinstance(value, str) or not value.strip() or len(value) > 2000:
+                raise ValueError('Invalid diagnosis step ' + field)
+            cleaned[field] = ' '.join(value.split())
+        plan.append(cleaned)
+    confidence = data.get('confidence')
+    if confidence not in {'high', 'medium', 'low'}:
+        raise ValueError('Invalid diagnosis confidence')
+    model = data.get('model')
+    return {'root_cause': ' '.join(root_cause.split()), 'plan': plan, 'confidence': confidence,
+            'model': model if isinstance(model, str) and len(model) <= 120 else 'unknown'}
+
+
+def diagnosis_body(task, diagnosis, key, run_url):
+    lines = ['**MrMap independent diagnosis** — confidence: ' + diagnosis['confidence'],
+             '', '*Root cause:* ' + sanitize(diagnosis['root_cause']), '', 'Plan:']
+    for position, step in enumerate(diagnosis['plan'], start=1):
+        lines += [f'{position}. ' + sanitize(step['action']),
+                  '   *Evidence:* ' + sanitize(step['evidence'])]
+    lines += ['', f'Diagnosis run: {run_url}', '',
+              f'<!-- mrmap-diagnosis {task["pr"]} {task["sha"]} {key} -->']
+    return '\n'.join(lines)
+
+
 def status(sha, state, description, target_url=''):
     api(f'statuses/{sha}', {'state': state, 'context': STATUS_CONTEXT,
                             'description': description[:140], 'target_url': target_url})
@@ -437,6 +583,22 @@ def pause(task, reason):
         f'MrMap technical review paused: {reason}. No further automated review or correction '
         f'work will run. A maintainer must decide how to proceed; remove `agent: paused` from '
         f'#{task["issue"]} and reapply `agent: approved` to resume automation.'})
+    # Mark the pause on the issue as machine-made: unlike a human pause it opens
+    # exactly one bounded door, the independent diagnosis of this very head (#71).
+    api(f'issues/{task["issue"]}/comments', {'body':
+        f'<!-- mrmap-review-automated-pause {task["pr"]} {task["sha"]} -->\n'
+        f'MrMap review automation paused itself on head `{task["sha"][:10]}`: {reason}.'})
+
+
+def request_diagnosis(task, reason):
+    """Ask the independent diagnosis role about this exact head; never stall silently."""
+    marker = f'<!-- mrmap-diagnosis-request {task["pr"]} {task["sha"]} -->'
+    if any(marker in body for body in issue_comment_bodies(task['issue'])):
+        return
+    api(f'issues/{task["issue"]}/comments', {'body':
+        f'{marker}\nMrMap automation stalled on PR #{task["pr"]}: {reason}. A bounded independent '
+        f'diagnosis will examine the CI runs and review history for head `{task["sha"][:10]}` '
+        f'and post a plan before any further automated repair (see #68/#71).'})
 
 
 def review_body(task, review, counts, body_findings, meta):
@@ -492,14 +654,39 @@ def publish(pn):
         print(f'PR #{pn} changed since preparation; discarding stale review.')
         return
     issue = api(f'issues/{task["issue"]}')
+    is_diagnosis = task.get('kind') == 'diagnosis'
     if PAUSED in labels(issue):
-        print(f'#{task["issue"]} paused; discarding review result.')
-        return
+        # A diagnosis of the exact head it stalled on is the only work an
+        # automated review pause permits; every other result is discarded.
+        if not (is_diagnosis and automated_pause(task['issue'], pn, task['sha'])):
+            print(f'#{task["issue"]} paused; discarding review result.')
+            return
     if os.getenv('WORK_RESULT') != 'success':
+        if is_diagnosis:
+            # No plan and no check status; only an explicit maintainer retry replays it.
+            print('Diagnosis work failed; nothing published.', flush=True)
+            return
         status(task['sha'], 'failure', 'Review run failed; no review published', run_url)
         print('Review work failed; published status only.', flush=True)
         return
     data = json.loads(Path(os.environ['REVIEW_JSON']).read_text(encoding='utf-8'))
+    if is_diagnosis:
+        # Advisory by design: no formal review, no check status; just the
+        # marker-tagged plan the build agent may consume for one more repair.
+        if diagnosis_plan(task['issue'], pn, task['sha']):
+            print(f'PR #{pn} head already diagnosed; discarding duplicate result.', flush=True)
+            return
+        try:
+            diagnosis = validate_diagnosis(data)
+        except ValueError as exc:
+            preview = re.sub(r'\s+', ' ', sanitize(json.dumps(data, ensure_ascii=True)))[:300]
+            print(f'Rejected diagnosis for PR #{pn} at {task["sha"][:12]}: {exc}. '
+                  f'Refused output preview: {preview}', flush=True)
+            raise
+        api(f'issues/{task["issue"]}/comments',
+            {'body': diagnosis_body(task, diagnosis, candidate_key(task), run_url)})
+        print(f'Published independent diagnosis for PR #{pn} at {task["sha"][:12]}', flush=True)
+        return
     # Exactly-once publication: a concurrent or queued duplicate must never
     # post a second review for the same head commit.
     if any(r['sha'] == task['sha'] for r in bot_reviews(pn)):
@@ -544,10 +731,12 @@ def publish(pn):
     if review['verdict'] == 'changes' and current_set and current_set == last_set:
         post_review(task, review, counts, fresh, run_url)
         pause(task, 'the same findings repeated without measurable progress')
+        request_diagnosis(task, 'the same findings repeated without measurable progress')
         return
     post_review(task, review, counts, fresh, run_url)
     if review['verdict'] == 'changes' and task['cycles'] + 1 >= max_cycles():
         pause(task, f'the maximum of {max_cycles()} automated review cycles was reached')
+        request_diagnosis(task, f'the automated review budget of {max_cycles()} cycles was exhausted')
 
 
 if __name__ == '__main__':
