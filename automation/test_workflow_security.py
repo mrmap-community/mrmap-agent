@@ -26,6 +26,23 @@ class WorkflowSecurity(unittest.TestCase):
                     if step.get('uses', '').startswith('actions/'):
                         self.assertRegex(step['uses'], r'@[0-9a-f]{40}$')
 
+    def test_controller_can_post_its_promised_human_handoff(self):
+        # Production verification of #68 caught this: escalation, diagnosis-request
+        # and pause comments plus labels are written by the discovery step with the
+        # same app token it reads with. With read-only issue scopes every one of
+        # those POSTs 403s silently and stalled work becomes invisible to humans
+        # again - the exact failure these markers exist to prevent. Only trusted
+        # controller code runs here; model-executing steps keep read-only scopes
+        # and the reviewer plane publishes solely through its write-scoped step.
+        workflows = ROOT / '.github/workflows'
+        discover = yaml.safe_load((workflows / 'agent.yml').read_text())
+        token = next(s['with'] for s in discover['jobs']['discover']['steps']
+                     if str(s.get('uses', '')).startswith('actions/create-github-app-token'))
+        self.assertEqual(token['permission-issues'], 'write')
+        self.assertEqual(token['permission-contents'], 'read')
+        self.assertEqual(token['permission-pull-requests'], 'read')
+        self.assertEqual(token['permission-actions'], 'read')
+
     def test_reusable_task_only_maps_the_protected_environment_secret(self):
         workflows = ROOT / '.github/workflows'
         wrapper = yaml.safe_load((workflows / 'agent-work.yml').read_text())

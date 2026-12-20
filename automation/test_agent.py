@@ -744,19 +744,27 @@ class RecoveryWiring(unittest.TestCase):
 
         for err, data, retries in ((error(403, '1'), None, True),
                                    (error(403), None, False),
-                                   (error(502), {'x': 1}, False)):
+                                   (error(502), {'x': 1}, False),
+                                   # Marker-guarded writes opt in and survive a
+                                   # transient answer that advertises Retry-After.
+                                   (error(403, '1'), {'body': 'x'}, 'opt-in'),
+                                   (error(403), {'body': 'x'}, 'opt-in-denied')):
             with self.subTest(code=err.code, write=data is not None):
                 responses = [err] + [response() for _ in range(3)]
                 with patch.dict(os.environ, {'GH_TOKEN': 'test'}), \
                         patch.object(agent, 'urlopen', side_effect=responses) as open_, \
                         patch.object(agent.time, 'sleep'), \
                         patch.object(agent.json, 'load', return_value=[]):
-                    if retries:
+                    if retries is True:
                         self.assertEqual(agent.api('issues/7'), [])
+                    elif retries == 'opt-in':
+                        self.assertEqual(agent.api('issues/7', data=data, retries=2), [])
                     else:
                         with self.assertRaises(RuntimeError):
-                            agent.api('issues/7', data=data)
-                self.assertEqual(open_.call_count, 2 if retries else 1)
+                            agent.api('issues/7', data=data,
+                                      retries=2 if retries == 'opt-in-denied' else 0)
+                self.assertEqual(open_.call_count,
+                                 2 if retries in (True, 'opt-in') else 1)
 
 
 if __name__ == '__main__':

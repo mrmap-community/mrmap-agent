@@ -81,7 +81,8 @@ def permitted_pr(n, pr, base):
     return pr['user']['login'] == BOT
 
 
-def api(path, data=None, missing=False, pages=False, *, token=None, version='2022-11-28'):
+def api(path, data=None, missing=False, pages=False, *, token=None, version='2022-11-28',
+        retries=0):
     url = API + (path if path.startswith('/') else f'/repos/{REPO}/{path}')
     result = []
     attempts = 0
@@ -104,6 +105,15 @@ def api(path, data=None, missing=False, pages=False, *, token=None, version='202
                     and not (exc.code == 403 and not exc.headers.get('Retry-After'))):
                 attempts += 1
                 time.sleep(min(float(exc.headers.get('Retry-After') or 1), 30))
+                continue
+            # Marker-guarded writes (escalations, diagnosis requests, pauses) are safe
+            # to repeat: a dropped comment would silence the human handoff (#68
+            # verification). Only transient answers that advertise Retry-After retry;
+            # a permission 403 stays a loud error instead of vanishing work.
+            if (data is not None and retries > 0 and exc.code in RETRYABLE_READ
+                    and exc.headers.get('Retry-After')):
+                retries -= 1
+                time.sleep(min(float(exc.headers['Retry-After'] or 1), 30))
                 continue
             raise RuntimeError(f'GitHub API {exc.code}: {path}') from None
         attempts = 0
@@ -655,7 +665,7 @@ def escalate_transient(n, identity, history):
             f'(backoff {RETRY_BACKOFF_MINUTES} minutes per attempt).\n\n{links}\n\n'
             'Any change to the candidate restarts recovery automatically; no re-approval is '
             f'required for a new generation. Add {PAUSED!r} to stop all automatic attempts.')
-    api(f'issues/{n}/comments', {'body': body})
+    api(f'issues/{n}/comments', {'body': body}, retries=2)
 
 
 def controller_api(path, data=None, *, pages=False):
@@ -895,7 +905,7 @@ def pause(n, reason):
     api(f'issues/{n}/comments', {'body':
         '<!-- mrmap-automated-pause -->\n'
         f'MrMap automation paused this issue: {reason}. Remove {PAUSED!r} and '
-        f'reapply {APPROVED!r} to retry an unchanged candidate.'})
+        f'reapply {APPROVED!r} to retry an unchanged candidate.'}, retries=2)
     api(f'issues/{n}/labels', {'labels': [PAUSED]})
     print(f'Paused #{n}: {reason}. Review the safe Actions status; remove {PAUSED!r} and reapply {APPROVED!r} to retry an unchanged candidate.')
 
@@ -914,7 +924,7 @@ def escalate_ci(n, pn, sha, failed):
             'Independent diagnosis has been requested for this head; a bounded separate '
             'review will compare the current findings and CI logs before any further '
             'automatic repair (see #68/#71).')
-    api(f'issues/{n}/comments', {'body': body})
+    api(f'issues/{n}/comments', {'body': body}, retries=2)
 
 
 def scan_for_publication(patch, base_sha):
