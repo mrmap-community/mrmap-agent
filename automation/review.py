@@ -165,8 +165,10 @@ def candidate(pn):
     if not n:
         return skip('no linked issue')
     issue = api(f'issues/{n}')
-    if issue['state'] != 'open' or 'pull_request' in issue or APPROVED not in labels(issue):
+    if issue['state'] != 'open' or 'pull_request' in issue:
         return skip('issue is not approved/open')
+    labels_here = labels(issue)
+    paused = PAUSED in labels_here
     base = target(issue)
     if not permitted_pr(n, pr, base):
         return skip('PR identity or target not permitted')
@@ -174,12 +176,16 @@ def candidate(pn):
     pending, plans_here, plans_total = diagnosis_state(n, pn, sha)
     # A published plan for this exact head answers its request.
     pending = pending and not plans_here
-    if PAUSED in labels(issue):
+    if paused:
         # A human pause stays absolute. This reviewer's own pause leaves exactly
         # one bounded door open (#71): the independent diagnosis of the very head
-        # the reviewer gave up on. Nothing else resumes work while paused.
+        # the reviewer gave up on. Nothing else resumes work while paused — and
+        # only the reviewer itself can ever write that marker, so the door can
+        # never be forged by an unrelated comment.
         if not (pending and automated_pause(n, pn, sha)):
             return skip('issue paused')
+    elif APPROVED not in labels_here:
+        return skip('issue is not approved/open')
     if pending:
         # The build agent (escalate_ci) or this reviewer requested a diagnosis of
         # this exact head. Red CI does not block it: failing checks are frequently
