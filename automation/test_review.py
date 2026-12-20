@@ -684,6 +684,21 @@ class DiagnosisTests(unittest.TestCase):
         task, _ = self.candidate(issue=paused, issue_comments=[automated_pause_comment()])
         self.assertIsNone(task)
 
+    def test_automated_pause_survives_the_label_post_dropping_approved(self):
+        # agent.pause replaces the label set with `agent: paused`; the diagnosis
+        # door must still open, because the reviewer could only ever pause an
+        # approved issue and the marker proves who paused it.
+        self.env()
+        paused = issue_fixture(labels=('agent: paused',))
+        task, _ = self.candidate(issue=paused, runs=[ci_run('failure')],
+                                 issue_comments=[automated_pause_comment(),
+                                                 diagnosis_request_comment()])
+        self.assertEqual(task['kind'], 'diagnosis')
+        # A plain unapproved, unpaused issue is still rejected.
+        task, _ = self.candidate(issue=issue_fixture(labels=()),
+                                 issue_comments=[diagnosis_request_comment()])
+        self.assertIsNone(task)
+
     def test_published_plan_answers_the_request(self):
         self.env()
         task, _ = self.candidate(issue_comments=[diagnosis_request_comment(),
