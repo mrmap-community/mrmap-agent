@@ -1,6 +1,6 @@
 import unittest
-from status import phase_of, task_groups, ci_phase, OPTIONS
-from agent import DISPLAY_LABELS, issue_revision
+from status import phase_of, task_groups, ci_phase, apply_review, OPTIONS
+from agent import APPROVED, DISPLAY_LABELS, PAUSED, REPO, issue_revision
 
 
 class StatusTests(unittest.TestCase):
@@ -132,3 +132,84 @@ class StatusTests(unittest.TestCase):
                 with patch('status.gh', return_value=[pr]), patch('status.permitted_pr', return_value=True), patch(
                         'status.review_bot', return_value='review-bot'), patch('status.rest_pages', return_value=[review]):
                     self.assertEqual(review_state(1281), expected)
+
+
+class ReconcileFailureTests(unittest.TestCase):
+    """#69: a stale task failure must not mask newer PR evidence."""
+
+    HEAD = 'a' * 40
+    FAILED_AT = '2026-12-18T10:00:00Z'
+
+    def setUp(self):
+        self.pr = {'number': 2000, 'state': 'open',
+                   'head': {'sha': self.HEAD, 'ref': 'agent/issue-1281',
+                            'repo': {'full_name': REPO}},
+                   'base': {'ref': 'develop'}, 'user': {'login': 'mrmap-agent-bot'}}
+        self.ci_ok = {'id': 9, 'workflow_id': 1, 'event': 'pull_request',
+                      'status': 'completed', 'conclusion': 'success',
+                      'created_at': '2026-12-18T12:00:00Z'}
+        self.task = ('failed', '', 'run-link', False, self.FAILED_AT)
+
+    def resolve(self, task=None, state='open', labels=(APPROVED,), review=None,
+                runs=(), prs=None, permitted=True):
+        from unittest.mock import patch
+        from status import resolve_phase
+        with patch('status.gh', return_value=prs if prs is not None else [dict(self.pr)]), \
+                patch('status.permitted_pr', return_value=permitted), \
+                patch('status.pages', return_value=[dict(self.ci_ok)] if runs == () else list(runs)), \
+                patch('status.review_state', return_value=review):
+            return resolve_phase(1281, task or self.task, state, set(labels))
+
+    def test_stale_failure_with_newer_green_head(self):
+        self.assertEqual(self.resolve(), ('review', None))
+
+    def test_failure_on_current_head_stands(self):
+        stale_ci = dict(self.ci_ok, created_at='2026-12-18T09:00:00Z')
+        self.assertEqual(self.resolve(runs=[stale_ci]), ('failed', None))
+
+    def test_failure_without_pr_stands(self):
+        self.assertEqual(self.resolve(prs=[]), ('failed', None))
+
+    def test_stale_failure_pending_ci_never_ready(self):
+        pending = dict(self.ci_ok, status='in_progress', conclusion=None)
+        phase, review = self.resolve(runs=[pending], review='ready for human review')
+        self.assertEqual(phase, 'awaiting CI')
+        self.assertEqual(review, 'technical review passed')
+
+    def test_stale_failure_failed_ci_shows_ci_failure(self):
+        red = dict(self.ci_ok, conclusion='failure')
+        self.assertEqual(self.resolve(runs=[red]), ('ci failed', None))
+
+    def test_current_blocking_review_not_masked(self):
+        self.assertEqual(self.resolve(review='changes requested'),
+                         ('changes requested', 'changes requested'))
+
+    def test_draft_pr_never_ready(self):
+        self.assertEqual(self.resolve(prs=[dict(self.pr, draft=True)]), ('failed', None))
+
+    def test_invalid_identity_never_ready(self):
+        self.assertEqual(self.resolve(permitted=False), ('failed', None))
+
+    def test_failure_without_recorded_time_stands(self):
+        self.assertEqual(self.resolve(task=('failed', '', 'run-link', False, '')),
+                         ('failed', None))
+
+    def test_closed_issue_is_done_despite_failure(self):
+        self.assertEqual(self.resolve(state='closed'), ('done', None))
+
+    def test_explicit_human_pause_preserved(self):
+        self.assertEqual(self.resolve(labels=(APPROVED, PAUSED)), ('paused', None))
+
+    def test_active_task_phase_shown_without_evidence_queries(self):
+        task = ('working', 'mrmap-runner-02', 'run-link', True, '')
+        self.assertEqual(self.resolve(task=task), ('working', None))
+
+    def test_unapproved_issue_never_takes_agent_phase(self):
+        self.assertEqual(self.resolve(labels=()), ('unapproved', None))
+
+    def test_apply_review_keeps_ci_gate_authoritative(self):
+        self.assertEqual(apply_review('awaiting CI', 'ready for human review'),
+                         ('awaiting CI', 'technical review passed'))
+        self.assertEqual(apply_review('ci failed', 'changes requested'),
+                         ('ci failed', 'changes requested'))
+        self.assertEqual(apply_review('approved', None), ('approved', None))
