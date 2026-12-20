@@ -13,6 +13,7 @@ import re
 import sys
 import subprocess
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -326,12 +327,56 @@ def dispatch_scan(active_runs, blocked, active_prs, attempted):
         previous = latest(history, task, candidate_key(task))
         dispatch_one(task, previous['run_number'] if previous else 0)
         return
-    for task in [t for t in tasks if (t['pr'], candidate_key(t)) not in attempted][:free]:
-        # Automatic scans never replay a candidate that already has a run;
-        # only an explicit maintainer review request (above) may retry one.
-        if latest(history, task, candidate_key(task)):
+    # Apply history and retry eligibility before consuming a slot. Otherwise
+    # the oldest failed candidates permanently hide all newer candidates.
+    for task in tasks:
+        if not free:
+            break
+        key = candidate_key(task)
+        if task['pr'] in active_prs or task['issue'] in blocked or (task['pr'], key) in attempted:
             continue
-        dispatch_one(task, 0)
+        previous = latest(history, task, key)
+        if previous and not retry_available(history, task):
+            continue
+        dispatch_one(task, previous['run_number'] if previous else 0)
+        free -= 1
+        active_prs.add(task['pr'])
+        blocked.add(task['issue'])
+
+
+def retry_available(history, task, now=None):
+    """Retry only failed pre-publication attempts, with the build recovery cap.
+
+    A successful/skipped run or any ambiguous publication failure remains a
+    hard stop for the same candidate. The original admission and exact-head
+    publication checks still apply to every retry.
+    """
+    identity = (task['pr'], candidate_key(task), task['issue'])
+    attempts = sorted((r for r in history if (worker_identity(r) or ())[:3] == identity),
+                      key=lambda r: r['run_number'])
+    if not attempts or len(attempts) >= agent.TRANSIENT_RETRIES:
+        if attempts:
+            print(f'PR #{task["pr"]}: review/diagnosis attempt budget exhausted; '
+                  f'last run {attempts[-1]["id"]}', flush=True)
+        return False
+    last = attempts[-1]
+    if last.get('status') != 'completed' or last.get('conclusion') not in {'failure', 'timed_out', 'cancelled'}:
+        return False
+    jobs = agent.worker_jobs(last['id'])
+    if not jobs:
+        return False
+    failed = [j for j in jobs if j.get('conclusion') not in agent.SUCCESSFUL]
+    # The publish job is always run for failed work, but must have succeeded
+    # (or been skipped). Do not replay an uncertain write.
+    if not failed or any(j.get('name') not in {'review / prepare', 'review / work'}
+                         for j in failed):
+        return False
+    try:
+        done = datetime.strptime(last['updated_at'], '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+    except (KeyError, TypeError, ValueError):
+        return False
+    now = now or datetime.now(timezone.utc)
+    return (now - done).total_seconds() >= agent.RETRY_BACKOFF_MINUTES * len(attempts) * 60
 
 
 def admission_allowed(task):

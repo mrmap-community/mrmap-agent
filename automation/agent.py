@@ -789,6 +789,7 @@ def dispatch():
             # fence. A duplicate dispatch cannot consume the same generation twice.
             previous = latest_attempt(history, (task['issue'], candidate_key(task)))
             dispatch_one(task, previous['run_number'] if previous else 0)
+            active.add(task['issue'])
     # The additive reviewer role is dispatched last and never delays build admission.
     # A reviewer-side outage must not block build dispatch; the 15-minute catch-up
     # cron retries the review scan. Reservations above stay fail-closed by design.
