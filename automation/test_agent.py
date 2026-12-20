@@ -52,7 +52,7 @@ class TaskSelection(unittest.TestCase):
         if path == 'actions/runs': return self.runs
         if path == 'issues/7/comments':
             if args:
-                self.comments.append(args[0])
+                self.comments.append({**args[0], 'user': {'login': agent.BOT}})
             return self.comments
         if path == 'issues/7/labels':
             return {'labels': self.issue['labels']}

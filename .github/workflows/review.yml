@@ -82,6 +82,7 @@ jobs:
           AGENT_PROMPT_CERT: ${{ vars.AGENT_PROMPT_CERT }}
           AGENT_REVIEW_BOT_LOGIN: ${{ vars.AGENT_REVIEW_BOT_LOGIN }}
           AGENT_REVIEW_MAX_CYCLES: ${{ vars.AGENT_REVIEW_MAX_CYCLES }}
+          AGENT_DIAGNOSIS_MAX_PER_PR: ${{ vars.AGENT_DIAGNOSIS_MAX_PER_PR }}
           AGENT_REVIEW_APPROVE: ${{ vars.AGENT_REVIEW_APPROVE }}
         run: python3 automation/review.py prepare "$PR"
       - name: Scan encrypted prompt envelope
@@ -247,19 +248,30 @@ jobs:
           echo "::$marker::"
           echo "OpenCode exit code: $status"
           # Only normally completed reviews may proceed to publication.
-          if ((status != 0)); then exit "$status"; fi
+          if ((status == 124 || status == 137)); then exit 69; fi
+          if ((status != 0)); then exit 70; fi
           # The reviewer must not modify the checkout; only the JSON result is consumed.
-          test "$(git rev-parse HEAD)" = "$sha"
-          test -z "$(git status --porcelain)"
-          test -s "$REVIEW_OUTPUT"
-          test "$(stat -c %s "$REVIEW_OUTPUT")" -le 200000
-          jq -e 'type == "object"' "$REVIEW_OUTPUT" >/dev/null
+          test "$(git rev-parse HEAD)" = "$sha" || exit 71
+          test -z "$(git status --porcelain)" || exit 72
+          test -s "$REVIEW_OUTPUT" || exit 73
+          test "$(stat -c %s "$REVIEW_OUTPUT")" -le 200000 || exit 74
+          jq -e 'type == "object"' "$REVIEW_OUTPUT" >/dev/null || exit 75
           jq --arg model "$AGENT_MODEL" '. + {model: $model}' "$REVIEW_OUTPUT" > "$work/review.json"
           mv "$work/review.json" "$REVIEW_OUTPUT"
           ) > "$phase_log" 2>&1
           phase_status=$?
           rm -f -- "$phase_log"
           printf "Phase review-1: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          # Only fixed controller-generated messages cross the log boundary.
+          case "$phase_status" in
+            69) echo 'Review worker: model timed out or was killed.' ;;
+            70) echo 'Review worker: model exited unsuccessfully.' ;;
+            71) echo 'Review worker: checkout HEAD changed.' ;;
+            72) echo 'Review worker: checkout was modified.' ;;
+            73) echo 'Review worker: result file missing or empty.' ;;
+            74) echo 'Review worker: result file exceeds size limit.' ;;
+            75) echo 'Review worker: result is not a JSON object.' ;;
+          esac
           exit "$phase_status"
       - name: Scan publication payload
         env:
@@ -348,5 +360,6 @@ jobs:
           AGENT_CI_REPAIR: ${{ vars.AGENT_CI_REPAIR }}
           AGENT_REVIEW_BOT_LOGIN: ${{ vars.AGENT_REVIEW_BOT_LOGIN }}
           AGENT_REVIEW_MAX_CYCLES: ${{ vars.AGENT_REVIEW_MAX_CYCLES }}
+          AGENT_DIAGNOSIS_MAX_PER_PR: ${{ vars.AGENT_DIAGNOSIS_MAX_PER_PR }}
           AGENT_REVIEW_APPROVE: ${{ vars.AGENT_REVIEW_APPROVE }}
         run: python3 automation/review.py publish "$PR"
