@@ -56,7 +56,7 @@ class RecoveryContract(unittest.TestCase):
         #    (The two fakes use different issue numbers; the marker *format*
         #    below is copied verbatim — that format is the shared contract.)
         body = body.replace('diagnosis-request 8 ', 'diagnosis-request 1880 ')
-        gh = _review_tests.FakeGitHub(runs=[_review_tests.ci_run('failure')], issue_comments=[{'body': body}])
+        gh = _review_tests.FakeGitHub(runs=[_review_tests.ci_run('failure')], issue_comments=[{'body': body, 'user': {'login': agent.BOT}}])
         with patch.dict(os.environ, _review_tests.ENV), patch.object(review, 'api', gh.api):
             task = review.candidate(1880)
         self.assertEqual(task['kind'], 'diagnosis')
@@ -64,7 +64,7 @@ class RecoveryContract(unittest.TestCase):
         # 3. The published plan unblocks exactly one further repair on the same head.
         plan = ('<!-- mrmap-diagnosis 8 ' + sel.sha + ' ' + 'e' * 64 + ' -->\n'
                 'Root cause: runner network flake; rerun the prepare step.')
-        sel.comments.append({'body': plan})
+        sel.comments.append({'body': plan, 'user': {'login': review.review_bot()}})
         with patch.object(agent, 'CI_BUDGET', 3), patch.object(agent, 'api', side_effect=sel.api):
             task = sel.candidate(ci=True)
         self.assertIsNotNone(task)
@@ -103,9 +103,10 @@ class StalledReviewSelfHeals(unittest.TestCase):
         # exactly as GitHub would for the next scan.
         for path, posted in gh.posts[before:]:
             if path == 'issues/1900/comments':
-                gh.issue_comments.append({'body': posted['body']})
+                gh.issue_comments.append({'body': posted['body'], 'user': {'login': review.review_bot()},
+                                          'created_at': '2026-12-20T10:00:01Z'})
             elif path == 'issues/1900/labels':
-                gh.issue['labels'] = [{'name': name} for name in posted['labels']]
+                gh.issue['labels'] += [{'name': name} for name in posted['labels']]
 
     def test_repeated_findings_pause_request_diagnose_and_answer(self):
         fp = review.fingerprint({**_review_tests.finding(), 'fingerprint': None})

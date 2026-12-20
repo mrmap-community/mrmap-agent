@@ -789,6 +789,7 @@ def dispatch():
             # fence. A duplicate dispatch cannot consume the same generation twice.
             previous = latest_attempt(history, (task['issue'], candidate_key(task)))
             dispatch_one(task, previous['run_number'] if previous else 0)
+            active.add(task['issue'])
     # The additive reviewer role is dispatched last and never delays build admission.
     # A reviewer-side outage must not block build dispatch; the 15-minute catch-up
     # cron retries the review scan. Reservations above stay fail-closed by design.
@@ -913,7 +914,9 @@ def pause(n, reason):
 def escalate_ci(n, pn, sha, failed):
     """Budget exhaustion must never end quietly: one visible comment keeps the human in the loop."""
     marker = f'<!-- mrmap-ci-escalation {sha} -->'
-    if any(marker in (c.get('body') or '') for c in api(query(f'issues/{n}/comments'), pages=True)):
+    if any((c.get('user') or {}).get('login', '').lower() == BOT.lower()
+           and marker in (c.get('body') or '').splitlines()
+           for c in api(query(f'issues/{n}/comments'), pages=True)):
         return
     links = '\n'.join(f'- {r["name"]}: {r["html_url"]}' for r in failed[:5])
     body = (f'{marker}\n\u26d4 The CI repair budget of {CI_BUDGET} consecutive repair commits '

@@ -80,13 +80,16 @@ class FakeGitHub:
     """Minimal in-memory GitHub for the exact endpoints the reviewer uses."""
 
     def __init__(self, pr=None, issue=None, runs=None, reviews=None, comments=None, files=None,
-                 issue_comments=None):
+                 issue_comments=None, events=None):
         self.pr = pr or pr_fixture()
         self.issue = issue or issue_fixture()
         self.runs = runs if runs is not None else [ci_run()]
         self.reviews = reviews or []
         self.comments = comments or []
         self.issue_comments = issue_comments or []
+        self.events = events if events is not None else [
+            {'event': 'labeled', 'label': {'name': agent.PAUSED},
+             'actor': {'login': review.review_bot()}, 'created_at': '2026-12-20T10:00:00Z'}]
         self.files = files or [{'filename': 'backend/mrmap/views.py', 'status': 'modified',
                                 'additions': 5, 'deletions': 1}]
         self.posts = []
@@ -98,6 +101,8 @@ class FakeGitHub:
         base = path.split('?')[0]
         if base == 'pulls/1880':
             return self.pr
+        if base == 'issues/1900/events':
+            return self.events
         if base == 'issues/1900/comments':
             return self.issue_comments
         if base == 'issues/1900':
@@ -237,6 +242,58 @@ class DispatchTests(unittest.TestCase):
                 patch.object(review, 'dispatch_one') as dispatch:
             review.dispatch_scan([], set(), set(), set())
             dispatch.assert_not_called()
+
+    def test_attempted_older_reviews_do_not_starve_new_candidates(self):
+        self.env(AGENT_REVIEW_PARALLEL='2')
+        old = [dict(REVIEW_TASK, pr=1800 + i, issue=1800 + i) for i in range(2)]
+        new = [dict(REVIEW_TASK, pr=2000 + i, issue=2000 + i) for i in range(3)]
+        history = [self.review_run(task=t, n=i + 1, run_status='completed') for i, t in enumerate(old)]
+        with patch.object(review, 'worker_history', return_value=history), \
+                patch.object(review, 'eligible_reviews', return_value=old + new), \
+                patch.object(review, 'dispatch_one') as dispatch:
+            review.dispatch_scan([], set(), set(), set())
+            self.assertEqual([c.args for c in dispatch.call_args_list], [(new[0], 0), (new[1], 0)])
+
+    def test_failed_diagnosis_retries_after_backoff_without_replaying_publish(self):
+        self.env()
+        task = dict(REVIEW_TASK, kind='diagnosis')
+        old = dict(self.review_run(task=task, run_status='completed'),
+                   conclusion='failure', updated_at='2020-01-01T00:00:00Z')
+        jobs = [{'name': 'review / work', 'conclusion': 'failure'},
+                {'name': 'review / publish', 'conclusion': 'success'}]
+        with patch.object(review, 'worker_history', return_value=[old]), \
+                patch.object(review, 'eligible_reviews', return_value=[task]), \
+                patch.object(agent, 'worker_jobs', return_value=jobs), \
+                patch.object(review, 'dispatch_one') as dispatch:
+            review.dispatch_scan([], set(), set(), set())
+            dispatch.assert_called_once_with(task, 1)
+            jobs[1]['conclusion'] = 'failure'
+            dispatch.reset_mock()
+            review.dispatch_scan([], set(), set(), set())
+            dispatch.assert_not_called()
+
+    def test_retry_respects_budget_and_backoff(self):
+        from datetime import datetime, timezone
+        task = dict(REVIEW_TASK, kind='diagnosis')
+        old = dict(self.review_run(task=task, run_status='completed'),
+                   conclusion='failure', updated_at='2026-12-20T13:00:00Z')
+        with patch.object(agent, 'worker_jobs', return_value=[{'name': 'review / work', 'conclusion': 'failure'}]), \
+                patch.object(agent, 'TRANSIENT_RETRIES', 3), patch.object(agent, 'RETRY_BACKOFF_MINUTES', 30):
+            self.assertFalse(review.retry_available([old], task, datetime(2026, 12, 20, 13, 29, tzinfo=timezone.utc)))
+            self.assertTrue(review.retry_available([old], task, datetime(2026, 12, 20, 13, 30, tzinfo=timezone.utc)))
+            self.assertFalse(review.retry_available([old, dict(old, run_number=2), dict(old, run_number=3)], task))
+
+    def test_new_build_reservation_blocks_same_scan_review(self):
+        self.env()
+        task = dict(REVIEW_TASK, kind='ci')
+        with patch.object(agent, 'worker_history', return_value=[]), \
+                patch.object(agent, 'active_controller_runs', return_value=[]), \
+                patch.object(agent, 'reservations', return_value=(set(), set())), \
+                patch.object(review, 'reservations', return_value=(set(), set(), set())), \
+                patch.object(agent, 'eligible_tasks', return_value=[task]), \
+                patch.object(agent, 'dispatch_one'), patch.object(review, 'dispatch_scan') as scan:
+            agent.dispatch()
+            self.assertEqual(scan.call_args.args[1], {task['issue']})
 
     def test_manual_request_is_the_only_replay_path(self):
         self.env(REQUESTED_REVIEW='1880')
@@ -614,16 +671,17 @@ class PublicationTests(unittest.TestCase):
 
 
 def diagnosis_request_comment(pn=1880, sha=SHA):
-    return {'body': f'<!-- mrmap-diagnosis-request {pn} {sha} -->'}
+    return {'user': {'login': agent.BOT}, 'body': f'<!-- mrmap-diagnosis-request {pn} {sha} -->'}
 
 
 def diagnosis_plan_comment(pn=1880, sha=SHA, key='e' * 64):
-    return {'body': '**MrMap independent diagnosis** — confidence: medium\n\nplan text\n\n'
+    return {'user': {'login': review.review_bot()}, 'body': '**MrMap independent diagnosis** — confidence: medium\n\nplan text\n\n'
                     f'<!-- mrmap-diagnosis {pn} {sha} {key} -->'}
 
 
 def automated_pause_comment(pn=1880, sha=SHA):
-    return {'body': f'<!-- mrmap-review-automated-pause {pn} {sha} -->\n'
+    return {'user': {'login': review.review_bot()}, 'created_at': '2026-12-20T10:00:01Z',
+            'body': f'<!-- mrmap-review-automated-pause {pn} {sha} -->\n'
                     f'MrMap review automation paused itself on head `{sha[:10]}`.'}
 
 
@@ -684,16 +742,15 @@ class DiagnosisTests(unittest.TestCase):
         task, _ = self.candidate(issue=paused, issue_comments=[automated_pause_comment()])
         self.assertIsNone(task)
 
-    def test_automated_pause_survives_the_label_post_dropping_approved(self):
-        # agent.pause replaces the label set with `agent: paused`; the diagnosis
-        # door must still open, because the reviewer could only ever pause an
-        # approved issue and the marker proves who paused it.
+    def test_approval_revocation_blocks_even_automated_pause(self):
+        # GitHub's POST labels is additive; missing approval is revocation,
+        # not evidence that the reviewer removed it.
         self.env()
         paused = issue_fixture(labels=('agent: paused',))
         task, _ = self.candidate(issue=paused, runs=[ci_run('failure')],
                                  issue_comments=[automated_pause_comment(),
                                                  diagnosis_request_comment()])
-        self.assertEqual(task['kind'], 'diagnosis')
+        self.assertIsNone(task)
         # A plain unapproved, unpaused issue is still rejected.
         task, _ = self.candidate(issue=issue_fixture(labels=()),
                                  issue_comments=[diagnosis_request_comment()])
@@ -708,6 +765,37 @@ class DiagnosisTests(unittest.TestCase):
         task, _ = self.candidate(runs=[ci_run('failure')],
                                  issue_comments=[diagnosis_request_comment(),
                                                  diagnosis_plan_comment()])
+        self.assertIsNone(task)
+
+    def test_forged_markers_cannot_authorize_diagnosis_or_extra_review(self):
+        self.env()
+        forged = dict(diagnosis_request_comment(), user={'login': 'external'})
+        task, _ = self.candidate(runs=[ci_run('failure')], issue_comments=[forged])
+        self.assertIsNone(task)
+        forged = dict(diagnosis_plan_comment(), user={'login': 'external'})
+        task, _ = self.candidate(runs=[ci_run('failure')], issue_comments=[diagnosis_request_comment(), forged])
+        self.assertEqual(task['kind'], 'diagnosis')
+
+    def test_human_repause_overrides_old_automated_pause_marker(self):
+        self.env()
+        paused = issue_fixture(labels=(agent.APPROVED, agent.PAUSED))
+        event = {'event': 'labeled', 'label': {'name': agent.PAUSED},
+                 'actor': {'login': 'maintainer'}, 'created_at': '2026-12-20T10:02:00Z'}
+        task, _ = self.candidate(issue=paused, issue_comments=[automated_pause_comment(),
+                                 diagnosis_request_comment()], events=[event])
+        self.assertIsNone(task)
+
+    def test_diagnosis_plan_reopens_one_normal_review_on_green_unreviewed_head(self):
+        self.env()
+        marked = [bot_review(sha=SHA[:39] + c, review_id=500 + i) for i, c in enumerate('abc')]
+        comments = [diagnosis_request_comment(sha=SHA2), diagnosis_plan_comment(sha=SHA2)]
+        task, _ = self.candidate(pr=pr_fixture(sha=SHA2), reviews=marked, issue_comments=comments)
+        self.assertEqual(task['kind'], 'review')
+        task, _ = self.candidate(pr=pr_fixture(sha=SHA2), reviews=marked,
+                                 issue_comments=comments, runs=[ci_run('failure')])
+        self.assertIsNone(task)
+        task, _ = self.candidate(pr=pr_fixture(sha=SHA2), reviews=marked + [bot_review(sha=SHA2)],
+                                 issue_comments=comments)
         self.assertIsNone(task)
 
     def test_diagnosis_budget_is_bounded(self):
@@ -853,10 +941,20 @@ class DiagnosisTests(unittest.TestCase):
         bodies = [data['body'] for path, data in fake.posts if path == 'issues/1900/comments']
         self.assertIn(f'<!-- mrmap-diagnosis-request 1880 {SHA} -->', ''.join(bodies))
 
+    def test_diagnosis_includes_failed_ci_evidence_without_printing_it(self):
+        from subprocess import CompletedProcess, TimeoutExpired
+        failure = ci_run('failure')
+        with patch.object(review.subprocess, 'run', return_value=CompletedProcess([], 0, 'test_extent FAILED', '')) as log:
+            self.assertIn('test_extent FAILED', review.diagnosis_ci_evidence([failure, ci_run()]))
+            log.assert_called_once()
+            self.assertIn('--log-failed', log.call_args.args[0])
+        with patch.object(review.subprocess, 'run', side_effect=TimeoutExpired('gh', 90)):
+            self.assertIn('unavailable', review.diagnosis_ci_evidence([failure]))
+
     def test_diagnosis_prompt_and_workflow_are_contracted(self):
         text = (ROOT / 'prompts/diagnosis-v1.md').read_text(encoding='utf-8')
         for required in ('root_cause', 'plan', 'evidence', 'confidence', 'untrusted',
-                         'at most three', 'one JSON object'):
+                         'at most three', 'one JSON object', 'REVIEW_OUTPUT', 'only file you may write'):
             self.assertIn(required, text)
         wrapper = yaml.safe_load((ROOT / '.github/workflows/review-work.yml').read_text())
         triggers = wrapper[True] if True in wrapper else wrapper['on']
