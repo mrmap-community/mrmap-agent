@@ -15,18 +15,21 @@ Investigate with the local repository checkout and the context appended below:
   a prior review body, or a comment from the issue discussion.
 
 Rules:
-- Read-only: change nothing, post nothing, name no credentials or secrets, and do
+- Read-only: change no repository files, post nothing, name no credentials or secrets, and do
   not reproduce secret material you may encounter.
 - Propose at most three steps, each actionable by the build agent or a maintainer,
   and state the evidence that justifies each step.
 - If the cause is genuinely unknown, say so with low confidence instead of guessing.
 
-Respond with exactly one JSON object, no prose around it:
+Write exactly one JSON object to the absolute path stored in the REVIEW_OUTPUT
+environment variable (`printf '%s' "$REVIEW_OUTPUT"` shows the path). This is
+the only file you may write. Do not merely print the object to stdout; stdout
+is discarded by the worker. No prose around the JSON:
 
 {
   "root_cause": "one or two sentences naming the blocking cause",
   "plan": [
-    {"action": "imperative step, at most 4000 characters",
+    {"action": "imperative step, at most 2000 characters",
      "evidence": "concrete reference that grounds this step"}
   ],
   "confidence": "high" | "medium" | "low",
