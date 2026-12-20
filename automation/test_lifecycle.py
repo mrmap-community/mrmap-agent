@@ -108,7 +108,7 @@ class StalledReviewSelfHeals(unittest.TestCase):
             elif path == 'issues/1900/labels':
                 gh.issue['labels'] += [{'name': name} for name in posted['labels']]
 
-    def test_repeated_findings_pause_request_diagnose_and_answer(self):
+    def test_repeated_findings_hold_request_diagnose_and_answer(self):
         fp = review.fingerprint({**_review_tests.finding(), 'fingerprint': None})
         gh = _review_tests.FakeGitHub(reviews=[{'id': 501, 'state': 'CHANGES_REQUESTED',
                                   'user': {'login': 'mrmap-review-bot[bot]'},
@@ -120,12 +120,10 @@ class StalledReviewSelfHeals(unittest.TestCase):
         task = {'pr': 1880, 'issue': 1900, 'kind': 'review', 'branch': 'agent/issue-1900',
                 'base': 'develop', 'sha': _review_tests.SHA, 'cycles': 1, 'issue_updated': 'c' * 64}
         self.publish(gh, _review_tests.review_json(), task)
-        # The stall is visible: automated pause marker plus diagnosis request,
-        # and the issue is paused for the build plane.
+        # Machine hold is visible but never creates a human pause label.
         bodies = '\n'.join(comment['body'] for comment in gh.issue_comments)
-        self.assertIn(f'<!-- mrmap-review-automated-pause 1880 {_review_tests.SHA} -->', bodies)
         self.assertIn(f'<!-- mrmap-diagnosis-request 1880 {_review_tests.SHA} -->', bodies)
-        self.assertIn('agent: paused', [label['name'] for label in gh.issue['labels']])
+        self.assertNotIn('agent: paused', [label['name'] for label in gh.issue['labels']])
         # The review plane may still diagnose the exact head it stalled on.
         with patch.dict(os.environ, _review_tests.ENV), patch.object(review, 'api', gh.api):
             diagnose = review.candidate(1880)
@@ -148,6 +146,30 @@ class StalledReviewSelfHeals(unittest.TestCase):
             self.assertIsNone(review.candidate(1880))
         # No automated merge approvals were ever posted.
         self.assertTrue(all(p['event'] != 'APPROVE' for p in gh.posts_to('pulls/1880/reviews')))
+
+
+    def test_stalled_native_review_waits_then_consumes_independent_plan(self):
+        sel = _agent_tests.TaskSelection()
+        sel.setUp()
+        sel.own_pr()
+        sel.reviews = [_review_tests.bot_review(sha=sel.sha[:39] + c, review_id=500+i)
+                       for i, c in enumerate('bc')]
+        sel.reviews.append(_review_tests.bot_review(sha=sel.sha, review_id=502))
+        sel.commits = [{'commit': {'message': 'initial commit'}}]
+        with patch.object(agent, 'api', sel.api), patch.object(agent, 'BASE', 'develop'), \
+                patch.object(agent, 'REVIEWERS', {review.review_bot()}), \
+                patch.dict(os.environ, {'AGENT_REVIEW_MAX_CYCLES': '3'}):
+            self.assertIsNone(agent.candidate(7))
+            sel.comments.append(_review_tests.diagnosis_request_comment(pn=8, sha=sel.sha))
+            self.assertIsNone(agent.candidate(7))
+            sel.comments.append(_review_tests.diagnosis_plan_comment(pn=8, sha=sel.sha))
+            task = agent.candidate(7)
+            self.assertEqual(task['kind'], 'review')
+            self.assertEqual(task['reviews'], [502])
+            self.assertEqual(task['diagnosis'], 'e' * 64)
+            # Native review handling and human pauses remain authoritative.
+            sel.issue['labels'].append({'name': agent.PAUSED})
+            self.assertIsNone(agent.candidate(7))
 
 
 class HardStops(unittest.TestCase):

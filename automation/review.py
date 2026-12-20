@@ -101,8 +101,12 @@ def issue_number(pr):
 
 def bot_reviews(pn):
     """Prior formal reviews published by this reviewer identity, oldest first."""
+    return marked_reviews(api(query(f'pulls/{pn}/reviews'), pages=True))
+
+
+def marked_reviews(reviews):
     marked = []
-    for r in api(query(f'pulls/{pn}/reviews'), pages=True):
+    for r in reviews:
         if (r.get('user') or {}).get('login', '').lower() != review_bot():
             continue
         match = MARKER.search(r.get('body') or '')
@@ -110,6 +114,23 @@ def bot_reviews(pn):
             marked.append({'id': r['id'], 'sha': match.group(1), 'state': r['state'],
                            'body': r.get('body') or '', 'submitted': r.get('submitted_at') or ''})
     return sorted(marked, key=lambda r: (r['submitted'], r['id']))
+
+
+def stalled_on_head(marked, sha):
+    """Native review history itself establishes a machine hold, even when
+    publication of the separate request comment was interrupted."""
+    if not marked or marked[-1]['sha'] != sha or marked[-1]['state'] != 'CHANGES_REQUESTED':
+        return False
+    if len(marked) >= max_cycles():
+        return True
+    if len(marked) < 2:
+        return False
+    try:
+        fingerprints = [set(json.loads(META.search(r['body']).group(1)).get('fingerprints') or [])
+                        for r in marked[-2:]]
+    except (AttributeError, ValueError, TypeError):
+        return False
+    return bool(fingerprints[0] and fingerprints[0] == fingerprints[1])
 
 
 def fingerprint(finding):
@@ -235,6 +256,9 @@ def candidate(pn):
         return skip('required CI has not completed successfully')
     marked = bot_reviews(pn)
     if any(r['sha'] == sha for r in marked):
+        if stalled_on_head(marked, sha) and not plans_here and plans_total < diagnosis_max():
+            request_diagnosis({'issue': n, 'pr': pn, 'sha': sha},
+                              'native review history confirms a stalled correction')
         return skip('head commit already reviewed')
     if len(marked) >= max_cycles() and not (plans_here and plans_total <= diagnosis_max()):
         # A new head after budget exhaustion must not stall invisibly (#1537):
@@ -703,7 +727,8 @@ def request_diagnosis(task, reason):
     api(f'issues/{task["issue"]}/comments', {'body':
         f'{marker}\nMrMap automation stalled on PR #{task["pr"]}: {reason}. A bounded independent '
         f'diagnosis will examine the CI runs and review history for head `{task["sha"][:10]}` '
-        f'and post a plan before any further automated repair (see #68/#71).'}, retries=2)
+        f'and post a plan before any further automated repair (see #68/#71). '
+        'This is a machine hold, not a human pause. The original issue approval and all gates still apply.'}, retries=2)
 
 
 def review_body(task, review, counts, body_findings, meta):
@@ -838,12 +863,10 @@ def publish(pn):
                 last_set = set()
     if review['verdict'] == 'changes' and current_set and current_set == last_set:
         post_review(task, review, counts, fresh, run_url)
-        pause(task, 'the same findings repeated without measurable progress')
         request_diagnosis(task, 'the same findings repeated without measurable progress')
         return
     post_review(task, review, counts, fresh, run_url)
     if review['verdict'] == 'changes' and task['cycles'] + 1 >= max_cycles():
-        pause(task, f'the maximum of {max_cycles()} automated review cycles was reached')
         request_diagnosis(task, f'the automated review budget of {max_cycles()} cycles was exhausted')
 
 
