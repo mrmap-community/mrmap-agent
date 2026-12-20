@@ -252,8 +252,13 @@ def reconcile_failure(n, at):
     pr = open_pr(n)
     if pr is None or not at:
         return None
-    newer = [run for run in head_ci_runs(pr) if (run.get('created_at') or '') > at]
-    return ci_phase(newer) if newer else None
+    runs = head_ci_runs(pr)
+    # A newer run proves the worker record is stale, but is not proof that
+    # every other workflow on the same head succeeded. Reconcile against
+    # the complete latest-per-workflow set, never just the newer subset.
+    if not any((run.get('created_at') or '') > at for run in runs):
+        return None
+    return ci_phase(runs)
 
 
 def ci_phase(runs):
@@ -311,8 +316,10 @@ def review_state(n):
 def apply_review(phase, review_phase):
     """Merge the review verdict into the CI phase without hiding a gate."""
     # A positive review must never hide failed, pending or missing CI.
-    if review_phase == 'ready for human review' and phase != 'review':
-        review_phase = 'technical review passed'
+    if review_phase in {'ready for human review', 'technical review passed'} and phase != 'review':
+        # The project's Ready for human view includes both labels. Keep
+        # positive review evidence out of that view until CI is green.
+        review_phase = None
     if review_phase and phase in ('approved', 'review'):
         phase = review_phase
     return phase, review_phase
