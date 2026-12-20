@@ -183,11 +183,16 @@ requests on the same dispatcher, fleet and prompt transport: it publishes
 native reviews (`REQUEST_CHANGES` with inline findings, `COMMENT` on pass)
 plus a `MrMap Technical Review` status check, hands confirmed findings to the
 existing correction loop, and pauses for a human when findings repeat or the
-cycle budget runs out. No GitHub credential reaches the reviewer model, no
+cycle budget runs out; each such stall also requests a bounded independent
+diagnosis instead of pausing silently (see below). No GitHub credential reaches the reviewer model, no
 automated approval is posted by default, and the human approval gate is never
 replaced. The role ships disabled; see
 [docs/review-agent.md](docs/review-agent.md) for the lifecycle diagram,
-configuration and activation steps.
+configuration and activation steps. The self-healing lifecycle (transient
+recovery, stale-status reconciliation and independent diagnosis of stalled
+cycles) is specified by [docs/agent-lifecycle-rollout.md](docs/agent-lifecycle-rollout.md),
+including its marker contract, staged rollout, rollback and production
+backlog outcomes.
 
 ## Grounded Docs maintenance
 
