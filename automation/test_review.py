@@ -80,13 +80,16 @@ class FakeGitHub:
     """Minimal in-memory GitHub for the exact endpoints the reviewer uses."""
 
     def __init__(self, pr=None, issue=None, runs=None, reviews=None, comments=None, files=None,
-                 issue_comments=None):
+                 issue_comments=None, events=None):
         self.pr = pr or pr_fixture()
         self.issue = issue or issue_fixture()
         self.runs = runs if runs is not None else [ci_run()]
         self.reviews = reviews or []
         self.comments = comments or []
         self.issue_comments = issue_comments or []
+        self.events = events if events is not None else [
+            {'event': 'labeled', 'label': {'name': agent.PAUSED},
+             'actor': {'login': review.review_bot()}, 'created_at': '2026-12-20T10:00:00Z'}]
         self.files = files or [{'filename': 'backend/mrmap/views.py', 'status': 'modified',
                                 'additions': 5, 'deletions': 1}]
         self.posts = []
@@ -98,6 +101,8 @@ class FakeGitHub:
         base = path.split('?')[0]
         if base == 'pulls/1880':
             return self.pr
+        if base == 'issues/1900/events':
+            return self.events
         if base == 'issues/1900/comments':
             return self.issue_comments
         if base == 'issues/1900':
@@ -666,16 +671,17 @@ class PublicationTests(unittest.TestCase):
 
 
 def diagnosis_request_comment(pn=1880, sha=SHA):
-    return {'body': f'<!-- mrmap-diagnosis-request {pn} {sha} -->'}
+    return {'user': {'login': agent.BOT}, 'body': f'<!-- mrmap-diagnosis-request {pn} {sha} -->'}
 
 
 def diagnosis_plan_comment(pn=1880, sha=SHA, key='e' * 64):
-    return {'body': '**MrMap independent diagnosis** — confidence: medium\n\nplan text\n\n'
+    return {'user': {'login': review.review_bot()}, 'body': '**MrMap independent diagnosis** — confidence: medium\n\nplan text\n\n'
                     f'<!-- mrmap-diagnosis {pn} {sha} {key} -->'}
 
 
 def automated_pause_comment(pn=1880, sha=SHA):
-    return {'body': f'<!-- mrmap-review-automated-pause {pn} {sha} -->\n'
+    return {'user': {'login': review.review_bot()}, 'created_at': '2026-12-20T10:00:01Z',
+            'body': f'<!-- mrmap-review-automated-pause {pn} {sha} -->\n'
                     f'MrMap review automation paused itself on head `{sha[:10]}`.'}
 
 
@@ -736,16 +742,15 @@ class DiagnosisTests(unittest.TestCase):
         task, _ = self.candidate(issue=paused, issue_comments=[automated_pause_comment()])
         self.assertIsNone(task)
 
-    def test_automated_pause_survives_the_label_post_dropping_approved(self):
-        # agent.pause replaces the label set with `agent: paused`; the diagnosis
-        # door must still open, because the reviewer could only ever pause an
-        # approved issue and the marker proves who paused it.
+    def test_approval_revocation_blocks_even_automated_pause(self):
+        # GitHub's POST labels is additive; missing approval is revocation,
+        # not evidence that the reviewer removed it.
         self.env()
         paused = issue_fixture(labels=('agent: paused',))
         task, _ = self.candidate(issue=paused, runs=[ci_run('failure')],
                                  issue_comments=[automated_pause_comment(),
                                                  diagnosis_request_comment()])
-        self.assertEqual(task['kind'], 'diagnosis')
+        self.assertIsNone(task)
         # A plain unapproved, unpaused issue is still rejected.
         task, _ = self.candidate(issue=issue_fixture(labels=()),
                                  issue_comments=[diagnosis_request_comment()])
@@ -760,6 +765,37 @@ class DiagnosisTests(unittest.TestCase):
         task, _ = self.candidate(runs=[ci_run('failure')],
                                  issue_comments=[diagnosis_request_comment(),
                                                  diagnosis_plan_comment()])
+        self.assertIsNone(task)
+
+    def test_forged_markers_cannot_authorize_diagnosis_or_extra_review(self):
+        self.env()
+        forged = dict(diagnosis_request_comment(), user={'login': 'external'})
+        task, _ = self.candidate(runs=[ci_run('failure')], issue_comments=[forged])
+        self.assertIsNone(task)
+        forged = dict(diagnosis_plan_comment(), user={'login': 'external'})
+        task, _ = self.candidate(runs=[ci_run('failure')], issue_comments=[diagnosis_request_comment(), forged])
+        self.assertEqual(task['kind'], 'diagnosis')
+
+    def test_human_repause_overrides_old_automated_pause_marker(self):
+        self.env()
+        paused = issue_fixture(labels=(agent.APPROVED, agent.PAUSED))
+        event = {'event': 'labeled', 'label': {'name': agent.PAUSED},
+                 'actor': {'login': 'maintainer'}, 'created_at': '2026-12-20T10:02:00Z'}
+        task, _ = self.candidate(issue=paused, issue_comments=[automated_pause_comment(),
+                                 diagnosis_request_comment()], events=[event])
+        self.assertIsNone(task)
+
+    def test_diagnosis_plan_reopens_one_normal_review_on_green_unreviewed_head(self):
+        self.env()
+        marked = [bot_review(sha=SHA[:39] + c, review_id=500 + i) for i, c in enumerate('abc')]
+        comments = [diagnosis_request_comment(sha=SHA2), diagnosis_plan_comment(sha=SHA2)]
+        task, _ = self.candidate(pr=pr_fixture(sha=SHA2), reviews=marked, issue_comments=comments)
+        self.assertEqual(task['kind'], 'review')
+        task, _ = self.candidate(pr=pr_fixture(sha=SHA2), reviews=marked,
+                                 issue_comments=comments, runs=[ci_run('failure')])
+        self.assertIsNone(task)
+        task, _ = self.candidate(pr=pr_fixture(sha=SHA2), reviews=marked + [bot_review(sha=SHA2)],
+                                 issue_comments=comments)
         self.assertIsNone(task)
 
     def test_diagnosis_budget_is_bounded(self):

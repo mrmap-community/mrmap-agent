@@ -42,11 +42,11 @@ REVIEW_LABELS = {'agent: changes requested', 'agent: technical review passed',
 # Independent diagnosis (#71): when automated repair or review cycles stall, a
 # bounded diagnosis role writes a plan instead of the pipeline pausing silently.
 # Requests are GitHub-native issue comments, so a paused queue keeps the audit trail.
-DIAGNOSIS_REQUEST = re.compile(r'<!-- mrmap-diagnosis-request (\d+) ([0-9a-f]{40}) -->')
-DIAGNOSIS_PLAN = re.compile(r'<!-- mrmap-diagnosis (\d+) ([0-9a-f]{40}) ([0-9a-f]{64}) -->')
+DIAGNOSIS_REQUEST = re.compile(r'^<!-- mrmap-diagnosis-request (\d+) ([0-9a-f]{40}) -->$', re.M)
+DIAGNOSIS_PLAN = re.compile(r'^<!-- mrmap-diagnosis (\d+) ([0-9a-f]{40}) ([0-9a-f]{64}) -->$', re.M)
 # Written only by this reviewer's own pause(); a human `agent: paused` never
 # carries it, so an automated pause stays distinguishable from a human decision.
-AUTOMATED_PAUSE = re.compile(r'<!-- mrmap-review-automated-pause (\d+) ([0-9a-f]{40}) -->')
+AUTOMATED_PAUSE = re.compile(r'^<!-- mrmap-review-automated-pause (\d+) ([0-9a-f]{40}) -->$', re.M)
 
 
 def diagnosis_max():
@@ -117,40 +117,73 @@ def fingerprint(finding):
     return hashlib.sha1(seed.encode()).hexdigest()[:16]
 
 
+def issue_comments(n, api_fn=None):
+    return (api_fn or api)(query(f'issues/{n}/comments'), pages=True)
+
+
 def issue_comment_bodies(n, api_fn=None):
-    fetch = api_fn or api
-    return [c.get('body') or '' for c in fetch(query(f'issues/{n}/comments'), pages=True)]
+    return [c.get('body') or '' for c in issue_comments(n, api_fn)]
+
+
+def comment_author(comment):
+    return (comment.get('user') or {}).get('login', '').lower()
+
+
+def trusted_request(comment):
+    return comment_author(comment) in {agent.BOT.lower(), review_bot()}
 
 
 def diagnosis_state(n, pn, sha, api_fn=None):
-    """(pending request for this head, plans for this head, all plans for this PR)."""
-    pending, plans_here, plans_total = False, 0, 0
-    for body in issue_comment_bodies(n, api_fn):
+    """Pending trusted request, exact-head plans and all plans for this PR."""
+    pending = False
+    plans_here, plans_total = set(), set()
+    for comment in issue_comments(n, api_fn):
+        body = comment.get('body') or ''
+        # Only the independent reviewer can grant another bounded attempt.
         match = DIAGNOSIS_PLAN.search(body)
-        if match and int(match[1]) == pn:
-            plans_total += 1
-            if match.group(2) == sha:
-                plans_here += 1
-            continue
+        if match and comment_author(comment) == review_bot() and int(match[1]) == pn:
+            plans_total.add((match[2], match[3]))
+            if match[2] == sha:
+                plans_here.add(match[3])
         match = DIAGNOSIS_REQUEST.search(body)
-        if match and int(match[1]) == pn and match.group(2) == sha:
+        if trusted_request(comment) and match and int(match[1]) == pn and match[2] == sha:
             pending = True
-    return pending, plans_here, plans_total
+    return pending, len(plans_here), len(plans_total)
 
 
 def diagnosis_plan(n, pn, sha, api_fn=None):
-    """Published diagnosis plan body for the exact head commit, or None."""
-    for body in issue_comment_bodies(n, api_fn):
+    """Published diagnosis plan by the independent reviewer, for this head."""
+    for comment in issue_comments(n, api_fn):
+        body = comment.get('body') or ''
         match = DIAGNOSIS_PLAN.search(body)
-        if match and int(match[1]) == pn and match.group(2) == sha:
+        if comment_author(comment) == review_bot() and match and int(match[1]) == pn and match[2] == sha:
             return body
     return None
 
 
 def automated_pause(n, pn, sha, api_fn=None):
-    """True only when this reviewer's own pause marker covers the exact head."""
-    return any(match and int(match[1]) == pn and match.group(2) == sha
-               for body in issue_comment_bodies(n, api_fn) if (match := AUTOMATED_PAUSE.search(body)))
+    """The latest native pause event must be the reviewer's own label action.
+
+    A stale or forged comment must never override a subsequent human pause.
+    Missing timeline or provenance fails closed.
+    """
+    fetch = api_fn or api
+    events = fetch(query(f'issues/{n}/events'), pages=True)
+    pauses = [event for event in events if event.get('event') in {'labeled', 'unlabeled'}
+              and (event.get('label') or {}).get('name') == PAUSED]
+    if not pauses:
+        return False
+    last = pauses[-1]
+    if (last.get('event') != 'labeled' or
+            (last.get('actor') or {}).get('login', '').lower() != review_bot()
+            or not last.get('created_at')):
+        return False
+    for comment in issue_comments(n, api_fn):
+        match = AUTOMATED_PAUSE.search(comment.get('body') or '')
+        if (comment_author(comment) == review_bot() and match and int(match[1]) == pn
+                and match[2] == sha and (comment.get('created_at') or '') >= last['created_at']):
+            return True
+    return False
 
 
 def candidate(pn):
@@ -184,7 +217,7 @@ def candidate(pn):
         # the reviewer gave up on. Nothing else resumes work while paused — and
         # only the reviewer itself can ever write that marker, so the door can
         # never be forged by an unrelated comment.
-        if not (pending and automated_pause(n, pn, sha)):
+        if not (APPROVED in labels_here and pending and automated_pause(n, pn, sha)):
             return skip('issue paused')
     elif APPROVED not in labels_here:
         return skip('issue is not approved/open')
@@ -203,7 +236,7 @@ def candidate(pn):
     marked = bot_reviews(pn)
     if any(r['sha'] == sha for r in marked):
         return skip('head commit already reviewed')
-    if len(marked) >= max_cycles():
+    if len(marked) >= max_cycles() and not (plans_here and plans_total <= diagnosis_max()):
         # A new head after budget exhaustion must not stall invisibly (#1537):
         # ask the independent diagnosis, bounded per PR; beyond the cap only
         # a human reapproval reopens the review flow.
@@ -664,7 +697,8 @@ def pause(task, reason):
 def request_diagnosis(task, reason):
     """Ask the independent diagnosis role about this exact head; never stall silently."""
     marker = f'<!-- mrmap-diagnosis-request {task["pr"]} {task["sha"]} -->'
-    if any(marker in body for body in issue_comment_bodies(task['issue'])):
+    if any(trusted_request(c) and marker in (c.get('body') or '').splitlines()
+           for c in issue_comments(task['issue'])):
         return
     api(f'issues/{task["issue"]}/comments', {'body':
         f'{marker}\nMrMap automation stalled on PR #{task["pr"]}: {reason}. A bounded independent '
@@ -726,6 +760,9 @@ def publish(pn):
         return
     issue = api(f'issues/{task["issue"]}')
     is_diagnosis = task.get('kind') == 'diagnosis'
+    if issue['state'] != 'open' or APPROVED not in labels(issue):
+        print(f'#{task["issue"]} approval absent or issue closed; discarding review result.')
+        return
     if PAUSED in labels(issue):
         # A diagnosis of the exact head it stalled on is the only work an
         # automated review pause permits; every other result is discarded.
