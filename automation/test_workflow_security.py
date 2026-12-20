@@ -127,6 +127,24 @@ class WorkflowSecurity(unittest.TestCase):
             self.assertEqual(result.stderr, '')
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
+    def test_review_failure_reason_is_fixed_and_private_output_stays_quarantined(self):
+        data = yaml.safe_load((ROOT / '.github/workflows/review.yml').read_text())
+        script = next(s['run'] for s in data['jobs']['work']['steps'] if 'phase_log=' in s.get('run', ''))
+        prefix, rest = script.split('\n(\n', 1)
+        tail = rest.split(') > "$phase_log"', 1)[1]
+        for code, reason in [(70, 'model exited unsuccessfully'), (73, 'result file missing or empty'),
+                             (75, 'result is not a JSON object')]:
+            with tempfile.TemporaryDirectory() as tmp:
+                attack = f'echo "::error::private-data"; echo private-stderr >&2; exit {code}'
+                wrapped = prefix + '\n(\n' + attack + '\n) > "$phase_log"' + tail
+                result = subprocess.run(['bash', '-euo', 'pipefail', '-c', wrapped],
+                                        env={**os.environ, 'RUNNER_TEMP': tmp}, text=True, capture_output=True)
+                self.assertEqual(result.returncode, code)
+                self.assertIn(reason, result.stdout)
+                self.assertNotIn('private', result.stdout)
+                self.assertEqual(result.stderr, '')
+                self.assertEqual(list(Path(tmp).iterdir()), [])
+
     def test_self_hosted_artifact_uploads_retry_the_transient_failure(self):
         # The self-hosted work/repair jobs run untrusted model code (permissions: {},
         # no actions/checkout), so they cannot use a repo-local composite action.
