@@ -265,7 +265,7 @@ jobs:
                   ",$SERENA_RUNNERS," == *",$RUNNER_NAME,"* ]]; then
               python3 -I /opt/mrmap-runner/serena_pilot.py "$work"
               export OPENCODE_CONFIG="$work/opencode.json"
-              guidance='Prefer tools.serena for Python and TypeScript symbol navigation. Its read-only source snapshot predates your edits. Verify current files in the checkout and use local search if needed.'
+              guidance='Semantic code navigation is available inside the execute tool with exactly these tools: tools.serena.find_symbol, tools.serena.find_referencing_symbols, tools.serena.get_symbols_overview, tools.serena.find_implementations, tools.serena.find_declaration. Call them directly with await, for example: const r = await tools.serena.find_symbol({query: "ClassName.method_name"}); return r;. Never guess other serena names; discover exact signatures via search with query serena. Prefer serena over grep or read when locating Python and TypeScript definitions, references or implementations; its read-only snapshot predates your edits, so verify current content in the checkout afterwards.'
               prompt="$prompt"$'\n'"$guidance"
             fi
           fi
@@ -777,7 +777,7 @@ jobs:
                   ",$SERENA_RUNNERS," == *",$RUNNER_NAME,"* ]]; then
               python3 -I /opt/mrmap-runner/serena_pilot.py "$work"
               export OPENCODE_CONFIG="$work/opencode.json"
-              guidance='Prefer tools.serena for Python and TypeScript symbol navigation. Its read-only source snapshot predates your edits. Verify current files in the checkout and use local search if needed.'
+              guidance='Semantic code navigation is available inside the execute tool with exactly these tools: tools.serena.find_symbol, tools.serena.find_referencing_symbols, tools.serena.get_symbols_overview, tools.serena.find_implementations, tools.serena.find_declaration. Call them directly with await, for example: const r = await tools.serena.find_symbol({query: "ClassName.method_name"}); return r;. Never guess other serena names; discover exact signatures via search with query serena. Prefer serena over grep or read when locating Python and TypeScript definitions, references or implementations; its read-only snapshot predates your edits, so verify current content in the checkout afterwards.'
               printf '\n%s\n' "$guidance" >> "$work/prompt.txt"
             fi
           fi
