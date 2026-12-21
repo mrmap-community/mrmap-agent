@@ -38,7 +38,7 @@ cat "$dir/packages.txt")
 
 # Tools and external documentation: ref and commit are pinned in the list itself,
 # mirroring how standards.txt pins publisher URLs by content hash.
-while IFS='|' read -r name repo ref commit version path rest; do
+while IFS='|' read -r name repo ref commit version _path _rest; do
   [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
   printf '%s %s\n' "$ref" "$commit" > "$root/refs/$name"
   printf '%s %s %s\n' "$name" "$version" "$commit"

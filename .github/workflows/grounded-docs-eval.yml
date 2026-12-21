@@ -448,7 +448,11 @@ jobs:
               continue
             fi
             git -C "$root/$name" checkout -q FETCH_HEAD
-            test "$(git -C "$root/$name" rev-parse HEAD)" = "$commit"
+            if [ "$(git -C "$root/$name" rev-parse HEAD)" != "$commit" ]; then
+              echo "COMMIT MISMATCH $name $commit"
+              failures=$((failures+1))
+              continue
+            fi
             echo "$name $version $commit ($ref)"
             if [ ! -d "$root/$name/$path" ]; then
               echo "MISSING SOURCE DIRECTORY $name $path"
