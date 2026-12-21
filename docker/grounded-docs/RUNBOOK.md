@@ -18,7 +18,7 @@ flowchart LR
 
 Both locks are Linux flock locks on a local persistent filesystem. A fixed root-owned directory contains a single-link, read-only gate inode. The runner mounts the entire directory read-only and checks the device and inode against its root-owned identity file. Never replace, move, back up over, or recreate this directory or gate while any client is attached. The separate exclusive lock on the state directory serializes import, recovery and retention. Preserve the state directory inode too. Eight shared holders can run simultaneously. The worker takes its lock before executing job steps, including jobs from old workflow revisions, review rework, repair and conflict resolution. Manual sessions use the installed opencode executable. The kernel releases an open-file-description lock when its last descriptor closes. The host passes lock descriptors to in-flight Docker commands.
 
-An arriving worker waits during exclusive maintenance. GitHub's listener has an IPC startup timeout, so a newly assigned job can need a retry if admission takes too long. An admitted worker continues to completion. A killed maintenance process leaves a durable pending marker if production might be changing. Job admission then fails until recovery finishes. The host verifies eight running clients, accepted image IDs and the read-only gate bind on the private network under exclusive access. An operator must control Docker, host root, runner registration, network membership, image provenance and updates. Only ordinary workflow workers and the wrapped CLI may initiate queries. A deliberately hostile process with host access, a direct HTTP client outside a job, or an operator bypassing the entry points is outside this coordination model.
+An arriving worker waits during exclusive maintenance. GitHub's listener has an IPC startup timeout, so a newly assigned job can need a retry if admission takes too long. An admitted worker continues to completion. A killed maintenance process leaves a durable pending marker if production might be changing. Job admission then fails until recovery finishes. The host verifies the accepted number of running clients (root-owned, read-only $base/fleet, set during fleet acceptance), accepted image IDs and the read-only gate bind on the private network under exclusive access. An operator must control Docker, host root, runner registration, network membership, image provenance and updates. Only ordinary workflow workers and the wrapped CLI may initiate queries. A deliberately hostile process with host access, a direct HTTP client outside a job, or an operator bypassing the entry points is outside this coordination model.
 
 ```mermaid
 stateDiagram-v2
@@ -38,7 +38,7 @@ The journal and history are fsynced before continuing. Recovery uses immutable c
 
 ## Provision the protected host
 
-Use a rootful Linux Docker host with persistent local storage, Python 3.11+, Bash, util-linux flock, Docker CLI, GitHub CLI and jq. Use the same Docker daemon for all eight clients and maintenance. Review and merge through normal branch protection, then install from the accepted main commit. Run administrative commands from that trusted checkout. Keep the existing deployment variable disabled throughout migration.
+Use a rootful Linux Docker host with persistent local storage, Python 3.11+, Bash, util-linux flock, Docker CLI, GitHub CLI and jq. Use the same Docker daemon for all clients and maintenance. Review and merge through normal branch protection, then install from the accepted main commit. Run administrative commands from that trusted checkout. Keep the existing deployment variable disabled throughout migration.
 
 ```bash
 repo=mrmap-community/mrmap-agent
@@ -86,7 +86,7 @@ unset token
 sudo bash -ec 'cd "$1"; ./svc.sh install mrmap-maint; ./svc.sh start' sh "$runner_dir"
 ```
 
-## Migrate and accept the eight clients
+## Migrate and accept the clients
 
 Freeze manual submissions and automated dispatch, including retries, smoke and repair workflows. Let queued, waiting and running work drain. Confirm the freeze with all operators before touching the fleet. Inspect repository Actions and each existing Compose project. Capture replica counts, image digests, config directories, profile, pool and the original deployment settings. Keep the network, active MCP and index in place. Disable or disconnect every legacy/Supervisor or ad hoc client that could access it. Only roll out from an accepted main runner-image build.
 
