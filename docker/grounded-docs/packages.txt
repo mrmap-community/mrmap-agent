@@ -16,3 +16,8 @@ react-leaflet|frontend|react-leaflet|PaulLeCam/react-leaflet|packages|MapContain
 typescript|frontend|typescript|microsoft/TypeScript|src|type checker|TypeChecker
 vite|frontend|vite|vitejs/vite|docs|configure server proxy|proxy
 vitest|frontend|vitest|vitest-dev/vitest|docs|mock module|vi.mock
+django-epsg-cache|backend|django-epsg-cache|mrmap-community/django-epsg-cache|docs|update epsg database management command|update_epsg|epsg_cache
+djangorestframework|backend|djangorestframework|encode/django-rest-framework|docs|object level permissions|has_object_permission
+djangorestframework-jsonapi|backend|djangorestframework-jsonapi|django-json-api/django-rest-framework-json-api|docs|include related resources compound document|included_serializers|IncludedResourcesFilter
+django-celery-beat|backend|django-celery-beat|celery/django-celery-beat|docs|periodic task schedule|PeriodicTask
+django-pgtrigger|backend|django-pgtrigger|AmbitionEng/django-pgtrigger|docs|protect trigger|Protect
