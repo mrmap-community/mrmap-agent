@@ -446,6 +446,12 @@ def candidate(n, context=False):
             latest = {}
             for run in sorted(runs, key=lambda x: x['id'], reverse=True):
                 latest.setdefault((run['workflow_id'], run['event']), run)
+            # #85: pending CI and missing CI are different states. Waiting for
+            # a running check is normal (silent None); a head with no observed
+            # runs at all is a concrete blocker worth a visible reason, and
+            # it must never be confused with a confirmed merge conflict.
+            if not latest:
+                return skip('no CI runs observed for the current head')
             if any(r['status'] != 'completed' for r in latest.values()):
                 return None
             failed = [r for r in latest.values() if r['conclusion'] == 'failure']
@@ -594,28 +600,35 @@ TRANSIENT_STAGES = {'prepare', 'refresh', 'preflight', 'publish', 'recovery'}
 MODEL_STAGES = {'work', 'repair'}
 DETERMINISTIC_STAGES = {'recheck'}
 SUCCESSFUL = ('success', 'skipped', 'neutral')
-TRANSIENT_RUN = ('cancelled', 'timed_out', 'action_required')
 
 
 def job_stage(job):
     return job['name'].removeprefix('task / ')
 
 
-def classify_failure(run, jobs=None):
-    """Classify a completed worker run as 'transient' or 'deterministic'.
+def failure_class(run, jobs=None):
+    """Fine-grained, sanitized failure class for evidence and routing (#85).
 
-    Transient covers infrastructure, API and model attempt failures: the
-    same authorized candidate may be re-dispatched after a bounded backoff.
-    Deterministic means the current head still fails validation and an
-    unchanged retry would only loop. Unknown stages classify deterministically
-    (fail closed), and unavailable job evidence never enables a retry."""
+    Returns None for successful or still-active runs; otherwise exactly one
+    of 'timeout' (a wall-clock limit was hit: run conclusion timed_out, or a
+    job/step timed out, e.g. the exit-124 repair timeout of run
+    50670276738), 'runner' (the run died before any job produced evidence,
+    or was cancelled/required action), 'model' (a model stage died mid
+    attempt), 'api' (an infrastructure/API stage failed) or 'deterministic'
+    (the current head itself still fails validation; an unchanged retry
+    would only loop). Unknown stages and unavailable job evidence classify
+    deterministically (fail closed). Only job/step names and conclusions
+    are inspected: no log content, secrets or prompts.
+    """
     if run.get('status') != 'completed':
         return None
     conclusion = run.get('conclusion')
     if conclusion in SUCCESSFUL:
         return None
-    if conclusion in TRANSIENT_RUN:
-        return 'transient'
+    if conclusion == 'timed_out':
+        return 'timeout'
+    if conclusion in ('cancelled', 'action_required'):
+        return 'runner'
     if conclusion != 'failure':
         return 'deterministic'
     if jobs is None:
@@ -627,7 +640,13 @@ def classify_failure(run, jobs=None):
     if not failed:
         # The run died before materializing any job (for example a runner
         # loss); there is no candidate-describing evidence.
-        return 'transient'
+        return 'runner'
+    if any(job.get('conclusion') == 'timed_out'
+           or any(step.get('conclusion') == 'timed_out' for step in job.get('steps') or [])
+           for job in failed):
+        # A job-level wall-clock limit (exit 124) is an attempt failure of
+        # infrastructure proportion, never evidence that the code is red.
+        return 'timeout'
     stages = {job_stage(job) for job in failed}
     if stages & DETERMINISTIC_STAGES:
         return 'deterministic'
@@ -636,11 +655,29 @@ def classify_failure(run, jobs=None):
         # unrepairable (infrastructure) and when the repair left the code red.
         repair = next((job for job in jobs if job_stage(job) == 'repair'), None)
         if repair is None or repair.get('conclusion') != 'success':
-            return 'transient'
+            return 'model' if repair is not None else 'api'
         return 'deterministic'
     if stages <= TRANSIENT_STAGES | MODEL_STAGES:
-        return 'transient'
+        return 'api' if stages & TRANSIENT_STAGES else 'model'
     return 'deterministic'
+
+
+TRANSIENT_CLASSES = frozenset({'timeout', 'runner', 'model', 'api'})
+
+
+def classify_failure(run, jobs=None):
+    """Classify a completed worker run as 'transient' or 'deterministic'.
+
+    Transient covers timeout, runner, API and model attempt failures: the
+    same authorized candidate may be re-dispatched after a bounded backoff.
+    Deterministic means the current head still fails validation and an
+    unchanged retry would only loop. The fine-grained class lives in
+    failure_class(); unknown stages classify deterministically (fail closed),
+    and unavailable job evidence never enables a retry."""
+    kind = failure_class(run, jobs)
+    if kind is None:
+        return None
+    return 'deterministic' if kind == 'deterministic' else 'transient'
 
 
 def transient_state(history, identity, classify=classify_failure):
@@ -680,7 +717,8 @@ def escalate_transient(n, identity, history):
     if any(marker in (c.get('body') or '') for c in api(query(f'issues/{n}/comments'), pages=True)):
         return
     runs = [run for run in history if (worker_identity(run) or ())[:2] == identity]
-    links = '\n'.join(f'- run {run["run_number"]}: {run["html_url"]} ({run.get("conclusion")})'
+    links = '\n'.join(f'- run {run["run_number"]}: {run["html_url"]} '
+                      f'({run.get("conclusion")}, class {failure_class(run) or "unknown"})'
                       for run in runs[-streak:][-3:])
     body = (f'{marker}\n\u26d4 Automatic recovery stopped after {streak} consecutive '
             f'infrastructure, API or model failures of this candidate '
@@ -1047,7 +1085,11 @@ def escalate_ci(n, pn, sha, failed):
            and marker in (c.get('body') or '').splitlines()
            for c in api(query(f'issues/{n}/comments'), pages=True)):
         return
-    links = '\n'.join(f'- {r["name"]}: {r["html_url"]}' for r in failed[:5])
+    links = '\n'.join(f'- {r["name"]}: {r["html_url"]} '
+                      f'({r.get("conclusion") or "unknown"}, '
+                      f'{"timeout" if r.get("conclusion") == "timed_out" else "exit"} '
+                      f'attempt {r.get("run_attempt", 1)})'
+                      for r in failed[:5])
     body = (f'{marker}\n\u26d4 The CI repair budget of {CI_BUDGET} consecutive repair commits '
             f'is exhausted on PR #{pn}.\n\nFailing workflows at head `{sha[:10]}`:\n{links}\n\n'
             'Push any regular commit to the branch to grant a fresh repair budget, '
