@@ -214,6 +214,8 @@ class DispatchTests(unittest.TestCase):
         patcher = patch.dict(os.environ, {**ENV, **overrides})
         patcher.start()
         self.addCleanup(patcher.stop)
+        agent._REFETCH_CACHE.clear()
+        self.addCleanup(agent._REFETCH_CACHE.clear)
 
     def review_run(self, task=REVIEW_TASK, n=1, run_status='in_progress', retry_of=0):
         return {'id': 300 + n, 'run_number': n, 'status': run_status, 'head_branch': 'main',
@@ -224,8 +226,9 @@ class DispatchTests(unittest.TestCase):
     def test_parallel_events_cannot_produce_duplicate_review_jobs(self):
         self.env()
         active = self.review_run()
-        prs, issues, attempted = review.reservations([active, active])
+        prs, issues, attempted, unknown = review.reservations([active, active])
         self.assertEqual((prs, issues), ({1880}, {1900}))
+        self.assertEqual(unknown, [])
         self.assertEqual(attempted, {(1880, review.candidate_key(REVIEW_TASK))})
         with patch.object(review, 'worker_history', return_value=[active]), \
                 patch.object(review, 'eligible_reviews', return_value=[REVIEW_TASK]) as select, \
@@ -237,20 +240,67 @@ class DispatchTests(unittest.TestCase):
     def test_completed_history_still_suppresses_the_same_candidate(self):
         self.env()
         done = self.review_run(run_status='completed')
-        prs, issues, attempted = review.reservations([done])
-        self.assertEqual((prs, issues), (set(), set()))
+        prs, issues, attempted, unknown = review.reservations([done])
+        self.assertEqual((prs, issues, unknown), (set(), set(), []))
         with patch.object(review, 'worker_history', return_value=[done]), \
                 patch.object(review, 'eligible_reviews', return_value=[REVIEW_TASK]), \
                 patch.object(review, 'dispatch_one') as dispatch:
             review.dispatch_scan([], set(), prs, attempted | {(1880, review.candidate_key(REVIEW_TASK))})
             dispatch.assert_not_called()
 
-    def test_unrecognized_active_review_identity_fails_closed(self):
+    def test_ambiguous_review_identity_recovers_by_authoritative_refetch(self):
+        # #86 production replay: the list projection exposed only the workflow
+        # name for an active review run (50710312454). The authoritative record
+        # resolves it within the scan; no global stop, no duplicate dispatch.
         self.env()
-        with self.assertRaisesRegex(RuntimeError, 'Unrecognized active review'):
-            review.reservations([{'status': 'in_progress', 'name': 'MrMap Review task',
-                                  'path': '.github/workflows/review-work.yml',
-                                  'display_title': 'garbage'}])
+        stale = {'id': 400, 'status': 'in_progress', 'name': 'MrMap Review task',
+                 'path': '.github/workflows/review-work.yml',
+                 'display_title': 'MrMap Review task'}
+        with patch.object(review.agent, 'controller_api', return_value=self.review_run()) as fetch:
+            prs, issues, attempted, unknown = review.reservations([stale])
+        self.assertEqual((prs, issues), ({1880}, {1900}))
+        self.assertEqual(unknown, [])
+        fetch.assert_called_once_with('actions/runs/400')
+
+    def test_persistent_ambiguous_review_identity_holds_review_only(self):
+        # #86: a run that stays unknown produces an actionable blocked reason
+        # and a conservative per-scan hold — never an exception loop and never
+        # an unsafe ignore.
+        self.env()
+        stale = {'id': 401, 'status': 'in_progress', 'name': 'MrMap Review task',
+                 'path': '.github/workflows/review-work.yml', 'display_title': 'garbage'}
+        with patch.object(review.agent, 'controller_api', return_value=stale):
+            prs, issues, attempted, unknown = review.reservations([stale])
+        self.assertEqual((prs, issues, attempted), (set(), set(), set()))
+        self.assertEqual([record['run'] for record in unknown], [401])
+        self.assertEqual(unknown[0]['reason'], 'unrecognized active review identity')
+        with patch.object(review, 'worker_history', return_value=[]), \
+                patch.object(review, 'eligible_reviews') as select, \
+                patch.object(review, 'dispatch_one') as dispatch:
+            review.dispatch_scan([], set(), prs, attempted, unknown)
+            select.assert_not_called()
+            dispatch.assert_not_called()
+        # An explicit maintainer retry stays closed while the identity is ambiguous.
+        with patch.dict(os.environ, {'REQUESTED_REVIEW': '1880'}):
+            with self.assertRaises(ValueError):
+                review.dispatch_scan([], set(), prs, attempted, unknown)
+
+    def test_unrelated_review_named_run_is_isolated(self):
+        # #86: isolation only when proven unrelated by the authoritative path.
+        self.env()
+        impostor = {'id': 402, 'status': 'in_progress', 'name': 'MrMap Review task',
+                    'display_title': 'weekly report'}
+        authoritative = dict(impostor, path='.github/workflows/dashboard.yml')
+        with patch.object(review.agent, 'controller_api', return_value=authoritative):
+            prs, issues, attempted, unknown = review.reservations([impostor])
+        self.assertEqual((prs, issues, attempted, unknown), (set(), set(), set(), []))
+
+    def test_completed_ambiguous_review_never_consumes_capacity(self):
+        self.env()
+        done = {'id': 403, 'status': 'completed', 'name': 'MrMap Review task',
+                'path': '.github/workflows/review-work.yml', 'display_title': 'garbage'}
+        prs, issues, attempted, unknown = review.reservations([done])
+        self.assertEqual((prs, issues, unknown), (set(), set(), []))
 
     def test_free_slot_dispatches_once_and_history_never_replays(self):
         self.env()
@@ -311,8 +361,8 @@ class DispatchTests(unittest.TestCase):
         task = dict(REVIEW_TASK, kind='ci')
         with patch.object(agent, 'worker_history', return_value=[]), \
                 patch.object(agent, 'active_controller_runs', return_value=[]), \
-                patch.object(agent, 'reservations', return_value=(set(), set())), \
-                patch.object(review, 'reservations', return_value=(set(), set(), set())), \
+                patch.object(agent, 'reservations', return_value=(set(), set(), [])), \
+                patch.object(review, 'reservations', return_value=(set(), set(), set(), [])), \
                 patch.object(agent, 'eligible_tasks', return_value=[task]), \
                 patch.object(agent, 'dispatch_one'), patch.object(review, 'dispatch_scan') as scan:
             agent.dispatch()
@@ -351,15 +401,15 @@ class DispatchTests(unittest.TestCase):
         build_task = {'issue': 1900, 'kind': 'new', 'sha': SHA, 'issue_updated': 'c' * 64}
         with patch.object(agent, 'worker_history', return_value=[]), \
                 patch.object(agent, 'active_controller_runs', return_value=[]), \
-                patch.object(agent, 'reservations', return_value=({1900}, set())), \
-                patch.object(review, 'reservations', return_value=({1880}, {1801}, set())), \
+                patch.object(agent, 'reservations', return_value=({1900}, set(), [])), \
+                patch.object(review, 'reservations', return_value=({1880}, {1801}, set(), [])), \
                 patch.object(agent, 'eligible_tasks', return_value=[build_task]) as select, \
                 patch.object(agent, 'dispatch_one'), \
                 patch.object(review, 'dispatch_scan') as scan:
             agent.dispatch()
             # Build admission excludes issues under active review; review sees the union too.
             self.assertEqual(select.call_args[0][1], {1900, 1801})
-            scan.assert_called_once_with([], {1900, 1801}, {1880}, set())
+            scan.assert_called_once_with([], {1900, 1801}, {1880}, set(), [])
 
     def test_review_run_identity_is_not_a_build_identity(self):
         self.env()

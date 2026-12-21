@@ -29,9 +29,11 @@ class DispatchTests(unittest.TestCase):
         # the reviewer has its own suite in test_review. Real dispatcher runs
         # export REQUESTED_REVIEW, so it must be pinned here as well.
         env = patch.dict(os.environ, {**ENV, 'AGENT_REVIEW_ENABLED': 'false',
-                                      'REQUESTED_REVIEW': ''})
+                                      'REQUESTED_ISSUE': '', 'REQUESTED_REVIEW': ''})
         env.start()
         self.addCleanup(env.stop)
+        agent._REFETCH_CACHE.clear()
+        self.addCleanup(agent._REFETCH_CACHE.clear)
 
     def test_exact_fingerprint_is_stable_and_changes_with_authorization(self):
         self.assertEqual(agent.candidate_key(TASK),
@@ -44,15 +46,16 @@ class DispatchTests(unittest.TestCase):
     def test_reserve_pending_runs_before_jobs_exist_and_dedupe_active_views(self):
         pending = run(status='pending')
         finished = run(OTHER, 2, 'completed')
-        active, attempted = agent.reservations([pending, finished], [pending])
+        active, attempted, unknown = agent.reservations([pending, finished], [pending])
         self.assertEqual(active, {670})
+        self.assertEqual(unknown, [])
         self.assertEqual(attempted, {(670, agent.candidate_key(TASK)),
                                      (742, agent.candidate_key(OTHER))})
 
     def test_active_recovery_counts_and_legacy_batch_fails_closed(self):
         recovery = {'status': 'queued', 'name': 'Process one issue',
                     'display_title': 'Process issue #742'}
-        active, _ = agent.reservations([run()], [recovery])
+        active, _, _ = agent.reservations([run()], [recovery])
         self.assertEqual(active, {670, 742})
         with self.assertRaisesRegex(RuntimeError, 'Legacy batch'):
             agent.reservations([], [{'status': 'in_progress', 'name': 'MrMap Agent',
@@ -60,12 +63,12 @@ class DispatchTests(unittest.TestCase):
         # New pending dispatcher wakeups are not worker reservations.
         self.assertEqual(agent.reservations([], [{'status': 'pending', 'name': 'MrMap Agent',
                                                  'display_title': agent.DISPATCH_TITLE}]),
-                         (set(), set()))
+                         (set(), set(), []))
 
     def test_rest_run_name_can_be_display_title_instead_of_workflow_name(self):
         record = run(status='pending')
         record.update(name=record['display_title'], path='.github/workflows/agent-work.yml')
-        active, attempted = agent.reservations([], [record])
+        active, attempted, _ = agent.reservations([], [record])
         self.assertEqual(active, {670})
         self.assertEqual(attempted, {(670, agent.candidate_key(TASK))})
         recovery = {'status': 'queued', 'name': 'Process issue #742',
@@ -76,9 +79,122 @@ class DispatchTests(unittest.TestCase):
                                      'display_title': 'mrmap-agent-wakeup',
                                      'path': '.github/workflows/agent.yml'}])
 
-    def test_unknown_active_identity_fails_closed(self):
-        with self.assertRaises(RuntimeError):
-            agent.reservations([dict(run(), display_title='unknown')], [])
+    def test_unknown_active_identity_recovers_via_authoritative_refetch(self):
+        # #86: an unrendered or transitional run-name is eventually consistent;
+        # the authoritative single-run record resolves it within the same scan.
+        stale = dict(run(), display_title='MrMap Agent task')
+        with patch('agent.controller_api', return_value=run()) as fetch:
+            active, attempted, unknown = agent.reservations([stale], [])
+        self.assertEqual(active, {670})
+        self.assertEqual(unknown, [])
+        fetch.assert_called_once_with('actions/runs/101')
+
+    def test_persistent_ambiguity_reserves_capacity_instead_of_global_stop(self):
+        # #86: a run that stays unknown never raises; it conservatively reserves
+        # capacity and closes the scan it cannot be attributed to. The next
+        # scan recovers once the record resolves, without duplicate scheduling.
+        stale = dict(run(), display_title='garbage')
+        with patch('agent.controller_api', return_value=stale):
+            active, attempted, unknown = agent.reservations([stale], [])
+        self.assertEqual((active, attempted), (set(), set()))
+        self.assertEqual([record['run'] for record in unknown], [101])
+        self.assertEqual(unknown[0]['reason'], 'unrecognized active worker identity')
+        resolved = run()
+        with patch('agent.worker_history', side_effect=[[stale], [resolved]]), \
+                patch('agent.active_controller_runs', return_value=[]), \
+                patch('agent.controller_api', side_effect=[stale, resolved]), \
+                patch('agent.eligible_tasks', return_value=[OTHER]) as select, \
+                patch('agent.dispatch_one') as dispatch:
+            agent.dispatch()  # ambiguous: build admission closed, no exception
+            select.assert_not_called()
+            dispatch.assert_not_called()
+            agent.dispatch()  # resolved: normal admission resumes, exactly once
+            dispatch.assert_called_once_with(OTHER, 0)
+
+    def test_blocked_reason_is_machine_readable(self):
+        stale = dict(run(), display_title='garbage')
+        with patch('agent.controller_api', return_value=stale), \
+                patch('agent.worker_history', return_value=[stale]), \
+                patch('agent.active_controller_runs', return_value=[]), \
+                patch('agent.eligible_tasks') as select, \
+                patch('agent.dispatch_one'), \
+                patch('builtins.print') as out:
+            agent.dispatch()
+        select.assert_not_called()
+        lines = [str(c) for c in out.call_args_list if 'MrMap-Dispatch-Blocked' in str(c)]
+        self.assertTrue(lines)
+        self.assertIn('unrecognized active worker identity', lines[0])
+
+    def test_unrelated_run_is_isolated_by_authoritative_path(self):
+        # Only proven-unrelated runs are ignored: the authoritative path
+        # belongs to another workflow and the title carries no identity.
+        impostor = {'id': 150, 'status': 'in_progress', 'name': 'MrMap Agent task',
+                    'display_title': 'nightly maintenance'}
+        authoritative = dict(impostor, path='.github/workflows/serena-eval.yml')
+        with patch('agent.controller_api', return_value=authoritative):
+            active, attempted, unknown = agent.reservations([], [impostor])
+        self.assertEqual((active, attempted, unknown), (set(), set(), []))
+
+    def test_transient_transport_error_retries_idempotent_reads(self):
+        # #86: a short network blip must not fail the whole dispatch scan.
+        import io as _io
+        import json as _json
+        from urllib.error import URLError
+
+        calls = []
+
+        class Resp(_io.StringIO):
+            headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def urlopen(req, timeout=None):
+            calls.append(1)
+            if len(calls) == 1:
+                raise URLError('connection reset by peer')
+            return Resp(_json.dumps({'workflow_runs': []}))
+
+        with patch('agent.urlopen', urlopen), patch.dict(os.environ, {'CONTROLLER_TOKEN': 't'}):
+            self.assertEqual(agent.controller_api('actions/workflows/x/runs'), {'workflow_runs': []})
+        self.assertEqual(len(calls), 2)
+        # Mutations are never replayed on a transport error.
+        calls.clear()
+
+        def urlopen_write(req, timeout=None):
+            calls.append(1)
+            raise URLError('connection reset by peer')
+
+        with patch('agent.urlopen', urlopen_write), patch.dict(os.environ, {'CONTROLLER_TOKEN': 't'}):
+            with self.assertRaises(RuntimeError):
+                agent.controller_api('actions/workflows/x/dispatches', {'a': 1})
+        self.assertEqual(len(calls), 1)
+
+    def test_unknown_review_identity_consumes_shared_capacity(self):
+        # #86: an ambiguous review run may hold a fleet runner; it conservatively
+        # consumes a shared admission slot and closes review admission only.
+        review_run = {'id': 300, 'status': 'in_progress', 'name': 'MrMap Review task',
+                      'path': '.github/workflows/review-work.yml',
+                      'display_title': 'MrMap Review task'}
+        with patch.dict(os.environ, {'AGENT_REVIEW_ENABLED': 'true',
+                                     'AGENT_REVIEW_PARALLEL': '1'}), \
+                patch('agent.controller_api', return_value=review_run), \
+                patch('agent.worker_history', return_value=[]), \
+                patch('agent.active_controller_runs', return_value=[review_run]), \
+                patch('review.worker_history', return_value=[]), \
+                patch('review.eligible_reviews') as rselect, \
+                patch('review.dispatch_one') as rdispatch, \
+                patch('agent.eligible_tasks', return_value=[TASK, OTHER, THIRD]), \
+                patch('agent.dispatch_one') as bdispatch:
+            agent.dispatch()
+        # AGENT_PARALLEL=2 minus one conservative slot leaves exactly one build
+        # dispatch; the review scan stays closed until the identity resolves.
+        bdispatch.assert_called_once_with(TASK, 0)
+        rselect.assert_not_called()
+        rdispatch.assert_not_called()
 
     def test_full_cap_and_refill_while_other_worker_is_still_running(self):
         a, b = run(), run(OTHER, 2)
