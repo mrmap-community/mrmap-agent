@@ -34,7 +34,8 @@ class DashboardTests(unittest.TestCase):
         assignments, tasks = snapshot(runs)
         self.assertEqual(set(assignments), {'mrmap-runner-01', 'mrmap-runner-02'})
         self.assertIn(1281, tasks)
-        body = render(runs, issues, NOW)
+        body = render(runs, issues, NOW, {111: ('eligible', 'no permitted open PR yet'),
+                                          113: ('manual pause', 'agent: paused label set by a human')})
         self.assertTrue(body.startswith(MARKER))
         self.assertIn('2 runners with active controller jobs', body)
         self.assertIn('Systemtest', body)
@@ -42,7 +43,9 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('6m', body)
         self.assertIn('/actions/runs/42/job/43', body)
         self.assertNotIn('mrmap-runner-03 |', body)
-        self.assertIn('Approved without a visible active run (1)', body)
+        self.assertIn('Queue by evidence (2)', body)
+        self.assertIn('**eligible** (1)', body)
+        self.assertIn('**manual pause** (1)', body)
         self.assertIn('Attention (2)', body)
         self.assertIn('validating', body)
         self.assertIn('queued', body)
@@ -78,6 +81,7 @@ class DashboardTests(unittest.TestCase):
 
     def test_target_guard(self):
         with patch('dashboard.collect_runs', return_value=[]), patch('dashboard.collect_issues', return_value={}), \
+                patch('dashboard.pages', return_value=[]), \
                 patch('dashboard.gh', return_value={'state': 'open', 'body': 'unrelated'}) as gh:
             with self.assertRaises(RuntimeError):
                 main()
@@ -85,6 +89,7 @@ class DashboardTests(unittest.TestCase):
 
     def test_refresh_only_target(self):
         with patch('dashboard.collect_runs', return_value=[]), patch('dashboard.collect_issues', return_value={}), \
+                patch('dashboard.pages', return_value=[]), \
                 patch('dashboard.gh', return_value={'state': 'open', 'body': MARKER}) as gh:
             main()
             self.assertEqual(gh.call_count, 2)
