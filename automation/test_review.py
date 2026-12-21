@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 import yaml
@@ -83,13 +84,15 @@ class FakeGitHub:
     """Minimal in-memory GitHub for the exact endpoints the reviewer uses."""
 
     def __init__(self, pr=None, issue=None, runs=None, reviews=None, comments=None, files=None,
-                 issue_comments=None, events=None):
+                 issue_comments=None, events=None, jobs=None, statuses=None):
         self.pr = pr or pr_fixture()
         self.issue = issue or issue_fixture()
         self.runs = runs if runs is not None else [ci_run()]
         self.reviews = reviews or []
         self.comments = comments or []
         self.issue_comments = issue_comments or []
+        self.jobs = jobs if jobs is not None else []
+        self.statuses = statuses if statuses is not None else []
         self.events = events if events is not None else [
             {'event': 'labeled', 'label': {'name': agent.PAUSED},
              'actor': {'login': review.review_bot()}, 'created_at': '2026-12-20T10:00:00Z'}]
@@ -113,6 +116,10 @@ class FakeGitHub:
             return self.issue
         if base == 'actions/runs':
             return self.runs
+        if base.startswith('actions/runs/') and base.endswith('/jobs'):
+            return self.jobs
+        if base.startswith('commits/') and base.endswith('/status'):
+            return self.statuses
         if base == 'pulls/1880/reviews':
             return self.reviews
         if base == 'pulls/1880/comments':
@@ -1334,7 +1341,7 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn('/opt/mrmap-security/publication.py scan', work_text)
         self.assertIn('git status --porcelain', work_text)
         self.assertIn('gh auth token', work_text)
-        for name in ('prepare', 'publish'):
+        for name in ('prepare', 'validate', 'publish'):
             job = task['jobs'][name]
             self.assertEqual(job['environment'], 'agent-github')
             self.assertEqual(job['runs-on'], 'ubuntu-latest')
@@ -1358,24 +1365,25 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(prepare['permission-issues'], 'read')
         self.assertEqual(prepare['permission-contents'], 'read')
         self.assertNotIn('write', prepare.values())
-        # #84: the publish job holds two identities. The pre-write validation
-        # step runs with a strictly read-only token; only the publication
-        # identity may write, and it is created after validation succeeded.
-        publish_tokens = tokens('publish')
-        self.assertEqual(len(publish_tokens), 2)
-        validate_token = next(t for t in publish_tokens if 'write' not in t.values())
+        # #84/#87: validation is its own job with a strictly read-only
+        # identity; only the separate publish job may write, and it runs
+        # only after validation succeeded.
+        validate_tokens = tokens('validate')
+        self.assertEqual(len(validate_tokens), 1)
+        validate_token = validate_tokens[0]
         self.assertEqual(validate_token['permission-pull-requests'], 'read')
         self.assertEqual(validate_token['permission-issues'], 'read')
         self.assertEqual(validate_token['permission-contents'], 'read')
-        publish = next(t for t in publish_tokens if 'write' in t.values())
+        self.assertNotIn('write', validate_token.values())
+        publish_tokens = tokens('publish')
+        self.assertEqual(len(publish_tokens), 1)
+        publish = publish_tokens[0]
         self.assertEqual(publish['permission-pull-requests'], 'write')
         self.assertEqual(publish['permission-statuses'], 'write')
         self.assertEqual(publish['permission-contents'], 'read')
-        steps = task['jobs']['publish']['steps']
-        names = [str(s.get('name', '')) for s in steps]
-        self.assertLess(names.index('Validate review result (trusted, pre-write)'),
-                        names.index('Publish formal review (never execute agent code here)'))
-        self.assertNotIn('merge', json.dumps(steps[-1]).lower())
+        self.assertNotIn('validate', [s.get('name', '') for s in
+                                      task['jobs']['publish']['steps']])
+        self.assertNotIn('merge', json.dumps(task['jobs']['publish']['steps'][-1]).lower())
 
     def test_dispatcher_and_status_listen_to_review_runs(self):
         self.assertIn('MrMap Review task', (ROOT / '.github/workflows/agent.yml').read_text())
@@ -1460,6 +1468,134 @@ class LifecycleSimulationTests(unittest.TestCase):
         json.dump(data, handle)
         handle.close()
         return handle.name
+
+
+class RecoveryContractTests(unittest.TestCase):
+    """#87: a failed trusted validation with no publication is retryable on
+    the same head; anything that may have written is never blindly replayed
+    and is instead reconciled from native evidence, strictly read-only."""
+
+    NOW = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc)
+
+    def run_record(self, run_number=1, conclusion='failure'):
+        return {'id': 900 + run_number, 'run_number': run_number,
+                'display_title': f'Review PR #1880 [{review.candidate_key(REVIEW_TASK)}] '
+                                 f'issue #1900 retry=0',
+                'status': 'completed', 'conclusion': conclusion,
+                'updated_at': '2026-12-20T10:00:00Z'}
+
+    def jobs(self, prepare='success', work='success', validate='success', publish='skipped'):
+        return [{'name': f'review / {name}', 'conclusion': conclusion}
+                for name, conclusion in (('prepare', prepare), ('work', work),
+                                         ('validate', validate), ('publish', publish))]
+
+    def retry(self, jobs, attempts=None):
+        history = attempts or [self.run_record()]
+        with patch.object(agent, 'worker_jobs', return_value=jobs), \
+                patch.object(agent, 'RETRY_BACKOFF_MINUTES', 30):
+            return review.retry_available(history, REVIEW_TASK, now=self.NOW)
+
+    def test_failed_validation_without_publication_is_retryable(self):
+        # The six production cases: validate rejected the result pre-write and
+        # the publish job never ran. Same head, budget and fences still apply.
+        self.assertTrue(self.retry(self.jobs(validate='failure')))
+
+    def test_pre_write_failures_stay_retryable(self):
+        self.assertTrue(self.retry(self.jobs(prepare='failure', work='skipped',
+                                             validate='skipped')))
+        self.assertTrue(self.retry(self.jobs(work='failure', validate='skipped')))
+        # A certain failure-status publication for failed work keeps working.
+        self.assertTrue(self.retry(self.jobs(work='failure', validate='skipped',
+                                             publish='success')))
+
+    def test_ambiguous_publication_is_never_blindly_retried(self):
+        for publish in ('failure', 'cancelled', 'timed_out'):
+            with self.subTest(publish=publish):
+                self.assertFalse(self.retry(self.jobs(validate='failure', publish=publish)))
+                self.assertFalse(self.retry(self.jobs(work='failure',
+                                                      validate='skipped', publish=publish)))
+
+    def test_missing_job_evidence_never_enables_a_retry(self):
+        for jobs in ([], None):
+            with self.subTest(jobs=jobs), \
+                    patch.object(agent, 'worker_jobs', return_value=jobs):
+                self.assertFalse(review.retry_available([self.run_record()],
+                                                        REVIEW_TASK, now=self.NOW))
+
+    def test_retry_budget_and_head_fence_survive_the_validation_path(self):
+        attempts = [dict(self.run_record(n), run_number=n) for n in (1, 2, 3)]
+        self.assertFalse(self.retry(self.jobs(validate='failure'), attempts=attempts))
+        # A different head is a different candidate: the failed run must not
+        # block it, which the identity filter in retry_available guarantees.
+        other = dict(REVIEW_TASK, sha='c' * 40)
+        with patch.object(agent, 'worker_jobs', return_value=self.jobs(validate='failure')):
+            self.assertFalse(review.retry_available([self.run_record()], other, now=self.NOW))
+
+    def reconcile(self, fake, run=None):
+        with patch.dict(os.environ, ENV), patch('sys.stdout', new_callable=io.StringIO) as out:
+            report = review.reconcile(run or self.run_record(), REVIEW_TASK, github=fake.api)
+        return report, out.getvalue()
+
+    def our_status(self, state='failure'):
+        return {'context': review.STATUS_CONTEXT, 'state': state,
+                'target_url': f'https://github.com/{agent.CONTROLLER}/actions/runs/901/job/1'}
+
+    def test_reconcile_published_is_read_only(self):
+        fake = FakeGitHub(reviews=[bot_review()], statuses=[self.our_status()])
+        report, logged = self.reconcile(fake)
+        self.assertEqual(report['outcome'], 'published')
+        self.assertEqual(report['native_review'], 'CHANGES_REQUESTED')
+        self.assertEqual(report['technical_status'], 'failure')
+        self.assertEqual(report['pr'], 1880)
+        self.assertEqual(report['run'], 901)
+        self.assertIn('MrMap-Review-Reconcile', logged)
+        self.assertEqual(fake.posts, [])  # reconciliation never writes
+
+    def test_reconcile_review_without_status(self):
+        fake = FakeGitHub(reviews=[bot_review()])
+        report, _ = self.reconcile(fake)
+        self.assertEqual(report['outcome'], 'review_without_status')
+        self.assertIsNone(report['technical_status'])
+        self.assertIn('never auto-replay', report['recovery'])
+
+    def test_reconcile_status_without_review_is_unreviewed(self):
+        fake = FakeGitHub(statuses=[self.our_status('success')])
+        report, _ = self.reconcile(fake)
+        self.assertEqual(report['outcome'], 'status_without_review')
+        self.assertIn('maintainer retry', report['recovery'])
+
+    def test_reconcile_no_evidence_and_forged_status(self):
+        fake = FakeGitHub()
+        report, _ = self.reconcile(fake)
+        self.assertEqual(report['outcome'], 'no_evidence')
+        # A status with our context but a foreign target proves nothing.
+        forged = dict(self.our_status(), target_url='https://evil.example/actions/runs/9')
+        report, _ = self.reconcile(FakeGitHub(statuses=[forged]))
+        self.assertEqual(report['outcome'], 'no_evidence')
+        # A review at another head is not evidence for this head either.
+        report, _ = self.reconcile(FakeGitHub(reviews=[bot_review(sha='c' * 40)]))
+        self.assertEqual(report['outcome'], 'no_evidence')
+
+    def test_non_retryable_failure_reconciles_instead_of_failing_silently(self):
+        self.env = patch.dict(os.environ, ENV)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        done = {'id': 901, 'run_number': 1, 'status': 'completed', 'conclusion': 'failure',
+                'updated_at': '2020-01-01T00:00:00Z', 'head_branch': 'main',
+                'display_title': f'Review PR #1880 [{review.candidate_key(REVIEW_TASK)}] '
+                                 f'issue #1900 retry=0'}
+        jobs = self.jobs(validate='failure', publish='failure')  # ambiguous write
+        fake = FakeGitHub(reviews=[bot_review()], statuses=[self.our_status()])
+        with patch.object(review, 'worker_history', return_value=[done]), \
+                patch.object(review, 'eligible_reviews', return_value=[REVIEW_TASK]), \
+                patch.object(agent, 'worker_jobs', return_value=jobs), \
+                patch.object(review, 'dispatch_one') as dispatch, \
+                patch.object(review, 'api', fake.api), \
+                patch('sys.stdout', new_callable=io.StringIO) as out:
+            review.dispatch_scan([], set(), set(), set())
+        dispatch.assert_not_called()
+        self.assertIn('MrMap-Review-Reconcile', out.getvalue())
+        self.assertEqual(fake.posts, [])
 
 
 if __name__ == '__main__':
