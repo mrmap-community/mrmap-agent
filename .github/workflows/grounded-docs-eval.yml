@@ -438,6 +438,36 @@ jobs:
             fi
             check "$name" "$version" "$query" "$expected" || failures=$((failures+1))
           done < docker/grounded-docs/packages.txt
+          # Tools and external documentation pinned by explicit commit (tools.txt).
+          while IFS='|' read -r name repo ref commit version path query expected; do
+            git init -q "$root/$name"
+            git -C "$root/$name" remote add origin "https://github.com/$repo.git"
+            if ! git -C "$root/$name" fetch -q --depth 1 origin "$commit"; then
+              echo "FETCH FAILED $name $commit"
+              failures=$((failures+1))
+              continue
+            fi
+            git -C "$root/$name" checkout -q FETCH_HEAD
+            if [ "$(git -C "$root/$name" rev-parse HEAD)" != "$commit" ]; then
+              echo "COMMIT MISMATCH $name $commit"
+              failures=$((failures+1))
+              continue
+            fi
+            echo "$name $version $commit ($ref)"
+            if [ ! -d "$root/$name/$path" ]; then
+              echo "MISSING SOURCE DIRECTORY $name $path"
+              failures=$((failures+1))
+              continue
+            fi
+            mkdir -p "$root/index/$name"
+            cp -a "$root/$name/$path/." "$root/index/$name/"
+            find "$root/index/$name" -type f \( -name '*.rst' -o -name '*.txt' \) -exec sh -c 'for f do mv "$f" "${f%.*}.md"; done' sh {} +
+            if ! docs scrape "$name" "file:///docs/$name" --version "$version"; then
+              failures=$((failures+1))
+              continue
+            fi
+            check "$name" "$version" "$query" "$expected" || failures=$((failures+1))
+          done < docker/grounded-docs/tools.txt
           echo "Exact dependency evaluation failures: $failures" >> "$GITHUB_STEP_SUMMARY"
           sudo apt-get update -qq
           sudo apt-get install -y poppler-utils
