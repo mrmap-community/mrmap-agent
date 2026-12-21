@@ -24,7 +24,8 @@ Rules:
 Write exactly one JSON object to the absolute path stored in the REVIEW_OUTPUT
 environment variable (`printf '%s' "$REVIEW_OUTPUT"` shows the path). This is
 the only file you may write. Do not merely print the object to stdout; stdout
-is discarded by the worker. No prose around the JSON:
+is discarded by the worker. No prose around the JSON. Output schema version 1;
+the trusted controller validates against exactly this shape:
 
 {
   "root_cause": "one or two sentences naming the blocking cause",

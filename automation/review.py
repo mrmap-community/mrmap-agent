@@ -20,20 +20,17 @@ from urllib.parse import quote
 import agent
 from agent import (OWNER, REPO, APPROVED, PAUSED, ADOPTED_PRS, api, query, output,
                    labels, permitted_pr, task_branch, target, candidate_key)
+# One versioned schema contract shared by prompt, worker and this trusted host (#84).
+# The worker executes the same module standalone; never give it GitHub credentials.
+from review_schema import (SCHEMA_VERSION, VERDICTS, PRIORITIES, BLOCKERS, MAX_FINDINGS,
+                           FINDING_SYNONYMS, ValidationFailure, sanitize, validate_review,
+                           validate_diagnosis, failure_line, passed_line)
 
 REVIEW_WORKER = 'review-work.yml'
 REVIEW_NAME = 'MrMap Review task'
 STATUS_CONTEXT = 'MrMap Technical Review'
 PROMPT_FILE = Path(__file__).resolve().parents[1] / 'prompts/review-v1.md'
 DIAGNOSIS_PROMPT_FILE = Path(__file__).resolve().parents[1] / 'prompts/diagnosis-v1.md'
-PRIORITIES = ('P0', 'P1', 'P2', 'P3')
-BLOCKERS = {'P0', 'P1'}
-MAX_FINDINGS = 50
-# Synonym field names seen in live model output, mapped onto the canonical finding
-# schema. They are promoted only when the canonical field is absent and the synonym
-# carries real text, so a finding that simply omits a required field still fails
-# closed (see validate_review): nothing is invented, only substance is rescued.
-FINDING_SYNONYMS = {'path': 'file', 'scenario': 'reproduction', 'test': 'regression_test'}
 MARKER = re.compile(r'^MrMap-Review-Commit: ([0-9a-f]{40})$', re.M)
 META = re.compile(r'<!-- MrMap-Review-Meta: (\{.*?\}) -->')
 FINDING = re.compile(r'<!-- MrMap-Finding: ([0-9a-f]{16}) -->')
@@ -456,11 +453,34 @@ def dispatch_scan(active_runs, blocked, active_prs, attempted, unknown=()):
             continue
         previous = latest(history, task, key)
         if previous and not retry_available(history, task):
+            # #87: a failed run that is not provably pre-write stays a hard
+            # stop for automatic replay, but it must not fail silently: the
+            # read-only reconciliation classifies the native evidence.
+            if previous.get('conclusion') in {'failure', 'timed_out', 'cancelled'}:
+                try:
+                    reconcile(previous, task)
+                except Exception as exc:  # never let reporting break dispatch
+                    print(f'PR #{task["pr"]}: review reconciliation failed: {exc}', flush=True)
             continue
         dispatch_one(task, previous['run_number'] if previous else 0)
         free -= 1
         active_prs.add(task['pr'])
         blocked.add(task['issue'])
+
+
+PRE_WRITE_STAGES = frozenset({'review / prepare', 'review / work', 'review / validate'})
+
+
+def pre_write_failure(jobs):
+    """True when every failure of a review run happened before any write
+    credential existed (#84/#87): prepare, work or validate failed and the
+    publish job was skipped or positively succeeded. The single read-only
+    contract shared by the retry path and the observability surfaces (#69);
+    it never re-derives scheduler policy elsewhere."""
+    if not jobs:
+        return False
+    failed = [j for j in jobs if j.get('conclusion') not in agent.SUCCESSFUL]
+    return bool(failed) and all(j.get('name') in PRE_WRITE_STAGES for j in failed)
 
 
 def retry_available(history, task, now=None):
@@ -482,13 +502,15 @@ def retry_available(history, task, now=None):
     if last.get('status') != 'completed' or last.get('conclusion') not in {'failure', 'timed_out', 'cancelled'}:
         return False
     jobs = agent.worker_jobs(last['id'])
-    if not jobs:
-        return False
-    failed = [j for j in jobs if j.get('conclusion') not in agent.SUCCESSFUL]
-    # The publish job is always run for failed work, but must have succeeded
-    # (or been skipped). Do not replay an uncertain write.
-    if not failed or any(j.get('name') not in {'review / prepare', 'review / work'}
-                         for j in failed):
+    # #87: the publish job is the only writer, and the trusted validate gate
+    # (#84) now runs in its own job before any write credential exists. A
+    # retry is provably safe only when every failure happened pre-write:
+    # prepare, work or validate failed and the publish job was skipped or
+    # positively succeeded (a certain failure-status write for failed work).
+    # Any failed/cancelled publish job that actually ran is an ambiguous
+    # write and remains a hard stop for automatic replay; reconcile()
+    # classifies it for humans from native evidence instead.
+    if not pre_write_failure(jobs):
         return False
     try:
         done = datetime.strptime(last['updated_at'], '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
@@ -496,6 +518,66 @@ def retry_available(history, task, now=None):
         return False
     now = now or datetime.now(timezone.utc)
     return (now - done).total_seconds() >= agent.RETRY_BACKOFF_MINUTES * len(attempts) * 60
+
+
+def technical_status(sha, github=None):
+    """This reviewer's own commit status at a head, read-only (#87).
+
+    Only statuses carrying our exact context and a target inside this
+    controller repository count, so neither an unrelated context nor a
+    foreign target can forge a technical pass or failure.
+    """
+    get = github or api
+    try:
+        combined = get(f'commits/{sha}/status', pages=True)
+    except Exception:
+        return None
+    statuses = combined.get('statuses', []) if isinstance(combined, dict) else (combined or [])
+    ours = [s for s in statuses
+            if s.get('context') == STATUS_CONTEXT
+            and f'github.com/{agent.CONTROLLER}/actions/runs/' in (s.get('target_url') or '')]
+    return ours[-1].get('state') if ours else None
+
+
+def reconcile(history, task, github=None):
+    """Classify an ambiguous publication outcome from native evidence (#87).
+
+    Called when a failed review run is not provably pre-write and therefore
+    must never be replayed automatically. This is strictly read-only: it
+    publishes nothing, replays nothing and only emits one machine-readable
+    MrMap-Review-Reconcile line so the dispatcher log, the status page and
+    humans see what actually happened at the head and what recovery is safe.
+    """
+    get = github or api
+    pn, sha, issue = task['pr'], task['sha'], task['issue']
+    native = None
+    try:
+        marked = marked_reviews(get(f'pulls/{pn}/reviews', pages=True))
+    except Exception:
+        marked = []
+    at_head = [r for r in marked if r['sha'] == sha]
+    if at_head:
+        native = at_head[-1]['state']
+    technical = technical_status(sha, get)
+    published_status = technical in {'success', 'failure'}
+    if native and published_status:
+        outcome = 'published'
+        recovery = 'review and status agree; no action, never auto-replay'
+    elif native:
+        outcome = 'review_without_status'
+        recovery = 'maintainer may re-set the status; never auto-replay the review'
+    elif published_status:
+        outcome = 'status_without_review'
+        recovery = 'head is unreviewed; explicit maintainer retry required'
+    else:
+        outcome = 'no_evidence'
+        recovery = 'head is unreviewed; explicit maintainer retry required'
+    report = {'pr': pn, 'issue': issue, 'sha': sha, 'run': history.get('id'),
+              'outcome': outcome, 'native_review': native,
+              'technical_status': technical, 'recovery': recovery}
+    print('MrMap-Review-Reconcile '
+          + json.dumps(report, separators=(',', ':'), sort_keys=True), flush=True)
+    return report
 
 
 def admission_allowed(task):
@@ -625,89 +707,6 @@ def prepare(pn):
     print(f'Prepared {task["kind"]} of PR #{pn} at {task["sha"][:12]}')
 
 
-def validate_review(data, changed):
-    if not isinstance(data, dict):
-        raise ValueError('Review must be a JSON object')
-    # Observed live: a model wrapped the whole review under a top-level 'review' key
-    # ({"review": {...}, "model": "..."}), so verdict/summary/findings were all absent
-    # at the top level and a complete, valid review was discarded. Unwrap it only when a
-    # nested 'review' object carries its own verdict string; the unwrapped object then
-    # runs the identical fail-closed checks below, so verdict normalisation stays in
-    # force (a nested verdict of 'approve' still raises). The outer model is kept when
-    # the inner object carries none.
-    if not isinstance(data.get('verdict'), str) and isinstance(data.get('review'), dict) \
-            and isinstance(data['review'].get('verdict'), str):
-        inner = data['review']
-        if not isinstance(inner.get('model'), str) and isinstance(data.get('model'), str):
-            inner = {**inner, 'model': data['model']}
-        data = inner
-    verdict = data.get('verdict')
-    if verdict not in {'pass', 'changes', 'comment'}:
-        raise ValueError('Invalid review verdict')
-    summary = data.get('summary')
-    if not isinstance(summary, str) or not summary.strip() or len(summary) > 6000:
-        raise ValueError('Invalid review summary')
-    raw = data.get('findings')
-    if not isinstance(raw, list) or len(raw) > MAX_FINDINGS:
-        raise ValueError('Invalid findings list')
-    findings = []
-    for item in raw:
-        if not isinstance(item, dict):
-            raise ValueError('Invalid finding')
-        # Some models emit a synonym schema (file/reproduction/regression_test). Promote
-        # those onto the canonical fields only when the canonical field is absent and the
-        # synonym carries non-empty text, so a genuinely missing required field still
-        # raises below (fail-closed preserved; observed live on a P1 blocker whose only
-        # fault was these field-name synonyms, which had discarded the whole review).
-        for canonical, synonym in FINDING_SYNONYMS.items():
-            if canonical not in item and isinstance(item.get(synonym), str) \
-                    and item[synonym].strip():
-                item = {**item, canonical: item[synonym]}
-        priority, path, line = item.get('priority'), item.get('path'), item.get('line')
-        if priority not in PRIORITIES:
-            raise ValueError('Invalid finding priority')
-        # A malformed location must never discard the whole review (observed live:
-        # one hallucinated path failed publication of an otherwise complete review).
-        # Keep the finding as a body note without position instead.
-        if not isinstance(path, str) or not 0 < len(path) <= 300 \
-                or path.startswith('/') or '..' in path.split('/'):
-            path, line = None, None
-        if line is not None and (not isinstance(line, int) or isinstance(line, bool) or line < 1):
-            line = None
-        fields = {}
-        for key in ('category', 'scenario', 'impact', 'fix'):
-            value = item.get(key)
-            if not isinstance(value, str) or not value.strip() or len(value) > 4000:
-                raise ValueError('Invalid finding ' + key)
-            fields[key] = ' '.join(value.split())
-        # `description` is the finding headline; scenario/impact/fix carry the substance.
-        # A missing, blank or oversized headline must never discard an otherwise complete,
-        # actionable review (observed live: a full review was rejected only because the
-        # model omitted this optional field). Degrade to no headline, mirroring `test`.
-        description = item.get('description')
-        fields['description'] = (' '.join(description.split())[:4000]
-                                 if isinstance(description, str) and description.strip() else '')
-        test = item.get('test')
-        fields['test'] = test.strip() if isinstance(test, str) and len(test) <= 2000 else ''
-        fields.update({'priority': priority, 'path': path, 'line': line,
-                       'inline': line is not None and path in changed})
-        findings.append(fields)
-    if any(f['priority'] in BLOCKERS for f in findings):
-        verdict = 'changes'
-    elif verdict == 'changes':
-        verdict = 'comment'
-    if verdict == 'pass' and findings:
-        verdict = 'comment'
-    model = data.get('model')
-    return {'verdict': verdict, 'summary': ' '.join(summary.split()), 'findings': findings,
-            'model': model if isinstance(model, str) and len(model) <= 120 else 'unknown'}
-
-
-def sanitize(text):
-    """Neutralize mentions in untrusted model output without losing readability."""
-    return re.sub(r'@([A-Za-z0-9][A-Za-z0-9-]{0,38})', lambda m: '@\u200b' + m.group(1), text)
-
-
 def finding_text(finding):
     headline = f'**[{finding["priority"]}] {finding["category"]}**'
     if finding['description']:
@@ -719,36 +718,6 @@ def finding_text(finding):
     if finding['test']:
         lines.append(f'*Required regression test:* {sanitize(finding["test"])}')
     return '\n'.join(lines)
-
-
-def validate_diagnosis(data):
-    """Fail-closed schema for the diagnosis role: one root cause, one to three
-    grounded steps, one confidence value. It proposes; it never judges code."""
-    if not isinstance(data, dict):
-        raise ValueError('Diagnosis must be a JSON object')
-    root_cause = data.get('root_cause')
-    if not isinstance(root_cause, str) or not root_cause.strip() or len(root_cause) > 4000:
-        raise ValueError('Invalid diagnosis root cause')
-    steps = data.get('plan')
-    if not isinstance(steps, list) or not 1 <= len(steps) <= 3:
-        raise ValueError('Diagnosis plan must hold one to three steps')
-    plan = []
-    for step in steps:
-        if not isinstance(step, dict):
-            raise ValueError('Invalid diagnosis step')
-        cleaned = {}
-        for field in ('action', 'evidence'):
-            value = step.get(field)
-            if not isinstance(value, str) or not value.strip() or len(value) > 2000:
-                raise ValueError('Invalid diagnosis step ' + field)
-            cleaned[field] = ' '.join(value.split())
-        plan.append(cleaned)
-    confidence = data.get('confidence')
-    if confidence not in {'high', 'medium', 'low'}:
-        raise ValueError('Invalid diagnosis confidence')
-    model = data.get('model')
-    return {'root_cause': ' '.join(root_cause.split()), 'plan': plan, 'confidence': confidence,
-            'model': model if isinstance(model, str) and len(model) <= 120 else 'unknown'}
 
 
 def diagnosis_body(task, diagnosis, key, run_url):
@@ -845,6 +814,32 @@ def post_review(task, review, counts, fresh, run_url):
            + ' '.join(f'{p} {counts[p]}' for p in PRIORITIES) + ')', run_url)
 
 
+def validate(pn):
+    """Trusted pre-write validation gate (#84).
+
+    Runs on the publish host with a read-only identity before any write
+    credential exists, and emits a sanitized machine-readable outcome line so
+    the dispatcher (#87) and status plane (#69) can classify a pre-publication
+    rejection from durable step evidence. publish() re-validates independently;
+    this step never mutates anything.
+    """
+    task = json.loads(os.environ['TASK'])
+    kind = 'diagnosis' if task.get('kind') == 'diagnosis' else 'review'
+    data = json.loads(Path(os.environ['REVIEW_JSON']).read_text(encoding='utf-8'))
+    changed = frozenset()
+    if kind == 'review':
+        changed = {f['filename'] for f in api(query(f'pulls/{pn}/files'), pages=True)}
+    try:
+        if kind == 'review':
+            validate_review(data, changed)
+        else:
+            validate_diagnosis(data)
+    except ValidationFailure as exc:
+        print(failure_line(kind, task, exc, data), flush=True)
+        raise
+    print(passed_line(kind, task), flush=True)
+
+
 def publish(pn):
     task = json.loads(os.environ['TASK'])
     run_url = f'https://github.com/{agent.CONTROLLER}/actions/runs/{os.environ["GITHUB_RUN_ID"]}'
@@ -882,6 +877,7 @@ def publish(pn):
         try:
             diagnosis = validate_diagnosis(data)
         except ValueError as exc:
+            print(failure_line('diagnosis', task, exc, data), flush=True)
             preview = re.sub(r'\s+', ' ', sanitize(json.dumps(data, ensure_ascii=True)))[:300]
             print(f'Rejected diagnosis for PR #{pn} at {task["sha"][:12]}: {exc}. '
                   f'Refused output preview: {preview}', flush=True)
@@ -899,13 +895,14 @@ def publish(pn):
     try:
         review = validate_review(data, changed)
     except ValueError as exc:
-        # Fail-closed stays the contract, but the rejected structure was previously
-        # discarded silently (only "Invalid review verdict" survived in the log),
-        # leaving the model's actual output unobservable. Keep a capped, sanitized
-        # preview so a review that keeps re-dispatching can be diagnosed from the
-        # Actions log. Collapse whitespace so the value cannot smuggle a new `::`
-        # workflow command onto its own line, and neutralize mentions like the rest
-        # of this file. The exception is re-raised unchanged.
+        # Fail-closed stays the contract. The machine-readable line lets the
+        # dispatcher (#87) and status plane (#69) classify the pre-publication
+        # rejection; the human-readable preview below keeps the refused
+        # structure observable in the Actions log (it was previously discarded
+        # silently). Collapse whitespace so the value cannot smuggle a new `::`
+        # workflow command onto its own line, neutralize mentions like the rest
+        # of this file, and cap the size. The exception is re-raised unchanged.
+        print(failure_line('review', task, exc, data), flush=True)
         preview = json.dumps(data, ensure_ascii=True)
         preview = re.sub(r'\s+', ' ', sanitize(preview))[:300]
         print(f'Rejected review for PR #{pn} at {task["sha"][:12]}: {exc}. '
@@ -944,6 +941,8 @@ if __name__ == '__main__':
     command = sys.argv[1]
     if command == 'prepare':
         prepare(int(sys.argv[2]))
+    elif command == 'validate':
+        validate(int(sys.argv[2]))
     elif command == 'publish':
         publish(int(sys.argv[2]))
     else:

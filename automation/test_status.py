@@ -246,3 +246,140 @@ class ReconcileFailureTests(unittest.TestCase):
         self.assertEqual(apply_review('ci failed', 'changes requested'),
                          ('ci failed', 'changes requested'))
         self.assertEqual(apply_review('approved', None), ('approved', None))
+
+
+class ClassifyIssueTests(unittest.TestCase):
+    """#69 follow-up: the read-only classification contract exposes distinct,
+    evidence-based categories with actionable blockers and never invents a
+    runnable count or overrides a human decision."""
+
+    HEAD = 'a' * 40
+    KEY = 'b' * 64
+
+    def setUp(self):
+        self.pr = {'number': 2000, 'state': 'open', 'draft': False,
+                   'head': {'sha': self.HEAD, 'ref': 'agent/issue-1281',
+                            'repo': {'full_name': REPO}},
+                   'base': {'ref': 'develop'}, 'user': {'login': 'mrmap-agent-bot'}}
+        self.ci_ok = {'id': 9, 'workflow_id': 1, 'event': 'pull_request', 'name': 'CI',
+                      'status': 'completed', 'conclusion': 'success'}
+
+    def issue(self, *labels):
+        return {'state': 'open', 'labels': [{'name': name} for name in labels]}
+
+    def review_run(self, run_number=1, conclusion='failure'):
+        return {'id': 700 + run_number, 'run_number': run_number, 'status': 'completed',
+                'conclusion': conclusion,
+                'display_title': f'Review PR #2000 [{self.KEY}] issue #1281 retry=0'}
+
+    def classify(self, labels=(APPROVED,), task=None, mergeable=True, runs=None,
+                 review=None, review_history=(), jobs=None, diagnosis=(False, 0, 0),
+                 prs=None):
+        from unittest.mock import patch
+        from status import classify_issue
+
+        def gh(path, *args, **kwargs):
+            if path.startswith(f'repos/{REPO}/pulls?'):
+                return list(prs) if prs is not None else [dict(self.pr)]
+            if path == f'repos/{REPO}/pulls/2000':
+                return {'mergeable': mergeable}
+            raise AssertionError(path)
+
+        with patch('status.gh', side_effect=gh), \
+                patch('status.permitted_pr', return_value=True), \
+                patch('status.pages', return_value=[dict(self.ci_ok)] if runs is None
+                                                      else list(runs)), \
+                patch('status.review_state', return_value=review), \
+                patch('status.worker_jobs', return_value=jobs or []), \
+                patch('status.review_role.diagnosis_state', return_value=diagnosis):
+            return classify_issue(1281, self.issue(*labels), task=task,
+                                  review_history=review_history)
+
+    def test_human_pause_wins_over_everything(self):
+        category, _ = self.classify(labels=(APPROVED, PAUSED),
+                                    review_history=[self.review_run()],
+                                    jobs=[{'name': 'review / publish', 'conclusion': 'failure'}])
+        self.assertEqual(category, 'manual pause')
+
+    def test_unapproved_is_not_agent_work(self):
+        self.assertIsNone(self.classify(labels=()))
+
+    def test_no_pr_is_eligible_without_a_runnable_claim(self):
+        category, blocker = self.classify(prs=[])
+        self.assertEqual(category, 'eligible')
+        self.assertIn('dispatcher', blocker)  # eligibility stated, not invented
+
+    def test_confirmed_conflict_is_not_pending_ci(self):
+        category, blocker = self.classify(mergeable=False,
+                                          runs=[dict(self.ci_ok, status='in_progress',
+                                                     conclusion=None)])
+        self.assertEqual(category, 'confirmed conflict')
+        self.assertIn('not pending CI', blocker)
+
+    def test_unknown_mergeability_waits_as_ci(self):
+        category, blocker = self.classify(mergeable=None,
+                                          runs=[dict(self.ci_ok, status='in_progress',
+                                                     conclusion=None)])
+        self.assertEqual(category, 'waiting CI')
+        self.assertIn('mergeability still unknown', blocker)
+
+    def test_missing_ci_is_named_not_green(self):
+        category, blocker = self.classify(runs=[])
+        self.assertEqual(category, 'waiting CI')
+        self.assertIn('no CI runs observed', blocker)
+
+    def test_failed_ci_names_the_failing_checks(self):
+        red = dict(self.ci_ok, id=8, workflow_id=2, conclusion='failure',
+                   name='Quality Assurance')
+        category, blocker = self.classify(runs=[self.ci_ok, red])
+        self.assertEqual(category, 'failed CI')
+        self.assertIn('Quality Assurance', blocker)
+
+    def test_ready_for_human_requires_the_technical_pass(self):
+        category, blocker = self.classify(review='ready for human review')
+        self.assertEqual(category, 'ready for human')
+        self.assertIn('human approval', blocker)
+
+    def test_changes_requested_is_pending_correction(self):
+        category, blocker = self.classify(review='changes requested')
+        self.assertEqual(category, 'eligible')
+        self.assertIn('correction', blocker)
+
+    def test_pending_diagnosis_is_its_own_category(self):
+        category, _ = self.classify(review='changes requested', diagnosis=(True, 0, 1))
+        self.assertEqual(category, 'exhausted/diagnosis')
+        # An answered request (plan for this head) is ordinary pending work.
+        category, _ = self.classify(review='changes requested', diagnosis=(True, 1, 1))
+        self.assertEqual(category, 'eligible')
+
+    def test_pre_write_review_failure_is_a_validation_retry(self):
+        category, blocker = self.classify(
+            review_history=[self.review_run()],
+            jobs=[{'name': 'review / validate', 'conclusion': 'failure'},
+                  {'name': 'review / publish', 'conclusion': 'skipped'}])
+        self.assertEqual(category, 'validation retry')
+        self.assertIn('before any write', blocker)
+
+    def test_failed_publish_is_an_ambiguous_write_not_a_retry(self):
+        category, blocker = self.classify(
+            review_history=[self.review_run()],
+            jobs=[{'name': 'review / publish', 'conclusion': 'failure'}])
+        self.assertEqual(category, 'ambiguous write')
+        self.assertIn('maintainer retry', blocker)
+
+    def test_only_the_latest_failed_review_run_counts(self):
+        old = self.review_run(1, 'failure')
+        good = self.review_run(2, 'success')
+        # The latest completed run succeeded, so the older failure is stale:
+        category, _ = self.classify(review_history=[old, good], review='ready for human review',
+                                    jobs=[{'name': 'review / validate', 'conclusion': 'failure'}])
+        self.assertEqual(category, 'ready for human')
+        # A newer failure (regardless of list order) is the recovery evidence:
+        newest = self.review_run(3, 'failure')
+        category, _ = self.classify(review_history=[good, newest],
+                                    jobs=[{'name': 'review / validate', 'conclusion': 'failure'}])
+        self.assertEqual(category, 'validation retry')
+
+    def test_active_task_short_circuits(self):
+        category, _ = self.classify(task=('working', 'r', 'link', True, ''))
+        self.assertEqual(category, 'active')
