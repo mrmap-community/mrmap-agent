@@ -8,7 +8,8 @@ import time
 from urllib.parse import quote
 
 from agent import (REPO, OWNER, APPROVED, PAUSED, DISPLAY_LABELS, RUNNER_LABELS,
-                   ADOPTED_PRS, task_branch, permitted_pr, is_agent_runner)
+                   ADOPTED_PRS, task_branch, permitted_pr, is_agent_runner, worker_jobs)
+import review as review_role
 from review import META, MARKER, STATUS_CONTEXT, review_bot, REVIEW_LABELS
 
 CONTROLLER = OWNER + '/mrmap-agent'
@@ -364,6 +365,100 @@ def evidence_phase(n, phase):
         print(f'#{n}: review state unavailable: {exc}')
         review_phase = None
     return apply_review(phase, review_phase)
+
+
+# #69 follow-up: evidence-based queue categories for the observability
+# surfaces. Every open approved issue without an active run falls into
+# exactly one category with an actionable blocker. The classification is
+# read-only and reuses the same primitives the scheduler trusts (open_pr,
+# head_ci_runs, ci_phase, review_state, review.pre_write_failure); it never
+# re-derives dispatch policy, changes labels or invents a runnable count.
+CATEGORIES = ('manual pause', 'ambiguous write', 'validation retry',
+              'exhausted/diagnosis', 'confirmed conflict', 'failed CI',
+              'waiting CI', 'ready for human', 'eligible')
+
+
+def latest_failed_review_run(pn, review_history):
+    """The newest completed review run for a PR, if it failed. A newer
+    successful run supersedes an older failure, mirroring the scheduler's
+    last-attempt view; an active run is not evidence of a failure."""
+    latest = None
+    for run in review_history or ():
+        identity = review_role.worker_identity(run)
+        if not identity or identity[0] != pn:
+            continue
+        if run.get('status') != 'completed':
+            continue
+        if latest is None or run.get('run_number', 0) > latest.get('run_number', 0):
+            latest = run
+    if latest is not None and latest.get('conclusion') in {'failure', 'timed_out', 'cancelled'}:
+        return latest
+    return None
+
+
+def classify_issue(n, issue, task=None, review_history=(), jobs_of=None):
+    """Exactly one evidence-based category plus an actionable blocker (#69).
+
+    Read-only observability contract shared by the Control Center and the
+    status surfaces. Order is deliberate: human decisions first, then
+    reviewer-run recovery evidence (invisible on the PR itself), then the
+    PR/CI/review evidence of the current head.
+    """
+    issue_labels = {label['name'] for label in issue.get('labels', [])}
+    if issue.get('state') != 'open':
+        return None
+    if PAUSED in issue_labels:
+        return 'manual pause', f'{PAUSED} label set by a human; remove it to resume'
+    if APPROVED not in issue_labels:
+        return None
+    if task and task[3]:
+        return 'active', f'worker run in progress ({task[0]})'
+    pr = open_pr(n)
+    if pr is None:
+        return ('eligible', 'no permitted open PR yet; exact dispatch eligibility '
+                '(dependencies, budgets, runner capacity) lives in the dispatcher')
+    pn, sha = pr['number'], pr['head']['sha']
+    failed_review = latest_failed_review_run(pn, review_history)
+    if failed_review is not None:
+        jobs = (jobs_of or worker_jobs)(failed_review['id']) or []
+        if review_role.pre_write_failure(jobs):
+            return ('validation retry',
+                    f'review run {failed_review["id"]} failed before any write; '
+                    'bounded automatic retry applies under the existing fences')
+        return ('ambiguous write',
+                f'review run {failed_review["id"]} has an unverified publication outcome; '
+                'no automatic replay — see its MrMap-Review-Reconcile evidence, '
+                'maintainer retry required')
+    mergeable = gh(f'repos/{REPO}/pulls/{pn}').get('mergeable')
+    if mergeable is False:
+        return ('confirmed conflict',
+                'merge conflicts against the base; the controlled conflict repair '
+                'path handles this — it is not pending CI')
+    runs = head_ci_runs(pr)
+    ci = ci_phase(runs)
+    if ci == 'ci failed':
+        failing = sorted({str(r.get('name') or r['id']) for r in runs
+                          if r['conclusion'] not in ('success', 'neutral', 'skipped')})
+        return 'failed CI', 'failing checks: ' + ', '.join(failing[:4])
+    if ci == 'awaiting CI':
+        reason = 'no CI runs observed for the current head' if not runs else 'required checks still running'
+        if mergeable is None:
+            reason += '; mergeability still unknown'
+        return 'waiting CI', reason
+    # The scheduler's own trusted diagnosis contract decides the stalled
+    # state; an answered request (plan published for this head) means the
+    # single reopened attempt is pending, which is ordinary eligible work.
+    pending, plans_here, _ = review_role.diagnosis_state(n, pn, sha)
+    if pending and not plans_here:
+        return ('exhausted/diagnosis',
+                'independent diagnosis requested for this head; a bounded plan '
+                'must be published before the next automatic attempt')
+    state = review_state(n)
+    if state == 'ready for human review':
+        return 'ready for human', 'technical pass recorded; human approval still required'
+    if state == 'changes requested':
+        return 'eligible', 'review correction pending for the current findings'
+    return 'eligible', 'green head awaiting its next agent step'
 
 
 def tracked_numbers(tasks, items):
