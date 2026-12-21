@@ -379,11 +379,66 @@ jobs:
         env:
           PAYLOAD: ${{ runner.temp }}/review-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.pr }}.json
         run: rm -f -- "$PAYLOAD"
-  publish:
+  # #87: validation is its own read-only job. A failed validation can be
+  # retried by re-running this job alone — the write-credential publish job
+  # below never ran in that case, so a retry provably cannot replay a write.
+  validate:
     needs: [prepare, work]
     if: >-
       always() && !cancelled() && needs.prepare.result == 'success' &&
+      needs.work.result == 'success' &&
       needs.prepare.outputs.task != '' && needs.prepare.outputs.task != 'null'
+    runs-on: ubuntu-latest
+    environment: agent-github
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Download validated review result
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: review-result-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.pr }}
+          path: ${{ runner.temp }}/review-result
+      # Trusted pre-write validation (#84): runs against the shared versioned
+      # schema contract with a read-only identity, so a malformed result fails
+      # here before any write credential exists. publish() re-validates.
+      - name: Read-only identity for trusted validation
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        id: app-validate
+        with:
+          client-id: ${{ vars.APP_REVIEW_CLIENT_ID }}
+          private-key: ${{ secrets.APP_REVIEW_PRIVATE_KEY }}
+          owner: mrmap-community
+          repositories: mrmap
+          permission-contents: read
+          permission-issues: read
+          permission-pull-requests: read
+          permission-actions: read
+      - name: Validate review result (trusted, pre-write)
+        env:
+          GH_TOKEN: ${{ steps.app-validate.outputs.token }}
+          PR: ${{ inputs.pr }}
+          TASK: ${{ needs.prepare.outputs.task }}
+          REVIEW_JSON: ${{ runner.temp }}/review-result/review-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.pr }}.json
+          AGENT_REVIEWERS: ${{ vars.AGENT_REVIEWERS }}
+          AGENT_BOT_LOGIN: ${{ vars.AGENT_BOT_LOGIN }}
+          AGENT_BASE_BRANCH: ${{ vars.AGENT_BASE_BRANCH }}
+          AGENT_CI_REPAIR: ${{ vars.AGENT_CI_REPAIR }}
+          AGENT_REVIEW_BOT_LOGIN: ${{ vars.AGENT_REVIEW_BOT_LOGIN }}
+          AGENT_REVIEW_MAX_CYCLES: ${{ vars.AGENT_REVIEW_MAX_CYCLES }}
+          AGENT_DIAGNOSIS_MAX_PER_PR: ${{ vars.AGENT_DIAGNOSIS_MAX_PER_PR }}
+          AGENT_REVIEW_APPROVE: ${{ vars.AGENT_REVIEW_APPROVE }}
+        run: python3 automation/review.py validate "$PR"
+  publish:
+    needs: [prepare, work, validate]
+    if: >-
+      always() && !cancelled() && needs.prepare.result == 'success' &&
+      needs.prepare.outputs.task != '' && needs.prepare.outputs.task != 'null' &&
+      (needs.work.result != 'success' || needs.validate.result == 'success')
     runs-on: ubuntu-latest
     environment: agent-github
     permissions:
@@ -400,38 +455,6 @@ jobs:
         with:
           name: review-result-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.pr }}
           path: ${{ runner.temp }}/review-result
-      # Trusted pre-write validation (#84): runs against the shared versioned
-      # schema contract with a read-only identity, so a malformed result fails
-      # the run before any write credential exists. publish() re-validates.
-      - name: Read-only identity for trusted validation
-        if: needs.work.result == 'success'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
-        id: app-validate
-        with:
-          client-id: ${{ vars.APP_REVIEW_CLIENT_ID }}
-          private-key: ${{ secrets.APP_REVIEW_PRIVATE_KEY }}
-          owner: mrmap-community
-          repositories: mrmap
-          permission-contents: read
-          permission-issues: read
-          permission-pull-requests: read
-          permission-actions: read
-      - name: Validate review result (trusted, pre-write)
-        if: needs.work.result == 'success'
-        env:
-          GH_TOKEN: ${{ steps.app-validate.outputs.token }}
-          PR: ${{ inputs.pr }}
-          TASK: ${{ needs.prepare.outputs.task }}
-          REVIEW_JSON: ${{ runner.temp }}/review-result/review-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.pr }}.json
-          AGENT_REVIEWERS: ${{ vars.AGENT_REVIEWERS }}
-          AGENT_BOT_LOGIN: ${{ vars.AGENT_BOT_LOGIN }}
-          AGENT_BASE_BRANCH: ${{ vars.AGENT_BASE_BRANCH }}
-          AGENT_CI_REPAIR: ${{ vars.AGENT_CI_REPAIR }}
-          AGENT_REVIEW_BOT_LOGIN: ${{ vars.AGENT_REVIEW_BOT_LOGIN }}
-          AGENT_REVIEW_MAX_CYCLES: ${{ vars.AGENT_REVIEW_MAX_CYCLES }}
-          AGENT_DIAGNOSIS_MAX_PER_PR: ${{ vars.AGENT_DIAGNOSIS_MAX_PER_PR }}
-          AGENT_REVIEW_APPROVE: ${{ vars.AGENT_REVIEW_APPROVE }}
-        run: python3 automation/review.py validate "$PR"
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         id: app
         with:

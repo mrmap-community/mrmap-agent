@@ -453,6 +453,14 @@ def dispatch_scan(active_runs, blocked, active_prs, attempted, unknown=()):
             continue
         previous = latest(history, task, key)
         if previous and not retry_available(history, task):
+            # #87: a failed run that is not provably pre-write stays a hard
+            # stop for automatic replay, but it must not fail silently: the
+            # read-only reconciliation classifies the native evidence.
+            if previous.get('conclusion') in {'failure', 'timed_out', 'cancelled'}:
+                try:
+                    reconcile(previous, task)
+                except Exception as exc:  # never let reporting break dispatch
+                    print(f'PR #{task["pr"]}: review reconciliation failed: {exc}', flush=True)
             continue
         dispatch_one(task, previous['run_number'] if previous else 0)
         free -= 1
@@ -482,9 +490,16 @@ def retry_available(history, task, now=None):
     if not jobs:
         return False
     failed = [j for j in jobs if j.get('conclusion') not in agent.SUCCESSFUL]
-    # The publish job is always run for failed work, but must have succeeded
-    # (or been skipped). Do not replay an uncertain write.
-    if not failed or any(j.get('name') not in {'review / prepare', 'review / work'}
+    # #87: the publish job is the only writer, and the trusted validate gate
+    # (#84) now runs in its own job before any write credential exists. A
+    # retry is provably safe only when every failure happened pre-write:
+    # prepare, work or validate failed and the publish job was skipped or
+    # positively succeeded (a certain failure-status write for failed work).
+    # Any failed/cancelled publish job that actually ran is an ambiguous
+    # write, stays in `failed`, and remains a hard stop for automatic replay;
+    # reconcile() classifies it for humans from native evidence instead.
+    if not failed or any(j.get('name') not in {'review / prepare', 'review / work',
+                                               'review / validate'}
                          for j in failed):
         return False
     try:
@@ -493,6 +508,66 @@ def retry_available(history, task, now=None):
         return False
     now = now or datetime.now(timezone.utc)
     return (now - done).total_seconds() >= agent.RETRY_BACKOFF_MINUTES * len(attempts) * 60
+
+
+def technical_status(sha, github=None):
+    """This reviewer's own commit status at a head, read-only (#87).
+
+    Only statuses carrying our exact context and a target inside this
+    controller repository count, so neither an unrelated context nor a
+    foreign target can forge a technical pass or failure.
+    """
+    get = github or api
+    try:
+        combined = get(f'commits/{sha}/status', pages=True)
+    except Exception:
+        return None
+    statuses = combined.get('statuses', []) if isinstance(combined, dict) else (combined or [])
+    ours = [s for s in statuses
+            if s.get('context') == STATUS_CONTEXT
+            and f'github.com/{agent.CONTROLLER}/actions/runs/' in (s.get('target_url') or '')]
+    return ours[-1].get('state') if ours else None
+
+
+def reconcile(history, task, github=None):
+    """Classify an ambiguous publication outcome from native evidence (#87).
+
+    Called when a failed review run is not provably pre-write and therefore
+    must never be replayed automatically. This is strictly read-only: it
+    publishes nothing, replays nothing and only emits one machine-readable
+    MrMap-Review-Reconcile line so the dispatcher log, the status page and
+    humans see what actually happened at the head and what recovery is safe.
+    """
+    get = github or api
+    pn, sha, issue = task['pr'], task['sha'], task['issue']
+    native = None
+    try:
+        marked = marked_reviews(get(f'pulls/{pn}/reviews', pages=True))
+    except Exception:
+        marked = []
+    at_head = [r for r in marked if r['sha'] == sha]
+    if at_head:
+        native = at_head[-1]['state']
+    technical = technical_status(sha, get)
+    published_status = technical in {'success', 'failure'}
+    if native and published_status:
+        outcome = 'published'
+        recovery = 'review and status agree; no action, never auto-replay'
+    elif native:
+        outcome = 'review_without_status'
+        recovery = 'maintainer may re-set the status; never auto-replay the review'
+    elif published_status:
+        outcome = 'status_without_review'
+        recovery = 'head is unreviewed; explicit maintainer retry required'
+    else:
+        outcome = 'no_evidence'
+        recovery = 'head is unreviewed; explicit maintainer retry required'
+    report = {'pr': pn, 'issue': issue, 'sha': sha, 'run': history.get('id'),
+              'outcome': outcome, 'native_review': native,
+              'technical_status': technical, 'recovery': recovery}
+    print('MrMap-Review-Reconcile '
+          + json.dumps(report, separators=(',', ':'), sort_keys=True), flush=True)
+    return report
 
 
 def admission_allowed(task):
