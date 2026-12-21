@@ -6,6 +6,8 @@ and a self-hosted, versioned documentation index.
 
 ## Architecture
 
+See the [UML 2.5.1 architecture and lifecycle diagrams](docs/architecture/README.md) for the full issue-to-human-review workflow, GitHub Actions references, and a separate view of planned recovery improvements.
+
 ```mermaid
 flowchart TD
     MR["MrMap repository<br/>Issues · PRs · CI"] -->|Wakeup / discovery| GH
