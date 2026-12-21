@@ -408,6 +408,21 @@ def dispatch_scan(active_runs, blocked, active_prs, attempted):
         blocked.add(task['issue'])
 
 
+PRE_WRITE_STAGES = frozenset({'review / prepare', 'review / work', 'review / validate'})
+
+
+def pre_write_failure(jobs):
+    """True when every failure of a review run happened before any write
+    credential existed (#84/#87): prepare, work or validate failed and the
+    publish job was skipped or positively succeeded. The single read-only
+    contract shared by the retry path and the observability surfaces (#69);
+    it never re-derives scheduler policy elsewhere."""
+    if not jobs:
+        return False
+    failed = [j for j in jobs if j.get('conclusion') not in agent.SUCCESSFUL]
+    return bool(failed) and all(j.get('name') in PRE_WRITE_STAGES for j in failed)
+
+
 def retry_available(history, task, now=None):
     """Retry only failed pre-publication attempts, with the build recovery cap.
 
@@ -427,20 +442,15 @@ def retry_available(history, task, now=None):
     if last.get('status') != 'completed' or last.get('conclusion') not in {'failure', 'timed_out', 'cancelled'}:
         return False
     jobs = agent.worker_jobs(last['id'])
-    if not jobs:
-        return False
-    failed = [j for j in jobs if j.get('conclusion') not in agent.SUCCESSFUL]
     # #87: the publish job is the only writer, and the trusted validate gate
     # (#84) now runs in its own job before any write credential exists. A
     # retry is provably safe only when every failure happened pre-write:
     # prepare, work or validate failed and the publish job was skipped or
     # positively succeeded (a certain failure-status write for failed work).
     # Any failed/cancelled publish job that actually ran is an ambiguous
-    # write, stays in `failed`, and remains a hard stop for automatic replay;
-    # reconcile() classifies it for humans from native evidence instead.
-    if not failed or any(j.get('name') not in {'review / prepare', 'review / work',
-                                               'review / validate'}
-                         for j in failed):
+    # write and remains a hard stop for automatic replay; reconcile()
+    # classifies it for humans from native evidence instead.
+    if not pre_write_failure(jobs):
         return False
     try:
         done = datetime.strptime(last['updated_at'], '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
