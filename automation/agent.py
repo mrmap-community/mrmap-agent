@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 import merge_conflict
 
@@ -116,6 +116,15 @@ def api(path, data=None, missing=False, pages=False, *, token=None, version='202
                 time.sleep(min(float(exc.headers['Retry-After'] or 1), 30))
                 continue
             raise RuntimeError(f'GitHub API {exc.code}: {path}') from None
+        except URLError as exc:
+            # Transient transport failure on idempotent reads (#86): a short API
+            # or network blip must not fail the whole dispatch scan. Mutations
+            # are never replayed, so they keep failing loudly.
+            if data is None and attempts < 2:
+                attempts += 1
+                time.sleep(attempts)
+                continue
+            raise RuntimeError(f'GitHub API transport error: {path}') from None
         attempts = 0
         if not pages:
             return value
@@ -717,41 +726,135 @@ def active_controller_runs():
     return list(runs.values())
 
 
+_REFETCH_CACHE = {}
+
+
+def refetch_run(run_id, delays=(0, 1, 2, 4)):
+    """Authoritative single-run record for eventually consistent list metadata (#86).
+
+    The list projection can expose an unrendered run-name or partial fields for
+    a freshly dispatched run. This reads the run itself with a bounded backoff,
+    is cached per dispatch scan and never raises: None means the record stayed
+    unavailable, which callers must treat as unknown capacity, never as absent.
+    """
+    if not isinstance(run_id, int) or run_id < 1:
+        return None
+    if run_id not in _REFETCH_CACHE:
+        latest = None
+        for delay in delays:
+            if delay:
+                time.sleep(delay)
+            try:
+                value = controller_api(f'actions/runs/{run_id}')
+            except (RuntimeError, KeyError):
+                continue
+            if isinstance(value, dict):
+                latest = value
+                if value.get('display_title'):
+                    break
+        _REFETCH_CACHE[run_id] = latest
+    return _REFETCH_CACHE[run_id]
+
+
+def sanitized_run(run):
+    """Fixed-shape, secret-free description of a controller run for the log (#86)."""
+    def text(value, limit):
+        return ' '.join(str(value).split())[:limit] if value is not None else None
+    return {'run': run.get('id'), 'path': text(run.get('path'), 80),
+            'name': text(run.get('name'), 80), 'status': text(run.get('status'), 20),
+            'conclusion': text(run.get('conclusion'), 20),
+            'title': text(run.get('display_title'), 120)}
+
+
+def blocked_line(reason, records, recovery):
+    """Machine-readable blocked-dispatch reason for the status plane (#69/#86)."""
+    return 'MrMap-Dispatch-Blocked ' + json.dumps(
+        {'reason': reason, 'runs': records, 'recovery': recovery}, separators=(',', ':'))
+
+
 def reservations(history, active_runs):
-    """Reserve pending runs even before GitHub has materialized their jobs."""
-    active = set()
-    attempted = set()
+    """Reserve pending runs even before GitHub has materialized their jobs.
+
+    #86: run metadata is eventually consistent. An unparseable active identity
+    is refetched from the authoritative single-run endpoint with bounded
+    backoff. A run that stays unknown never raises a global stop: it is
+    isolated (log only) when its path proves it belongs to another workflow,
+    and otherwise returned as `unknown` so the caller conservatively reserves
+    capacity, closes admission for this scan and recovers on the next native
+    wakeup. Deduplication is preserved because unknown records block exactly
+    the scan they cannot be attributed to; a temporary ambiguity therefore
+    costs one cycle instead of stopping the queue forever.
+    """
+    active, attempted, unknown = set(), set(), []
+
+    def ambiguous(run, reason, capacity=True):
+        record = sanitized_run(run)
+        record['reason'] = reason
+        print(f'MrMap-Dispatch-Ambiguous {json.dumps(record, separators=(",", ":"))}',
+              flush=True)
+        if capacity:
+            unknown.append(record)
+
+    worker_path = '.github/workflows/' + WORKER
+    other_paths = {'.github/workflows/task.yml', '.github/workflows/agent.yml'}
     for run in history:
         identity = worker_identity(run)
         if identity:
             attempted.add(identity[:2])
-        if run['status'] != 'completed':
+        if run.get('status') != 'completed':
             if not identity:
-                raise RuntimeError('Unrecognized active worker identity; refusing dispatch')
-            active.add(identity[0])
+                run = refetch_run(run.get('id')) or run
+                identity = worker_identity(run)
+                if identity:
+                    attempted.add(identity[:2])
+            if identity:
+                if run.get('status') != 'completed':
+                    active.add(identity[0])
+            else:
+                ambiguous(run, 'unrecognized active worker identity')
     for run in active_runs:
-        if run['status'] == 'completed':
+        if run.get('status') == 'completed':
             continue
         # REST may expose run-name instead of the declared workflow name
         # (observed on the first independent dispatch). Identify by path.
         path = run.get('path', '').split('@', 1)[0]
         name = run.get('name')
-        if path == '.github/workflows/' + WORKER or name == 'MrMap Agent task':
+        if path == worker_path or (name == 'MrMap Agent task' and path not in other_paths):
             identity = worker_identity(run)
             if not identity:
-                raise RuntimeError('Unrecognized active worker identity; refusing dispatch')
-            active.add(identity[0])
-            attempted.add(identity[:2])
+                run = refetch_run(run.get('id')) or run
+                if run.get('status') == 'completed':
+                    continue
+                # The authoritative record decides isolation, not the stale list entry.
+                authoritative = run.get('path', '').split('@', 1)[0]
+                identity = worker_identity(run)
+            if identity:
+                active.add(identity[0])
+                attempted.add(identity[:2])
+            elif run.get('path', '').split('@', 1)[0] not in ('', worker_path):
+                # Proven unrelated: the authoritative path belongs to another
+                # workflow and the title carries no worker identity.
+                ambiguous(run, 'name collision isolated by authoritative path', capacity=False)
+            else:
+                ambiguous(run, 'unrecognized active worker identity')
         elif path == '.github/workflows/task.yml' or name == 'Process one issue':
             match = re.fullmatch(r'Process issue #([1-9]\d*)', run.get('display_title', ''))
             if not match:
-                raise RuntimeError('Unrecognized recovery run; refusing dispatch')
-            active.add(int(match[1]))
+                run = refetch_run(run.get('id')) or run
+                if run.get('status') == 'completed':
+                    continue
+                match = re.fullmatch(r'Process issue #([1-9]\d*)', run.get('display_title', ''))
+            if match:
+                active.add(int(match[1]))
+            elif run.get('path', '').split('@', 1)[0] not in ('', '.github/workflows/task.yml'):
+                ambiguous(run, 'name collision isolated by authoritative path', capacity=False)
+            else:
+                ambiguous(run, 'unrecognized active recovery run')
         elif (path == '.github/workflows/agent.yml' or name == 'MrMap Agent') and run.get('display_title') != DISPATCH_TITLE:
             # A pre-migration matrix/manual run may not yet expose its jobs.
             # Do not overlap its admission with the new dispatcher.
             raise RuntimeError('Legacy batch still active; let it drain before dispatch')
-    return active, attempted
+    return active, attempted, unknown
 
 
 def dispatch_one(task, retry_of):
@@ -789,12 +892,23 @@ def dispatch():
     history = worker_history()
     active_runs = active_controller_runs()
     _JOB_CACHE.clear()
-    active, attempted = reservations(history, active_runs)
+    _REFETCH_CACHE.clear()
+    active, attempted, unknown_build = reservations(history, active_runs)
     import review
-    review_prs, review_issues, review_attempted = review.reservations(active_runs)
-    free = max(0, parallel - len(active))
-    print(f'Active issue reservations: {sorted(active)}; admission slots: {free}', flush=True)
-    if free:
+    review_prs, review_issues, review_attempted, unknown_review = review.reservations(active_runs)
+    # Unknown identities occupy capacity conservatively (#86): they may hold a
+    # runner and their candidate cannot be deduplicated, so they consume a
+    # shared admission slot until the authoritative record resolves.
+    free = max(0, parallel - len(active) - len(unknown_build) - len(unknown_review))
+    print(f'Active issue reservations: {sorted(active)}; admission slots: {free}'
+          + (f'; conservative reservations: {len(unknown_build) + len(unknown_review)}'
+             if unknown_build or unknown_review else ''), flush=True)
+    if unknown_build:
+        print(blocked_line('unrecognized active worker identity; build admission closed '
+                           'for this scan', unknown_build,
+                           'identities are refetched from the authoritative run record '
+                           'every scan; the next native wakeup reconciles'), flush=True)
+    if free and not unknown_build:
         # An issue under active review is not admitted for build work in the same scan.
         tasks = eligible_tasks(requested, active | review_issues, attempted, history=history)
         for task in tasks[:min(free, batch_limit())]:
@@ -805,9 +919,11 @@ def dispatch():
             active.add(task['issue'])
     # The additive reviewer role is dispatched last and never delays build admission.
     # A reviewer-side outage must not block build dispatch; the 15-minute catch-up
-    # cron retries the review scan. Reservations above stay fail-closed by design.
+    # cron retries the review scan. Unknown review identities stay conservative:
+    # they close review admission and consume shared capacity (#86).
     try:
-        review.dispatch_scan(active_runs, active | review_issues, review_prs, review_attempted)
+        review.dispatch_scan(active_runs, active | review_issues, review_prs,
+                             review_attempted, unknown_review)
     except Exception as exc:
         if os.getenv('REQUESTED_REVIEW', '').strip():
             raise

@@ -667,8 +667,9 @@ class TransientRecovery(TaskSelection):
     def test_active_retry_reserves_the_issue(self):
         failed = self.worker_run(1)
         retry = self.worker_run(2, status='in_progress', retry_of=1)
-        active, attempted = agent.reservations([failed, retry], [])
+        active, attempted, unknown = agent.reservations([failed, retry], [])
         self.assertEqual(active, {7})
+        self.assertEqual(unknown, [])
         self.assertIn((7, agent.candidate_key(self.candidate())), attempted)
 
     def test_priority_orders_existing_pr_repair_before_new_work(self):

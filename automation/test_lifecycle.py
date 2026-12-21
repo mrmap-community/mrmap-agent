@@ -223,7 +223,7 @@ class DispatchExclusion(unittest.TestCase):
         with patch.dict(os.environ, {**_review_tests.ENV}), \
                 patch.object(agent, 'worker_history', return_value=[]), \
                 patch.object(agent, 'active_controller_runs', return_value=[diagnose_run]), \
-                patch.object(agent, 'reservations', return_value=(set(), set())), \
+                patch.object(agent, 'reservations', return_value=(set(), set(), [])), \
                 patch.object(agent, 'eligible_tasks', return_value=[build_task]) as select, \
                 patch.object(agent, 'dispatch_one'), \
                 patch.object(review, 'dispatch_scan'):
@@ -231,9 +231,10 @@ class DispatchExclusion(unittest.TestCase):
         # The issue under active diagnosis stays excluded from build admission,
         # and the diagnosis run reserves its PR through the shared identity parser.
         self.assertEqual(select.call_args[0][1], {1900})
-        prs, issues, attempted = review.reservations([diagnose_run])
+        prs, issues, attempted, unknown = review.reservations([diagnose_run])
         self.assertEqual((prs, issues), ({1880}, {1900}))
         self.assertEqual(attempted, {(1880, review.candidate_key(task))})
+        self.assertEqual(unknown, [])
 
 
 class StatusReconciliation(unittest.TestCase):

@@ -316,21 +316,68 @@ def worker_history():
 
 
 def reservations(active_runs):
-    """Reserve pending review runs even before GitHub has materialized their jobs."""
-    active_prs, active_issues, attempted = set(), set(), set()
+    """Reserve pending review runs even before GitHub has materialized their jobs.
+
+    #86: same eventually-consistent handling as agent.reservations. An
+    unparseable active identity is refetched from the authoritative single-run
+    record with bounded backoff. A run that stays unknown never raises a
+    global stop: it is isolated (log only) when its path proves it belongs to
+    another workflow, and otherwise returned as `unknown` so the dispatcher
+    conservatively reserves shared capacity and closes review admission for
+    this scan, recovering on the next native wakeup. Completed runs never
+    consume capacity; exact-head deduplication additionally lives in the
+    native review history, so an unattributable completed record cannot
+    enable a duplicate review.
+    """
+    active_prs, active_issues, attempted, unknown = set(), set(), set(), []
+
+    def ambiguous(run, reason, capacity=True):
+        record = agent.sanitized_run(run)
+        record['reason'] = reason
+        print(f'MrMap-Dispatch-Ambiguous {json.dumps(record, separators=(",", ":"))}',
+              flush=True)
+        if capacity:
+            unknown.append(record)
+
+    review_path = '.github/workflows/' + REVIEW_WORKER
     for run in active_runs:
         path = run.get('path', '').split('@', 1)[0]
-        if path != '.github/workflows/' + REVIEW_WORKER and run.get('name') != REVIEW_NAME:
+        if path != review_path and run.get('name') != REVIEW_NAME:
+            continue
+        if run.get('status') == 'completed':
+            identity = worker_identity(run)
+            if identity:
+                attempted.add(identity[:2])
+            elif path and path != review_path:
+                ambiguous(run, 'name collision isolated by authoritative path', capacity=False)
+            else:
+                ambiguous(run, 'completed run without parseable review identity; '
+                              'native review history still dedupes', capacity=False)
             continue
         identity = worker_identity(run)
-        if not identity:
-            raise RuntimeError('Unrecognized active review identity; refusing dispatch')
-        attempted.add(identity[:2])
-        if run['status'] == 'completed':
+        if identity:
+            attempted.add(identity[:2])
+            active_prs.add(identity[0])
+            active_issues.add(identity[2])
             continue
-        active_prs.add(identity[0])
-        active_issues.add(identity[2])
-    return active_prs, active_issues, attempted
+        run = agent.refetch_run(run.get('id')) or run
+        if run.get('status') == 'completed':
+            identity = worker_identity(run)
+            if identity:
+                attempted.add(identity[:2])
+            continue
+        # The authoritative record decides isolation, not the stale list entry.
+        authoritative = run.get('path', '').split('@', 1)[0]
+        identity = worker_identity(run)
+        if identity:
+            attempted.add(identity[:2])
+            active_prs.add(identity[0])
+            active_issues.add(identity[2])
+        elif authoritative and authoritative != review_path:
+            ambiguous(run, 'name collision isolated by authoritative path', capacity=False)
+        else:
+            ambiguous(run, 'unrecognized active review identity')
+    return active_prs, active_issues, attempted, unknown
 
 
 def latest(history, task, key):
@@ -363,12 +410,25 @@ def dispatch_one(task, retry_of):
     raise RuntimeError(f'Dispatched review run {run_id} not visible in list; stop without replay')
 
 
-def dispatch_scan(active_runs, blocked, active_prs, attempted):
+def dispatch_scan(active_runs, blocked, active_prs, attempted, unknown=()):
     """One short review scan inside the existing dispatcher; never waits for workers."""
     requested = os.getenv('REQUESTED_REVIEW', '').strip()
     if not enabled():
         if requested:
             raise ValueError('Reviewer role is disabled; set AGENT_REVIEW_ENABLED=true first')
+        return
+    if unknown:
+        # An active review identity that stayed ambiguous cannot be deduplicated
+        # against, so no review may be dispatched this scan (#86). This is a
+        # bounded conservative hold, not a global stop: identities are refetched
+        # every scan and the native fallback reconciles on the next wakeup.
+        print(agent.blocked_line(
+            'ambiguous active review identity; review admission closed for this scan',
+            list(unknown), 'identities are refetched from the authoritative run record '
+            'every scan; the next native wakeup reconciles'), flush=True)
+        if requested:
+            raise ValueError('Ambiguous active review reservations; the explicit retry '
+                             'stays closed until the identity resolves')
         return
     history = worker_history()
     free = max(0, parallel() - len(active_prs))
