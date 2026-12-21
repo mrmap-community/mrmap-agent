@@ -4,7 +4,8 @@ import json
 from urllib.parse import quote
 
 from agent import APPROVED, REPO, OWNER, is_agent_runner, task_branch, permitted_pr
-from status import CONTROLLER, gh, pages, rest_pages, task_groups, phase_of
+from status import (CONTROLLER, gh, pages, rest_pages, task_groups, phase_of,
+                    classify_issue, CATEGORIES)
 from review import worker_identity as review_identity, META, MARKER as REVIEW_MARKER, review_bot
 
 DASHBOARD = 10
@@ -143,7 +144,8 @@ def _review_rows_for(number):
              'human': 'yes' if humans else 'open'}]
 
 
-def render(runs, issues, now):
+def render(runs, issues, now, categories=None):
+    categories = categories or {}
     assignments, tasks = snapshot(runs)
     count = len(assignments)
     lines = [
@@ -177,18 +179,32 @@ def render(runs, issues, now):
         lines.append('- None')
     elif len(other) > 30:
         lines.append(f'- … {len(other) - 30} more')
+    # #69 follow-up: one evidence-based category per approved open issue
+    # without an active run, instead of one lumped "approved without a run"
+    # list that mixed human-ready work with failures and pauses.
     waiting = [n for n, issue in sorted(issues.items())
                if issue.get('state') == 'open' and APPROVED in labels(issue)
-               and not (labels(issue) & (ATTENTION | {'agent: awaiting CI'}))
                and n not in tasks]
-    lines += ['', f'### Approved without a visible active run ({len(waiting)})', '',
-              'Not a guaranteed runnable queue: dependencies, existing PRs and retry gates may prevent dispatch.']
-    for number in waiting[:30]:
-        lines.append(f'- {issue_link(number, issues)}')
+    lines += ['', f'### Queue by evidence ({len(waiting)})', '',
+              'Read-only classification over the exact head, run chronology and native '
+              'review evidence. Not a guaranteed runnable queue: exact dispatch eligibility '
+              '(dependencies, budgets, runner capacity) lives in the dispatcher and is not '
+              'reported here.', '']
     if not waiting:
         lines.append('- None')
-    elif len(waiting) > 30:
-        lines.append(f'- … {len(waiting) - 30} more')
+    else:
+        for category in CATEGORIES:
+            members = [n for n in waiting if (categories.get(n) or ('',))[0] == category]
+            detail = '; '.join(f'{REPO}#{n} — {cell((categories[n] or ("", ""))[1])}'
+                               for n in members[:8]) or '—'
+            if len(members) > 8:
+                detail += f' · … {len(members) - 8} more'
+            lines.append(f'- **{category}** ({len(members)}): {detail}')
+        unknown = [n for n in waiting if not categories.get(n)]
+        if unknown:
+            lines.append('- **unclassified** (' + str(len(unknown)) + '): evidence unavailable for '
+                         + ', '.join(f'{REPO}#{n}' for n in unknown[:8])
+                         + (f' · … {len(unknown) - 8} more' if len(unknown) > 8 else ''))
     attention = [(n, sorted(labels(issue) & ATTENTION)) for n, issue in sorted(issues.items())
                  if issue.get('state') == 'open' and labels(issue) & ATTENTION]
     lines += ['', f'### Attention ({len(attention)})', '',
@@ -237,7 +253,18 @@ def main():
     runs = collect_runs()
     _, tasks = snapshot(runs)
     issues = collect_issues(set(tasks))
-    body = render(runs, issues, dt.datetime.now(dt.timezone.utc))
+    # One read-only history read feeds the reviewer-run recovery categories.
+    history = pages(f'repos/{CONTROLLER}/actions/workflows/review-work.yml/runs?per_page=100',
+                    'workflow_runs', controller=True)
+    categories = {}
+    for number, issue in issues.items():
+        if issue.get('state') != 'open' or APPROVED not in labels(issue) or number in tasks:
+            continue
+        try:
+            categories[number] = classify_issue(number, issue, review_history=history)
+        except Exception as exc:  # one unavailable lookup never breaks the snapshot
+            print(f'Queue classification skipped issue {number}: {exc}', flush=True)
+    body = render(runs, issues, dt.datetime.now(dt.timezone.utc), categories)
     path = f'repos/{CONTROLLER}/issues/{DASHBOARD}'
     issue = gh(path, controller=True)
     if issue.get('state') != 'open' or MARKER not in (issue.get('body') or '') or 'pull_request' in issue:

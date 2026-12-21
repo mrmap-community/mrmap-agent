@@ -76,6 +76,12 @@ against the actual code, the issue requirements and the existing project context
 
 ## Output contract
 
+Output schema version 1. The trusted controller validates your file against
+exactly this schema (prompt, worker and validation share one contract); any
+other shape, field name or value is rejected and the review is discarded. In
+particular `verdict` accepts only the three values below — words like
+`approve`, `approved` or `reject` are invalid, never synonyms.
+
 When your analysis is complete, write exactly one JSON object to the absolute
 path stored in the `REVIEW_OUTPUT` environment variable
 (`printf '%s' "$REVIEW_OUTPUT"` shows the path). Nothing else may be written to
