@@ -98,6 +98,17 @@ jobs:
           path: ${{ runner.temp }}/review-prompt.cms
           retention-days: 1
           if-no-files-found: error
+      # The worker validates model output against the same versioned schema
+      # contract as the trusted publish host (#84). It ships from this trusted
+      # checkout so prompt, worker and validation can never drift apart.
+      - name: Transfer shared review schema
+        if: steps.prepare.outputs.task != '' && steps.prepare.outputs.task != 'null'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: review-schema-${{ github.run_id }}-${{ github.run_attempt }}
+          path: automation/review_schema.py
+          retention-days: 1
+          if-no-files-found: error
       - name: Remove local prompt envelope
         if: always()
         run: rm -f -- "$RUNNER_TEMP/review-prompt.cms"
@@ -116,6 +127,7 @@ jobs:
       PROMPT_DIGEST: ${{ fromJSON(needs.prepare.outputs.prompt_digest) }}
       AGENT_MODEL: ${{ vars.AGENT_REVIEW_MODEL || vars.AGENT_MODEL }}
       AGENT_REVIEW_TIMEOUT: ${{ vars.AGENT_REVIEW_TIMEOUT }}
+      AGENT_REVIEW_CORRECTIONS: ${{ vars.AGENT_REVIEW_CORRECTIONS }}
       OPENCODE_DISABLE_FREE_MODELS: '1'
       SERENA_RUNNERS: ${{ vars.SERENA_RUNNERS }}
       AGENT_CANARY_RUNNERS: ${{ vars.AGENT_CANARY_RUNNERS }}
@@ -132,6 +144,11 @@ jobs:
         with:
           name: review-prompt-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.pr }}
           path: ${{ runner.temp }}/review-prompt-${{ github.run_id }}
+      - name: Download shared review schema
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: review-schema-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/review-schema
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
@@ -154,6 +171,8 @@ jobs:
           trap 'rm -rf -- "$work"' EXIT
           sha=$(jq -er '.sha' <<< "$TASK")
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          schema="$RUNNER_TEMP/review-schema/review_schema.py"
+          test -s "$schema"
           python3 -I /opt/mrmap-security/prompt_transport.py "$PROMPT_ARCHIVE" "$work/original-prompt.txt"
           prompt=$(cat "$work/original-prompt.txt")
           # Each runner has its own Linux account and persistent Git object cache.
@@ -239,6 +258,7 @@ jobs:
             prompt="$prompt"$'\n'"$canary_guidance"
           fi
           # Never publish raw model output; it may contain local credentials.
+          printf '%s' "$prompt" > "$work/final-prompt.txt"
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"
           timeout --kill-after=20s "${limit}m" \
@@ -258,6 +278,50 @@ jobs:
           jq -e 'type == "object"' "$REVIEW_OUTPUT" >/dev/null || exit 75
           jq --arg model "$AGENT_MODEL" '. + {model: $model}' "$REVIEW_OUTPUT" > "$work/review.json"
           mv "$work/review.json" "$REVIEW_OUTPUT"
+          # --- Bounded pre-publication schema correction (#84) ---
+          # The trusted publish host re-validates independently; this loop only
+          # gives the model a bounded chance to repair a malformed structure.
+          # All findings must survive verbatim and no evidence may be invented;
+          # an exhausted or invalid correction fails closed without publishing.
+          kind=$(jq -er '.kind // "review"' <<< "$TASK")
+          [[ "$kind" == review || "$kind" == diagnosis ]] || exit 76
+          corrections=${AGENT_REVIEW_CORRECTIONS:-1}
+          [[ "$corrections" =~ ^[0-9]+$ ]] || corrections=1
+          (( corrections <= 2 )) || corrections=2
+          attempt=0
+          while :; do
+            result=0
+            python3 -I "$schema" validate --kind "$kind" --path "$REVIEW_OUTPUT" \
+              > "$work/validation.json" || result=$?
+            if (( result == 0 )); then break; fi
+            # Exit 1 is a correctable schema rejection; anything else is an
+            # unusable result file and never enters the correction loop.
+            if (( result != 1 )); then exit 76; fi
+            if (( attempt >= corrections )); then exit 76; fi
+            attempt=$((attempt + 1))
+            python3 -I "$schema" correction-instructions --kind "$kind" \
+              --error-file "$work/validation.json" > "$work/correction.txt" || exit 76
+            cat "$work/final-prompt.txt" "$work/correction.txt" > "$work/correction-prompt.txt"
+            status=0
+            correction_marker=$(cat /proc/sys/kernel/random/uuid)
+            echo "::stop-commands::$correction_marker"
+            timeout --kill-after=20s "${limit}m" \
+              env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --log-level "$OPENCODE_LOGLEVEL" \
+                --model "$AGENT_MODEL" "$(cat "$work/correction-prompt.txt")" \
+              > /dev/null 2>&1 || status=$?
+            echo "::$correction_marker::"
+            echo "Correction round $attempt of $corrections: OpenCode exit code $status"
+            if ((status == 124 || status == 137)); then exit 69; fi
+            if ((status != 0)); then exit 70; fi
+            # The correction model must not modify the checkout either.
+            test "$(git rev-parse HEAD)" = "$sha" || exit 71
+            test -z "$(git status --porcelain)" || exit 72
+            test -s "$REVIEW_OUTPUT" || exit 73
+            test "$(stat -c %s "$REVIEW_OUTPUT")" -le 200000 || exit 74
+            jq -e 'type == "object"' "$REVIEW_OUTPUT" >/dev/null || exit 75
+            jq --arg model "$AGENT_MODEL" '. + {model: $model}' "$REVIEW_OUTPUT" > "$work/review.json"
+            mv "$work/review.json" "$REVIEW_OUTPUT"
+          done
           ) > "$phase_log" 2>&1
           phase_status=$?
           rm -f -- "$phase_log"
@@ -271,6 +335,7 @@ jobs:
             73) echo 'Review worker: result file missing or empty.' ;;
             74) echo 'Review worker: result file exceeds size limit.' ;;
             75) echo 'Review worker: result is not a JSON object.' ;;
+            76) echo 'Review worker: result failed schema validation after bounded corrections.' ;;
           esac
           exit "$phase_status"
       - name: Scan publication payload
@@ -335,6 +400,38 @@ jobs:
         with:
           name: review-result-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.pr }}
           path: ${{ runner.temp }}/review-result
+      # Trusted pre-write validation (#84): runs against the shared versioned
+      # schema contract with a read-only identity, so a malformed result fails
+      # the run before any write credential exists. publish() re-validates.
+      - name: Read-only identity for trusted validation
+        if: needs.work.result == 'success'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        id: app-validate
+        with:
+          client-id: ${{ vars.APP_REVIEW_CLIENT_ID }}
+          private-key: ${{ secrets.APP_REVIEW_PRIVATE_KEY }}
+          owner: mrmap-community
+          repositories: mrmap
+          permission-contents: read
+          permission-issues: read
+          permission-pull-requests: read
+          permission-actions: read
+      - name: Validate review result (trusted, pre-write)
+        if: needs.work.result == 'success'
+        env:
+          GH_TOKEN: ${{ steps.app-validate.outputs.token }}
+          PR: ${{ inputs.pr }}
+          TASK: ${{ needs.prepare.outputs.task }}
+          REVIEW_JSON: ${{ runner.temp }}/review-result/review-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.pr }}.json
+          AGENT_REVIEWERS: ${{ vars.AGENT_REVIEWERS }}
+          AGENT_BOT_LOGIN: ${{ vars.AGENT_BOT_LOGIN }}
+          AGENT_BASE_BRANCH: ${{ vars.AGENT_BASE_BRANCH }}
+          AGENT_CI_REPAIR: ${{ vars.AGENT_CI_REPAIR }}
+          AGENT_REVIEW_BOT_LOGIN: ${{ vars.AGENT_REVIEW_BOT_LOGIN }}
+          AGENT_REVIEW_MAX_CYCLES: ${{ vars.AGENT_REVIEW_MAX_CYCLES }}
+          AGENT_DIAGNOSIS_MAX_PER_PR: ${{ vars.AGENT_DIAGNOSIS_MAX_PER_PR }}
+          AGENT_REVIEW_APPROVE: ${{ vars.AGENT_REVIEW_APPROVE }}
+        run: python3 automation/review.py validate "$PR"
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         id: app
         with:
