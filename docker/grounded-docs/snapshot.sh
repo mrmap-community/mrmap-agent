@@ -5,7 +5,7 @@ image=$2
 dir=$(dirname "$0")
 mkdir -p "$root/refs" "$root/standards"
 (cd "$root/mrmap"; sha256sum backend/.requirements/base.txt frontend/package-lock.json)
-sha256sum .github/workflows/grounded-docs-eval.yml "$dir"/{snapshot.sh,packages.txt,standards.txt,hardened.json,license_policy.py}
+sha256sum .github/workflows/grounded-docs-eval.yml "$dir"/{snapshot.sh,packages.txt,tools.txt,standards.txt,hardened.json,license_policy.py}
 printf '%s\n' "$image"
 while IFS='|' read -r name kind package repo rest; do
   if [[ "$kind" == backend ]]; then
@@ -35,6 +35,14 @@ mui|frontend|@mui/material|mui/material-ui
 react-admin|frontend|react-admin|marmelab/react-admin
 PRIMARY
 cat "$dir/packages.txt")
+
+# Tools and external documentation: ref and commit are pinned in the list itself,
+# mirroring how standards.txt pins publisher URLs by content hash.
+while IFS='|' read -r name repo ref commit version path rest; do
+  [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
+  printf '%s %s\n' "$ref" "$commit" > "$root/refs/$name"
+  printf '%s %s %s\n' "$name" "$version" "$commit"
+done < "$dir/tools.txt"
 while IFS='|' read -r name version url rest; do
   dest="$name-$version"
   curl -fsSL --retry 2 --max-time 120 --proto '=https' --proto-redir '=https' "$url" -o "$root/standards/$dest"

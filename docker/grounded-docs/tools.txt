@@ -1,0 +1,3 @@
+k6|grafana/k6-docs|main|3e30f2cb9d6808539d2ab165dc1a30622b513cb8|2.4.0|docs/sources/k6/v2.4.x|thresholds abort test run|thresholds
+playwright-bdd|vitalets/playwright-bdd|v9.2.1|f3debf5894085d82c9bdec60ff051c9fd8220d8a|9.2.1|docs|bdd feature file step definitions|Given
+pygeoapi|geopython/pygeoapi|0.25.0|026d1697d5cb0cd1b8e47fad176524654ecbfaf9|0.25.0|docs|ogc api features collections items|collections
