@@ -154,9 +154,10 @@ class LifecycleTests(unittest.TestCase):
         script.write_text(f"#!/bin/sh\nstat -Lc '%d:%i' {base}/gate {base}/state\n")
         script.chmod(0o755)
         base.chmod(0o755)
+        (base / "fleet").write_text("8")
         (base / "images").write_text(self.docker("image", "inspect", "-f", "{{.Id}}", "alpine:3.22"))
         with host.lock(self.state), host.lock(base / "gate"):
-            with self.assertRaisesRegex(ValueError, "eight verified"):
+            with self.assertRaisesRegex(ValueError, "Expected 8 verified coding clients, found 0"):
                 self.verify_fleet()
             for _ in range(8):
                 client = self.docker("run", "-d", "--network", self.server, "-v", f"{base}:{base}:ro",
@@ -165,6 +166,23 @@ class LifecycleTests(unittest.TestCase):
             self.verify_fleet()
             script.write_text("#!/bin/sh\necho stale-bind-mount\n")
             with self.assertRaisesRegex(ValueError, "different lock namespace"):
+                self.verify_fleet()
+
+    def test_fleet_size_is_accepted_operator_value(self):
+        base = host.BASE
+        script = base / "identity-check"
+        script.write_text(f"#!/bin/sh\nstat -Lc '%d:%i' {base}/gate {base}/state\n")
+        script.chmod(0o755)
+        base.chmod(0o755)
+        (base / "images").write_text(self.docker("image", "inspect", "-f", "{{.Id}}", "alpine:3.22"))
+        with host.lock(self.state), host.lock(base / "gate"):
+            with self.assertRaisesRegex(ValueError, "Missing accepted fleet size"):
+                self.verify_fleet()
+            (base / "fleet").write_text("07\n")
+            with self.assertRaisesRegex(ValueError, "Expected 7 verified coding clients, found 0"):
+                self.verify_fleet()
+            (base / "fleet").write_text("seven")
+            with self.assertRaisesRegex(ValueError, "Invalid accepted fleet size"):
                 self.verify_fleet()
 
     def test_busy_and_unaccepted(self):

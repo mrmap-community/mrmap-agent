@@ -284,6 +284,11 @@ def verify_fleet():
     images = (BASE / "images").read_text().splitlines()
     require(images and all(re.fullmatch(r"sha256:[a-f0-9]{64}", image) for image in images),
             "Missing accepted runner image IDs")
+    fleet_file = BASE / "fleet"
+    require(fleet_file.is_file() and not fleet_file.is_symlink(), "Missing accepted fleet size")
+    match = re.fullmatch(r"([0-9]+)\s*", fleet_file.read_text())
+    require(match and 1 <= int(match.group(1)) <= 64, "Invalid accepted fleet size")
+    expected_clients = int(match.group(1))
     history = read("history.json", {})
     pending = read("pending.json", {})
     service_ids = {history.get("active"), history.get("previous"), pending.get("new"),
@@ -308,7 +313,7 @@ def verify_fleet():
         actual = docker("exec", "--user", "1001", identifier, "/opt/mrmap-runner/gate", "identity")
         require(actual.splitlines() == expected, "Coding client sees a different lock namespace")
         count += 1
-    require(count == 8, f"Expected eight verified coding clients, found {count}")
+    require(count == expected_clients, f"Expected {expected_clients} verified coding clients, found {count}")
 
 
 def checked_history():
