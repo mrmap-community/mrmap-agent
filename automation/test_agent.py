@@ -595,6 +595,118 @@ class FailureClassification(unittest.TestCase):
         self.assertIsNone(agent.classify_failure({'status': 'in_progress', 'conclusion': None}))
 
 
+class FailureClassEvidence(unittest.TestCase):
+    """#85: timeout/exit-124, runner loss, model and API failures and
+    deterministic red code are distinct classes with sanitized evidence."""
+
+    def job(self, name, conclusion='failure', steps=None):
+        job = {'name': 'task / ' + name, 'status': 'completed', 'conclusion': conclusion}
+        if steps is not None:
+            job['steps'] = steps
+        return job
+
+    def run(self, conclusion='failure'):
+        return {'status': 'completed', 'conclusion': conclusion, 'id': 1}
+
+    def test_exit_124_repair_timeout_is_a_timeout_not_red_code(self):
+        # Production replay (repair run 50670276738): the repair job hit its
+        # wall-clock limit (exit 124). That is an attempt failure, bounded-
+        # retryable, and must never be counted as deterministic red code.
+        jobs = [self.job('repair', 'timed_out')]
+        self.assertEqual(agent.failure_class(self.run(), jobs=jobs), 'timeout')
+        self.assertEqual(agent.classify_failure(self.run(), jobs=jobs), 'transient')
+        jobs = [self.job('repair', 'failure',
+                         steps=[{'name': 'Run repair model', 'conclusion': 'timed_out'}])]
+        self.assertEqual(agent.failure_class(self.run(), jobs=jobs), 'timeout')
+        self.assertEqual(agent.classify_failure(self.run(), jobs=jobs), 'transient')
+
+    def test_run_level_timeout_and_cancel_are_distinct_classes(self):
+        self.assertEqual(agent.failure_class(self.run('timed_out')), 'timeout')
+        self.assertEqual(agent.failure_class(self.run('cancelled')), 'runner')
+        self.assertEqual(agent.failure_class(self.run('action_required')), 'runner')
+        for conclusion in ('timed_out', 'cancelled', 'action_required'):
+            self.assertEqual(agent.classify_failure(self.run(conclusion)), 'transient')
+
+    def test_early_nonzero_exit_classes_by_stage(self):
+        self.assertEqual(agent.failure_class(self.run(), jobs=[self.job('work')]), 'model')
+        self.assertEqual(agent.failure_class(self.run(), jobs=[self.job('prepare')]), 'api')
+        self.assertEqual(agent.failure_class(self.run(), jobs=[]), 'runner')
+        self.assertEqual(agent.failure_class(self.run(), jobs=[self.job('recheck')]), 'deterministic')
+        self.assertEqual(agent.failure_class(self.run(), jobs=[self.job('mystery')]), 'deterministic')
+        with patch.object(agent, 'worker_jobs', return_value=None):
+            self.assertEqual(agent.failure_class(self.run()), 'deterministic')
+
+    def test_preflight_failed_subclasses_keep_the_old_routing(self):
+        red = [self.job('recheck', 'success'), self.job('preflight_failed')]
+        self.assertEqual(agent.failure_class(self.run(), jobs=red), 'deterministic')
+        died = [self.job('repair'), self.job('preflight_failed')]
+        self.assertEqual(agent.failure_class(self.run(), jobs=died), 'model')
+        self.assertEqual(agent.classify_failure(self.run(), jobs=died), 'transient')
+        unrepairable = [self.job('preflight', 'success'), self.job('preflight_failed'),
+                        self.job('repair', 'skipped')]
+        self.assertEqual(agent.classify_failure(self.run(), jobs=unrepairable), 'transient')
+        infra = [self.job('preflight_failed')]
+        self.assertEqual(agent.failure_class(self.run(), jobs=infra), 'api')
+
+    def test_classification_is_sanitized(self):
+        # Only names and conclusions are inspected: a hostile step name or
+        # log content smuggled into the job record never reaches evidence.
+        hostile = self.job('repair', 'timed_out',
+                           steps=[{'name': 'x\n::error::pwn <!-- secret -->',
+                                   'conclusion': 'timed_out'}])
+        self.assertEqual(agent.failure_class(self.run(), jobs=[hostile]), 'timeout')
+
+
+class CIStateClassification(TaskSelection):
+    """#85: pending CI, missing CI and a confirmed conflict are three
+    different states with distinct routing; a conflict never waits for CI."""
+
+    def capture(self, **kwargs):
+        import io
+        from contextlib import redirect_stdout
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            result = self.candidate(**kwargs)
+        return result, buf.getvalue()
+
+    def test_missing_ci_is_a_visible_blocker(self):
+        self.own_pr()
+        result, logged = self.capture(ci=True)
+        self.assertIsNone(result)
+        self.assertIn('no CI runs observed for the current head', logged)
+
+    def test_pending_ci_waits_silently(self):
+        self.own_pr()
+        self.runs = [{'id': 42, 'workflow_id': 3, 'event': 'pull_request',
+                      'head_branch': 'agent/issue-7', 'status': 'in_progress',
+                      'conclusion': None}]
+        result, logged = self.capture(ci=True)
+        self.assertIsNone(result)
+        self.assertNotIn('no CI runs observed', logged)
+
+    def test_conflict_never_waits_for_ci(self):
+        # Production case #1694 / PR 2278: a confirmed conflict is not simply
+        # pending CI; the controlled repair path must run regardless of runs.
+        self.own_pr()
+        self.prs[0]['mergeable'] = False
+        self.runs = [{'id': 42, 'workflow_id': 3, 'event': 'pull_request',
+                      'head_branch': 'agent/issue-7', 'status': 'in_progress',
+                      'conclusion': None}]
+        task = self.candidate(ci=True)
+        self.assertEqual(task['kind'], 'conflict')
+        self.assertEqual(task['base_sha'], self.base_sha)
+
+    def test_unknown_mergeability_is_not_a_conflict(self):
+        self.own_pr()
+        self.prs[0]['mergeable'] = None
+        self.runs = []
+        with patch.object(agent.time, 'sleep'):
+            result, logged = self.capture(ci=True)
+        self.assertIsNone(result)
+        self.assertIn('mergeability still unknown', logged)
+        self.assertNotIn('no CI runs observed', logged)
+
+
 class TransientRecovery(TaskSelection):
     """#70: bounded automatic recovery without duplicate reservations."""
 
@@ -653,6 +765,17 @@ class TransientRecovery(TaskSelection):
         history = [self.worker_run(1)]
         self.assertEqual(self.select(history, failed_stage='recheck'), [])
         self.assertEqual(self.comments, [])
+
+    def test_escalation_names_the_failure_class(self):
+        # #85: the capped streak must say what kind of failure it stopped on
+        # (sanitized stage/conclusion evidence only).
+        history = [self.worker_run(n) for n in (1, 2, 3)]
+        self.select(history)
+        self.assertIn('class model', self.comments[0]['body'])
+        self.comments.clear()  # let the deduplicated escalation fire again
+        self.job_map.clear()   # with fresh job evidence for the other stage
+        self.select(history, failed_stage='prepare')
+        self.assertIn('class api', self.comments[0]['body'])
 
     def test_explicit_human_pause_blocks_recovery(self):
         self.issue['labels'].append({'name': agent.PAUSED})
@@ -715,9 +838,15 @@ class RecoveryWiring(unittest.TestCase):
         selection = TaskSelection()
         selection.setUp()
         with patch.object(agent, 'api', side_effect=selection.api):
-            agent.escalate_ci(7, 8, 'a' * 40, [{'name': 'Quality Assurance', 'html_url': 'u'}])
-        self.assertIn('<!-- mrmap-diagnosis-request 8 ' + 'a' * 40 + ' -->',
-                      selection.comments[0]['body'])
+            agent.escalate_ci(7, 8, 'a' * 40, [
+                {'name': 'Quality Assurance', 'html_url': 'u',
+                 'conclusion': 'timed_out', 'run_attempt': 2},
+                {'name': 'CI', 'html_url': 'v', 'conclusion': 'failure'}])
+        body = selection.comments[0]['body']
+        self.assertIn('<!-- mrmap-diagnosis-request 8 ' + 'a' * 40 + ' -->', body)
+        # #85: the blocker names the exit class and attempt, sanitized.
+        self.assertIn('timeout attempt 2', body)
+        self.assertIn('exit attempt 1', body)
 
     def test_task_workflow_classifies_infrastructure_without_pause(self):
         from pathlib import Path
