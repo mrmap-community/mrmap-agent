@@ -9,6 +9,8 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -17,6 +19,7 @@ import yaml
 
 import agent
 import review
+import review_schema
 import dashboard
 import status as status_module
 
@@ -747,6 +750,250 @@ def diagnosis_json(root_cause='Runner network flaked during dependency checkout.
 DIAGNOSIS_TASK = {**REVIEW_TASK, 'kind': 'diagnosis'}
 
 
+class SchemaContractTests(unittest.TestCase):
+    """#84: one versioned schema contract shared by prompt, worker and the
+    trusted publish host; sanitized machine-readable rejections; bounded
+    correction rounds; a malformed result can never publish or pass."""
+
+    def env(self, task=None, **overrides):
+        patcher = patch.dict(os.environ, {**ENV, 'TASK': json.dumps(task or REVIEW_TASK),
+                                          'WORK_RESULT': 'success', **overrides})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def write(self, data):
+        handle = tempfile.NamedTemporaryFile('w', suffix='.json', delete=False)
+        json.dump(data, handle)
+        handle.close()
+        self.addCleanup(os.unlink, handle.name)
+        return handle.name
+
+    def _run(self, command, fake, data, task=None):
+        error = None
+        with patch.dict(os.environ, {'REVIEW_JSON': self.write(data)}), \
+                patch.object(review, 'api', fake.api), patch.object(agent, 'api', fake.api), \
+                patch('sys.stdout', new_callable=io.StringIO) as out:
+            try:
+                getattr(review, command)(1880)
+            except ValueError as exc:
+                error = exc
+        return error, out.getvalue()
+
+    def run_publish(self, fake, data, task=None):
+        return self._run('publish', fake, data, task)
+
+    def run_validate(self, fake, data, task=None):
+        return self._run('validate', fake, data, task)
+
+    def test_unsupported_verdict_fails_with_machine_readable_reason(self):
+        # Production replay (#745, #1887): verdict 'approve' must fail closed with
+        # an actionable machine-readable reason and publish nothing at all.
+        self.env()
+        fake = FakeGitHub()
+        error, logged = self.run_publish(fake, {'verdict': 'approve', 'summary': 'ok',
+                                                'findings': []})
+        self.assertIsInstance(error, review_schema.ValidationFailure)
+        self.assertEqual(error.code, 'unsupported_verdict')
+        line = next(ln for ln in logged.splitlines() if review_schema.FAILURE_MARKER in ln)
+        record = json.loads(line.split(' ', 1)[1])
+        self.assertEqual(record['code'], 'unsupported_verdict')
+        self.assertEqual(record['kind'], 'review')
+        self.assertEqual(record['pr'], 1880)
+        self.assertEqual(record['sha'], SHA)
+        self.assertFalse(record['valid'])
+        # Green CI alone must not produce a technical status, a review or a label.
+        self.assertEqual(fake.posts_to('pulls/1880/reviews'), [])
+        self.assertEqual(fake.posts_to('statuses/' + SHA), [])
+        self.assertEqual(fake.posts_to('issues/1900/labels'), [])
+
+    def test_p0_finding_with_invalid_verdict_never_passes(self):
+        # An ambiguous verdict combined with a blocker must never be interpreted
+        # as a pass: the whole result is rejected before any publication.
+        self.env()
+        fake = FakeGitHub()
+        error, _ = self.run_publish(fake, {'verdict': 'approve', 'summary': 'ok',
+                                           'findings': [finding('P0')]})
+        self.assertEqual(error.code, 'unsupported_verdict')
+        self.assertEqual(fake.posts_to('pulls/1880/reviews'), [])
+        self.assertEqual(fake.posts_to('statuses/' + SHA), [])
+
+    def test_missing_or_invalid_scenario_fails_closed(self):
+        # Production replay (#1602): invalid finding scenario.
+        self.env()
+        for broken in ({k: v for k, v in finding().items() if k != 'scenario'},
+                       dict(finding(), scenario=123), dict(finding(), scenario='   ')):
+            with self.subTest(scenario=broken.get('scenario')):
+                fake = FakeGitHub()
+                error, logged = self.run_publish(fake, review_json('changes', [broken]))
+                self.assertEqual(error.code, 'invalid_finding_scenario')
+                self.assertIn('"code":"invalid_finding_scenario"', logged)
+                self.assertEqual(fake.posts_to('pulls/1880/reviews'), [])
+
+    def test_wrong_field_types_fail_closed(self):
+        self.env()
+        for broken, code in ((dict(finding(), category=5), 'invalid_finding_category'),
+                             (dict(finding(), impact=None), 'invalid_finding_impact'),
+                             (dict(finding(), fix=[]), 'invalid_finding_fix'),
+                             (dict(finding(), priority='P9'), 'invalid_priority')):
+            with self.subTest(field=code):
+                fake = FakeGitHub()
+                error, _ = self.run_publish(fake, review_json('changes', [broken]))
+                self.assertEqual(error.code, code)
+                self.assertEqual(fake.posts_to('pulls/1880/reviews'), [])
+
+    def test_findings_list_shape_is_enforced(self):
+        # Production replay (#1693, #1906): nested review object / invalid list.
+        self.env()
+        for broken, code in (({'verdict': 'pass', 'summary': 'x', 'findings': 'no'},
+                              'findings_not_list'),
+                             ({'verdict': 'pass', 'summary': 'x', 'findings': {'a': 1}},
+                              'findings_not_list'),
+                             ({'verdict': 'pass', 'summary': 'x',
+                               'findings': [finding() for _ in range(review_schema.MAX_FINDINGS + 1)]},
+                              'findings_too_many')):
+            with self.subTest(findings=broken['findings'].__class__.__name__):
+                fake = FakeGitHub()
+                error, _ = self.run_publish(fake, broken)
+                self.assertEqual(error.code, code)
+                self.assertEqual(fake.posts_to('pulls/1880/reviews'), [])
+
+    def test_nested_review_object_replay_recovers_or_fails(self):
+        # Production replay: a nested valid review is recovered; a nested
+        # ambiguous verdict still fails closed.
+        self.env()
+        fake = FakeGitHub()
+        error, _ = self.run_publish(fake, {'review': {'verdict': 'pass', 'summary': 'Good.',
+                                                      'findings': []}, 'model': 'm'})
+        self.assertIsNone(error)
+        self.assertEqual(fake.posts_to('pulls/1880/reviews')[0]['commit_id'], SHA)
+        fake = FakeGitHub()
+        error, _ = self.run_publish(fake, {'review': {'verdict': 'approve', 'summary': 'x',
+                                                      'findings': []}})
+        self.assertEqual(error.code, 'unsupported_verdict')
+
+    def test_published_counts_match_findings(self):
+        # Counts are derived from the validated findings, never trusted from the model.
+        self.env()
+        fake = FakeGitHub()
+        error, _ = self.run_publish(fake, review_json('changes', [finding('P0'), finding('P2')]))
+        self.assertIsNone(error)
+        body = fake.posts_to('pulls/1880/reviews')[0]['body']
+        meta = json.loads(review.META.search(body).group(1))
+        self.assertEqual((meta['p0'], meta['p1'], meta['p2'], meta['p3']), (1, 0, 1, 0))
+        self.assertIn('P0: 1', body)
+        self.assertEqual(meta['verdict'], 'changes')  # P0 forces blocking
+
+    def test_valid_reviews_keep_existing_behavior(self):
+        self.env()
+        fake = FakeGitHub()
+        error, _ = self.run_publish(fake, review_json('pass', []))
+        self.assertIsNone(error)
+        self.assertEqual(fake.posts_to('statuses/' + SHA)[0]['state'], 'success')
+        fake = FakeGitHub()
+        error, _ = self.run_publish(fake, review_json('changes', [finding('P1')]))
+        self.assertIsNone(error)
+        self.assertEqual(fake.posts_to('pulls/1880/reviews')[0]['event'], 'REQUEST_CHANGES')
+        self.assertEqual(fake.posts_to('statuses/' + SHA)[0]['state'], 'failure')
+
+    def test_trusted_validate_gate_is_read_only_and_marked(self):
+        self.env()
+        fake = FakeGitHub()
+        error, logged = self.run_validate(fake, review_json('pass', []))
+        self.assertIsNone(error)
+        self.assertIn(review_schema.PASSED_MARKER, logged)
+        error, logged = self.run_validate(fake, {'verdict': 'approve', 'summary': 'x',
+                                                 'findings': []})
+        self.assertEqual(error.code, 'unsupported_verdict')
+        self.assertIn(review_schema.FAILURE_MARKER, logged)
+        # The pre-write gate performs reads only; no write credential is ever used.
+        self.assertEqual(fake.posts, [])
+
+    def test_diagnosis_rejection_is_machine_readable(self):
+        self.env(task=DIAGNOSIS_TASK)
+        fake = FakeGitHub()
+        error, logged = self.run_publish(fake, diagnosis_json(confidence='certain'))
+        self.assertEqual(error.code, 'invalid_confidence')
+        line = next(ln for ln in logged.splitlines() if review_schema.FAILURE_MARKER in ln)
+        record = json.loads(line.split(' ', 1)[1])
+        self.assertEqual(record['kind'], 'diagnosis')
+        self.assertEqual(record['code'], 'invalid_confidence')
+        self.assertEqual(fake.posts, [])
+
+    def test_review_module_uses_the_shared_contract(self):
+        # Prompt, worker and trusted host must not carry divergent validators.
+        self.assertIs(review.validate_review, review_schema.validate_review)
+        self.assertIs(review.validate_diagnosis, review_schema.validate_diagnosis)
+
+    def run_cli(self, args):
+        return subprocess.run([sys.executable, '-I', str(ROOT / 'automation/review_schema.py')]
+                              + args, capture_output=True, text=True)
+
+    def test_cli_validate_accepts_and_rejects(self):
+        proc = self.run_cli(['validate', '--kind', 'review', '--path',
+                             self.write(review_json('pass', []))])
+        self.assertEqual(proc.returncode, 0)
+        self.assertTrue(json.loads(proc.stdout)['valid'])
+        proc = self.run_cli(['validate', '--kind', 'review', '--path',
+                             self.write({'verdict': 'approve', 'summary': 'x', 'findings': []})])
+        self.assertEqual(proc.returncode, review_schema.EXIT_INVALID)
+        record = json.loads(proc.stdout)
+        self.assertEqual(record['code'], 'unsupported_verdict')
+        self.assertEqual(len(proc.stdout.splitlines()), 1)
+
+    def test_cli_unusable_input_is_not_correctable(self):
+        # Exit 3 keeps a broken file out of the bounded correction loop.
+        handle = tempfile.NamedTemporaryFile('w', suffix='.json', delete=False)
+        handle.write('not json at all')
+        handle.close()
+        self.addCleanup(os.unlink, handle.name)
+        proc = self.run_cli(['validate', '--kind', 'review', '--path', handle.name])
+        self.assertEqual(proc.returncode, review_schema.EXIT_ERROR)
+
+    def test_cli_preview_is_sanitized_single_line(self):
+        hostile = {'verdict': 'approve',
+                   'summary': '::error::pwn @evil\n' + 'a' * 5000, 'findings': []}
+        proc = self.run_cli(['validate', '--kind', 'review', '--path', self.write(hostile)])
+        record = json.loads(proc.stdout)
+        self.assertNotIn('@evil', record['preview'])
+        self.assertNotIn('\n', record['preview'])
+        self.assertLessEqual(len(record['preview']), review_schema.MAX_PREVIEW)
+
+    def test_correction_instructions_preserve_findings_and_forbid_invention(self):
+        text = review_schema.correction_instructions(
+            'review', {'valid': False, 'code': 'unsupported_verdict', 'field': 'verdict'})
+        self.assertIn('Preserve every finding', text)
+        self.assertIn('never invent', text.lower())
+        self.assertIn('approve', text)
+        self.assertIn('unsupported_verdict', text)
+        self.assertIn(str(review_schema.SCHEMA_VERSION), text)
+        for verdict in review_schema.VERDICTS:
+            self.assertIn(verdict, text)
+
+    def test_correction_instructions_cover_diagnosis_schema(self):
+        text = review_schema.correction_instructions('diagnosis', None)
+        for token in ('root_cause', 'plan', 'confidence'):
+            self.assertIn(token, text)
+        with self.assertRaises(review_schema.ValidationFailure):
+            review_schema.correction_instructions('nonsense', None)
+
+    def test_prompt_declares_the_shared_schema_version(self):
+        for name in ('prompts/review-v1.md', 'prompts/diagnosis-v1.md'):
+            text = (ROOT / name).read_text()
+            self.assertIn(f'Output schema version {review_schema.SCHEMA_VERSION}', text)
+        self.assertIn('approve', (ROOT / 'prompts/review-v1.md').read_text())
+
+    def test_worker_validates_with_bounded_corrections_and_no_write_credentials(self):
+        text = (ROOT / '.github/workflows/review.yml').read_text()
+        for required in ('review-schema-', 'review_schema.py', 'correction-instructions',
+                         'AGENT_REVIEW_CORRECTIONS', 'corrections <= 2', 'exit 76'):
+            self.assertIn(required, text)
+        work = yaml.safe_load(text)['jobs']['work']
+        self.assertNotIn('secrets', work)
+        for step in work['steps']:
+            self.assertNotIn('create-github-app-token', str(step.get('uses', '')))
+            self.assertNotIn('secrets.', json.dumps(step))
+
+
 class DiagnosisTests(unittest.TestCase):
     def env(self, **overrides):
         patcher = patch.dict(os.environ, {**ENV, 'TASK': json.dumps(DIAGNOSIS_TASK),
@@ -1102,21 +1349,33 @@ class WorkflowContractTests(unittest.TestCase):
     def test_reviewer_never_gets_write_or_merge_paths(self):
         task = self.data('review.yml')
 
-        def token_with(job):
-            step = next(s for s in task['jobs'][job]['steps']
-                        if 'create-github-app-token' in str(s.get('uses', '')))
-            return step['with']
+        def tokens(job):
+            return [s['with'] for s in task['jobs'][job]['steps']
+                    if 'create-github-app-token' in str(s.get('uses', ''))]
 
-        prepare = token_with('prepare')
+        prepare = tokens('prepare')[0]
         self.assertEqual(prepare['permission-pull-requests'], 'read')
         self.assertEqual(prepare['permission-issues'], 'read')
         self.assertEqual(prepare['permission-contents'], 'read')
         self.assertNotIn('write', prepare.values())
-        publish = token_with('publish')
+        # #84: the publish job holds two identities. The pre-write validation
+        # step runs with a strictly read-only token; only the publication
+        # identity may write, and it is created after validation succeeded.
+        publish_tokens = tokens('publish')
+        self.assertEqual(len(publish_tokens), 2)
+        validate_token = next(t for t in publish_tokens if 'write' not in t.values())
+        self.assertEqual(validate_token['permission-pull-requests'], 'read')
+        self.assertEqual(validate_token['permission-issues'], 'read')
+        self.assertEqual(validate_token['permission-contents'], 'read')
+        publish = next(t for t in publish_tokens if 'write' in t.values())
         self.assertEqual(publish['permission-pull-requests'], 'write')
         self.assertEqual(publish['permission-statuses'], 'write')
         self.assertEqual(publish['permission-contents'], 'read')
-        self.assertNotIn('merge', json.dumps(task['jobs']['publish']['steps'][-1]).lower())
+        steps = task['jobs']['publish']['steps']
+        names = [str(s.get('name', '')) for s in steps]
+        self.assertLess(names.index('Validate review result (trusted, pre-write)'),
+                        names.index('Publish formal review (never execute agent code here)'))
+        self.assertNotIn('merge', json.dumps(steps[-1]).lower())
 
     def test_dispatcher_and_status_listen_to_review_runs(self):
         self.assertIn('MrMap Review task', (ROOT / '.github/workflows/agent.yml').read_text())
