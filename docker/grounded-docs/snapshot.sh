@@ -14,7 +14,7 @@ while IFS='|' read -r name kind package repo rest; do
     version=$(jq -er --arg key "node_modules/$package" '.packages[$key].version' "$root/mrmap/frontend/package-lock.json")
   fi
   test -n "$version"
-  if [[ "$name" == spectacular-jsonapi ]]; then
+  if [[ "$package" == drf-spectacular-jsonapi ]]; then
     curl -fsSL --retry 2 "https://pypi.org/pypi/$package/$version/json" |
       jq -er 'first(.urls[] | select(.packagetype == "sdist")).digests.sha256' > "$root/refs/$name"
   else

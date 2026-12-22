@@ -383,18 +383,18 @@ jobs:
               failures=$((failures+1))
               continue
             fi
-            if [ "$name" = spectacular-jsonapi ]; then
+            if [ "$package" = drf-spectacular-jsonapi ]; then
               mkdir -p "$root/index/$name"
-              if python3 - "$package" "$version" "$root/index/$name" <<'PY'
+              if python3 - "$package" "$version" "$root/index/$name" "$name" <<'PY'
           import hashlib, io, json, pathlib, sys, tarfile, urllib.request
-          package, version, dest = sys.argv[1:]
+          package, version, dest, name = sys.argv[1:]
           with urllib.request.urlopen(f"https://pypi.org/pypi/{package}/{version}/json", timeout=30) as r:
               meta = json.load(r)
           assert meta["info"]["version"] == version
           source = next(x for x in meta["urls"] if x["packagetype"] == "sdist")
           with urllib.request.urlopen(source["url"], timeout=60) as r:
               data = r.read()
-          assert hashlib.sha256(data).hexdigest() == source["digests"]["sha256"] == (pathlib.Path(dest).parents[1] / "refs" / "spectacular-jsonapi").read_text().strip()
+          assert hashlib.sha256(data).hexdigest() == source["digests"]["sha256"] == (pathlib.Path(dest).parents[1] / "refs" / name).read_text().strip()
           print(package, version, source["digests"]["sha256"])
           with tarfile.open(fileobj=io.BytesIO(data)) as archive:
               for member in archive:
