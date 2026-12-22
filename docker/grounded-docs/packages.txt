@@ -21,3 +21,5 @@ djangorestframework|backend|djangorestframework|encode/django-rest-framework|doc
 djangorestframework-jsonapi|backend|djangorestframework-jsonapi|django-json-api/django-rest-framework-json-api|docs|include related resources compound document|included_serializers|IncludedResourcesFilter
 django-celery-beat|backend|django-celery-beat|celery/django-celery-beat|docs|periodic task schedule|PeriodicTask
 django-pgtrigger|backend|django-pgtrigger|AmbitionEng/django-pgtrigger|docs|protect trigger|Protect
+django-mptt2|backend|django-mptt2|jokiefer/django-mptt2|docs|register model tree nodes parent|MPTTModel
+drf-spectacular-jsonapi|backend|drf-spectacular-jsonapi|jokiefer/drf-spectacular-jsonapi|docs|JSON API schema|JSON:API|JSONAPI
