@@ -51,6 +51,14 @@ def configure(repo, work):
     static.mkdir(parents=True)
     (static / "TypeScriptLanguageServer").symlink_to(
         SEED / "TypeScriptLanguageServer", target_is_directory=True)
+    # Neutralize the built-in connection prompt: opencode injects the MCP initialize
+    # instructions verbatim, and the stock text commands the model to call
+    # initial_instructions, which fixed_tools deliberately does not expose.
+    templates = home / "prompt_templates"
+    templates.mkdir()
+    (templates / "connection_prompt.yml").write_text(json.dumps(dict(
+        prompts={"connection_prompt": "Use only the tools listed in this server's tool catalog. "
+               "Other Serena tool names are unavailable here and calling them will fail."})))
     (home / "serena_config.yml").write_text(json.dumps(dict(
         language_backend="LSP", projects=[], fixed_tools=TOOLS, agent_interface="tools",
         web_dashboard=False, gui_log_window=False, ls_specific_settings={

@@ -32,6 +32,10 @@ class Pilot(unittest.TestCase):
             servers = json.loads(cfg.read_text())["mcp"]["servers"]
             self.assertEqual(set(servers), {"orm-lens", "serena"})
             self.assertEqual(servers["serena"]["command"][:2], ["/usr/bin/env", "-i"])
+            home = work / "navigation-home"
+            prompt = json.loads((home / "prompt_templates" / "connection_prompt.yml").read_text())
+            self.assertEqual(list(prompt["prompts"]), ["connection_prompt"])
+            self.assertNotIn("initial_instructions", prompt["prompts"]["connection_prompt"])
             self.assertEqual(subprocess.check_output(["git", "diff"], cwd=repo), b"")
 
     def test_reject_unfiltered_config(self):
