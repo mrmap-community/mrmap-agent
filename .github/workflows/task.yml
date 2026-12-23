@@ -70,6 +70,7 @@ jobs:
     outputs:
       task: ${{ steps.prepare.outputs.task }}
       prompt_digest: ${{ steps.prepare.outputs.prompt_digest }}
+      read_token_digest: ${{ steps.readtoken.outputs.digest }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -118,6 +119,35 @@ jobs:
       - name: Remove local prompt envelope
         if: always()
         run: rm -f -- "$RUNNER_TEMP/prompt.cms"
+      - name: Publish encrypted GitHub read-token envelope
+        id: readtoken
+        if: steps.prepare.outputs.prompt_digest != '' && vars.GH_READ_TOKEN_RUNNERS != ''
+        env:
+          READ_TOKEN: ${{ steps.app.outputs.token }}
+          AGENT_PROMPT_CERT: ${{ vars.AGENT_PROMPT_CERT }}
+        run: |
+          set -euo pipefail
+          python3 -c 'import os, pathlib, sys
+          sys.path.insert(0, "docker/runner")
+          from prompt_transport import encrypt
+          digest = encrypt(os.environ["READ_TOKEN"], pathlib.Path(os.environ["RUNNER_TEMP"]) / "read-token.cms", os.environ["AGENT_PROMPT_CERT"])
+          print(f"digest={digest}")' >> "$GITHUB_OUTPUT"
+      - name: Scan encrypted read-token envelope
+        if: steps.readtoken.outputs.digest != ''
+        uses: ./.github/actions/publication-gate
+        with:
+          path: ${{ runner.temp }}/read-token.cms
+      - name: Transfer encrypted read-token envelope
+        if: steps.readtoken.outputs.digest != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: read-token-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
+          path: ${{ runner.temp }}/read-token.cms
+          retention-days: 1
+          if-no-files-found: error
+      - name: Remove local read-token envelope
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/read-token.cms"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: steps.prepare.outputs.task != '' && steps.prepare.outputs.task != 'null' && fromJSON(steps.prepare.outputs.task).kind == 'conflict'
         with:
@@ -153,6 +183,12 @@ jobs:
         with:
           name: prompt-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
           path: ${{ runner.temp }}/prompt-${{ github.run_id }}
+      - name: Download encrypted GitHub read-token envelope
+        if: vars.GH_READ_TOKEN_RUNNERS != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: read-token-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
+          path: ${{ runner.temp }}/read-token-${{ github.run_id }}
       - name: Reuse existing patch without running OpenCode
         if: inputs.recovery_run != ''
         run: echo 'Recovery requested; no local agent execution.'
@@ -178,6 +214,8 @@ jobs:
           AGENT_MODEL: ${{ (fromJSON(needs.prepare.outputs.task).kind == 'ci' || fromJSON(needs.prepare.outputs.task).kind == 'conflict') && (vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL) || (vars.AGENT_BUILD_MODEL || vars.AGENT_MODEL) }}
           OPENCODE_DISABLE_FREE_MODELS: '1'
           SERENA_RUNNERS: ${{ vars.SERENA_RUNNERS }}
+          GH_READ_TOKEN_RUNNERS: ${{ vars.GH_READ_TOKEN_RUNNERS }}
+          READ_TOKEN_DIGEST: ${{ needs.prepare.outputs.read_token_digest }}
           AGENT_CANARY_RUNNERS: ${{ vars.AGENT_CANARY_RUNNERS }}
           AGENT_CANARY_BUILD_TIMEOUT_MIN: ${{ vars.AGENT_CANARY_BUILD_TIMEOUT_MIN }}
           AGENT_CANARY_REPAIR_TIMEOUT_MIN: ${{ vars.AGENT_CANARY_REPAIR_TIMEOUT_MIN }}
@@ -234,8 +272,9 @@ jobs:
             prompt="$prompt
           Resolve these files only: $conflicts"
           fi
-          # No GitHub token or app key is provided to OpenCode.
-          # Delegated accounts must not have a usable GitHub CLI login.
+          # No delegated (keychain) GitHub CLI login and no app key may exist for
+          # OpenCode. The only credential the model can receive is the gated
+          # read-only App token further below (runner-name allowlist).
           if gh auth token >/dev/null 2>&1; then
             echo "Refusing delegated execution with an authenticated GitHub CLI." >&2
             exit 1
@@ -300,11 +339,28 @@ jobs:
             canary_guidance='Work efficiently and converge. Use the read, grep and glob tools to inspect files instead of re-running grep, cat or sed in the shell. Never re-read a file you already read in full. Batch independent shell commands into one call. Stop as soon as the requested change is complete; do not repeat verification or exploration loops that produce no new edits.'
             prompt="$prompt"$'\n'"$canary_guidance"
           fi
+          # --- Canary: authenticated GitHub read identity (runner-name gated; unset var keeps tokenless execution) ---
+          gh_env=(-u GH_TOKEN)
+          if [[ -n "${GH_READ_TOKEN_RUNNERS:-}" && ",$GH_READ_TOKEN_RUNNERS," == *",$RUNNER_NAME,"* ]]; then
+            read_cms="$RUNNER_TEMP/read-token-${GITHUB_RUN_ID}/read-token.cms"
+            read_out="$work/.read-token"
+            if [[ -f "$read_cms" && -n "${READ_TOKEN_DIGEST:-}" ]] && PROMPT_DIGEST="$READ_TOKEN_DIGEST" \
+                 python3 -I /opt/mrmap-security/prompt_transport.py "$read_cms" "$read_out" 2>/dev/null; then
+              read_token=$(tr -d '\r\n' < "$read_out")
+              if [[ "$read_token" == ghs_* ]] &&
+                 [[ "$(GH_TOKEN="$read_token" gh api repos/mrmap-community/mrmap --jq .full_name 2>/dev/null)" == "mrmap-community/mrmap" ]]; then
+                gh_env=(GH_TOKEN="$read_token")
+                read_guidance='GitHub read access: an authenticated read-only identity is active for mrmap-community/mrmap; gh and curl to api.github.com work. It cannot write; issue and pull request publication stays with the workflow, so never attempt writes. Never print, copy or persist the token.'
+                prompt="$prompt"$'\n'"$read_guidance"
+              fi
+            fi
+            rm -f -- "$read_cms" "$read_out"
+          fi
           # Never publish raw model output; it may contain local credentials.
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"
           timeout --kill-after=20s "${OPENCODE_TIMEOUT_MIN}m" \
-            env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --log-level "$OPENCODE_LOGLEVEL" \
+            env "${gh_env[@]}" -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --log-level "$OPENCODE_LOGLEVEL" \
               --model "$AGENT_MODEL" "$prompt" \
             > /dev/null 2>&1 || status=$?
           echo "::$marker::"
@@ -659,6 +715,12 @@ jobs:
         with:
           name: prompt-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
           path: ${{ runner.temp }}/prompt-${{ github.run_id }}
+      - name: Download encrypted GitHub read-token envelope
+        if: vars.GH_READ_TOKEN_RUNNERS != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: read-token-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
+          path: ${{ runner.temp }}/read-token-${{ github.run_id }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-0
@@ -684,6 +746,8 @@ jobs:
           AGENT_MODEL: ${{ vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL }}
           OPENCODE_DISABLE_FREE_MODELS: '1'
           SERENA_RUNNERS: ${{ vars.SERENA_RUNNERS }}
+          GH_READ_TOKEN_RUNNERS: ${{ vars.GH_READ_TOKEN_RUNNERS }}
+          READ_TOKEN_DIGEST: ${{ needs.prepare.outputs.read_token_digest }}
           AGENT_CANARY_RUNNERS: ${{ vars.AGENT_CANARY_RUNNERS }}
           AGENT_CANARY_BUILD_TIMEOUT_MIN: ${{ vars.AGENT_CANARY_BUILD_TIMEOUT_MIN }}
           AGENT_CANARY_REPAIR_TIMEOUT_MIN: ${{ vars.AGENT_CANARY_REPAIR_TIMEOUT_MIN }}
@@ -747,7 +811,9 @@ jobs:
             printf 'Complete per-check logs are available in %s. Read any truncated failing log before making changes; fix every reported source-code error.\n\n' "$INPUT_DIR"
             cat "$INPUT_DIR/diagnostics.txt"
           } > "$work/prompt.txt"
-          # Delegated accounts must not have a usable GitHub CLI login.
+          # No delegated (keychain) GitHub CLI login may exist for OpenCode. The
+          # only credential the model can receive is the gated read-only App
+          # token further below (runner-name allowlist).
           if gh auth token >/dev/null 2>&1; then
             echo "Refusing delegated execution with an authenticated GitHub CLI." >&2
             exit 1
@@ -805,10 +871,27 @@ jobs:
             canary_guidance='Work efficiently and converge. Use the read, grep and glob tools to inspect files instead of re-running grep, cat or sed in the shell. Never re-read a file you already read in full. Batch independent shell commands into one call. Stop as soon as the requested change is complete; do not repeat verification or exploration loops that produce no new edits.'
             printf '\n%s\n' "$canary_guidance" >> "$work/prompt.txt"
           fi
+          # --- Canary: authenticated GitHub read identity (runner-name gated; unset var keeps tokenless execution) ---
+          gh_env=(-u GH_TOKEN)
+          if [[ -n "${GH_READ_TOKEN_RUNNERS:-}" && ",$GH_READ_TOKEN_RUNNERS," == *",$RUNNER_NAME,"* ]]; then
+            read_cms="$RUNNER_TEMP/read-token-${GITHUB_RUN_ID}/read-token.cms"
+            read_out="$work/.read-token"
+            if [[ -f "$read_cms" && -n "${READ_TOKEN_DIGEST:-}" ]] && PROMPT_DIGEST="$READ_TOKEN_DIGEST" \
+                 python3 -I /opt/mrmap-security/prompt_transport.py "$read_cms" "$read_out" 2>/dev/null; then
+              read_token=$(tr -d '\r\n' < "$read_out")
+              if [[ "$read_token" == ghs_* ]] &&
+                 [[ "$(GH_TOKEN="$read_token" gh api repos/mrmap-community/mrmap --jq .full_name 2>/dev/null)" == "mrmap-community/mrmap" ]]; then
+                gh_env=(GH_TOKEN="$read_token")
+                read_guidance='GitHub read access: an authenticated read-only identity is active for mrmap-community/mrmap; gh and curl to api.github.com work. It cannot write; issue and pull request publication stays with the workflow, so never attempt writes. Never print, copy or persist the token.'
+                printf '\n%s\n' "$read_guidance" >> "$work/prompt.txt"
+              fi
+            fi
+            rm -f -- "$read_cms" "$read_out"
+          fi
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"
           timeout --kill-after=20s "${OPENCODE_TIMEOUT_MIN}m" \
-            env -u GH_TOKEN -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --log-level "$OPENCODE_LOGLEVEL" \
+            env "${gh_env[@]}" -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --log-level "$OPENCODE_LOGLEVEL" \
               --model "$AGENT_MODEL" --file "$work/prompt.txt" -- \
               'Read the attached original task and preflight diagnostics, then repair the candidate as instructed.' \
             > /dev/null 2>&1 || status=$?
