@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
@@ -26,6 +26,16 @@ CI = os.getenv('AGENT_CI_REPAIR') == 'true'
 CI_BUDGET = int(os.getenv('AGENT_CI_REPAIR_BUDGET') or '8')
 if CI_BUDGET < 1:
     raise ValueError('AGENT_CI_REPAIR_BUDGET must be positive')
+# Storm breaker (#105 follow-up): a candidate whose issue_updated keeps rotating
+# (the factory reacting to its own comments) never repeats an identity, so the
+# per-generation fence cannot stop a loop. Failed attempt frequency per issue is
+# the only stable signal; exceeding it pauses through the audited pause().
+STORM_LIMIT = int(os.getenv('AGENT_STORM_LIMIT') or '6')
+STORM_WINDOW_MIN = int(os.getenv('AGENT_STORM_WINDOW_MIN') or '360')
+if STORM_LIMIT < 0:
+    raise ValueError('AGENT_STORM_LIMIT must not be negative')
+if STORM_WINDOW_MIN < 1:
+    raise ValueError('AGENT_STORM_WINDOW_MIN must be positive')
 # #70: bounded automatic recovery for transient infrastructure, API and
 # model failures. An unchanged candidate may be re-dispatched at most this
 # many times in a row, with a per-streak backoff in minutes.
@@ -591,6 +601,30 @@ def worker_identity(run):
     return (int(match[1]), match[2], int(match[3])) if match else None
 
 
+def storm_failures(history, issue, window_minutes, now=None):
+    """Completed failed worker attempts for one issue inside the storm window.
+
+    Only the worker's own deterministic run identities count; cancellations are
+    excluded because they are operator actions, not model behaviour. Missing or
+    malformed timestamps are ignored rather than trusted.
+    """
+    reference = now or datetime.now(timezone.utc)
+    count = 0
+    for run in history:
+        identity = worker_identity(run)
+        if not identity or identity[0] != issue:
+            continue
+        if run.get('status') != 'completed' or run.get('conclusion') not in ('failure', 'timed_out'):
+            continue
+        try:
+            stamp = datetime.strptime(run.get('created_at', ''), '%Y-%m-%dT%H:%M:%SZ')
+        except ValueError:
+            continue
+        if reference - stamp.replace(tzinfo=timezone.utc) <= timedelta(minutes=window_minutes):
+            count += 1
+    return count
+
+
 # Task workflow job classes for failure recovery (#70). Infrastructure
 # stages only perform GitHub API, git or artifact work, so their failure is
 # re-entrant for the same authorized candidate. Model stages describe the
@@ -950,6 +984,14 @@ def dispatch():
         # An issue under active review is not admitted for build work in the same scan.
         tasks = eligible_tasks(requested, active | review_issues, attempted, history=history)
         for task in tasks[:min(free, batch_limit())]:
+            # Storm breaker: frequency is measured per issue across generations,
+            # because a rotating candidate key makes every attempt look new.
+            if STORM_LIMIT and storm_failures(history, task['issue'], STORM_WINDOW_MIN) >= STORM_LIMIT:
+                print(f'MrMap-Storm-Blocked {json.dumps({"issue": task["issue"], "limit": STORM_LIMIT, "window_min": STORM_WINDOW_MIN}, separators=(",", ":"))}',
+                      flush=True)
+                pause(task['issue'], f'{STORM_LIMIT} failed build attempts within {STORM_WINDOW_MIN} minutes; '
+                                     'the storm breaker stopped automatic dispatch')
+                continue
             # Both explicit and re-approved retries use the same per-issue admission
             # fence. A duplicate dispatch cannot consume the same generation twice.
             previous = latest_attempt(history, (task['issue'], candidate_key(task)))
