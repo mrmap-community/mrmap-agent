@@ -13,7 +13,8 @@ LIMIT = 20
 WIDTH = 200
 KEEP = re.compile(
     r'error|fail|exception|traceback|refus|denied|fatal|invalid|assert|'
-    r'not found|policy|exit code|jq:|unauthori[sz]ed|forbidden|exceed', re.I)
+    r'not found|policy|exit code|jq:|unauthori[sz]ed|forbidden|exceed|'
+    r'conflict|protected', re.I)
 SECRET = re.compile(
     r'gh[sup]_[A-Za-z0-9]{4,}|github_pat_[A-Za-z0-9_]{6,}|gho_[A-Za-z0-9]{4,}|'
     r'xapp-[A-Za-z0-9]{6,}|Bearer\s+[A-Za-z0-9._\-]+|'

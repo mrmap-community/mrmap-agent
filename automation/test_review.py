@@ -135,6 +135,13 @@ class FakeGitHub:
 
 
 class CandidateTests(unittest.TestCase):
+    def setUp(self):
+        # Review fixtures print 'Skipping...' like production scans; keep
+        # the Actions log free of self-test noise (assertions capture on their own).
+        redir = patch('sys.stdout', new_callable=io.StringIO)
+        redir.start()
+        self.addCleanup(redir.stop)
+
     def env(self):
         patcher = patch.dict(os.environ, ENV)
         patcher.start()
@@ -207,6 +214,92 @@ class CandidateTests(unittest.TestCase):
         fake = FakeGitHub(reviews=[bot_review(sha=SHA, state='COMMENTED')])
         with patch.object(review, 'api', fake.api):
             self.assertIsNone(review.candidate(1880))
+
+
+class ReviewRetryBudgetTests(unittest.TestCase):
+    """A single failed review attempt must not fence its head forever."""
+
+    def env(self):
+        patcher = patch.dict(os.environ, ENV)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def quiet(self):
+        redir = patch('sys.stdout', new_callable=io.StringIO)
+        redir.start()
+        self.addCleanup(redir.stop)
+
+    def review_run(self, conclusion, minutes_ago, run_number, status='completed', key=KEY64):
+        from datetime import timedelta
+        stamp = (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        return {'id': run_number, 'run_number': run_number, 'status': status,
+                'conclusion': conclusion if status == 'completed' else None,
+                'created_at': stamp, 'updated_at': stamp,
+                'display_title': f'Review PR #1880 [{key}] issue #1900 retry=0'}
+
+    def test_bounded_retry_of_a_died_review_attempt(self):
+        self.env()
+        identity = (1880, KEY64)
+        one = [self.review_run('failure', 60, 1)]
+        self.assertTrue(review.review_retry_available(one, identity))
+        recent = [self.review_run('failure', 10, 1)]
+        self.assertFalse(review.review_retry_available(recent, identity))  # backoff not elapsed
+        two = [self.review_run('failure', 120, 1), self.review_run('failure', 10, 2)]
+        self.assertFalse(review.review_retry_available(two, identity))     # backoff scales with streak
+        capped = [self.review_run('failure', 60 * (i + 1), i) for i in range(agent.TRANSIENT_RETRIES)]
+        self.assertFalse(review.review_retry_available(capped, identity))  # budget spent
+        self.assertFalse(review.review_retry_available(
+            [self.review_run('success', 60, 1)], identity))                # success never retries
+        self.assertFalse(review.review_retry_available(
+            [self.review_run('cancelled', 60, 1)], identity))              # operator action
+        broken = [self.review_run('failure', 60, 1)]
+        broken[0]['updated_at'] = 'garbage'
+        self.assertFalse(review.review_retry_available(broken, identity))  # unparseable: fail closed
+
+    def test_fenced_head_reopens_on_retry_or_says_exhausted(self):
+        self.env()
+        self.quiet()
+        task = dict(REVIEW_TASK)
+        key = review.candidate_key(task)
+        attempted = {(1880, key)}
+        with patch.object(review, 'candidate', lambda pn: dict(task)), \
+             patch.object(review, 'api', lambda *a, **k: [pr_fixture()]), \
+             patch.object(review, 'worker_history',
+                          lambda: [self.review_run('failure', 60, 1, key=key)]):
+            self.assertEqual([t['pr'] for t in review.eligible_reviews('', (), attempted)], [1880])
+        out = io.StringIO()
+        with patch.object(review, 'candidate', lambda pn: dict(task)), \
+             patch.object(review, 'api', lambda *a, **k: [pr_fixture()]), \
+             patch.object(review, 'worker_history',
+                          lambda: [self.review_run('failure', 60 * (i + 1), i, key=key)
+                                   for i in range(agent.TRANSIENT_RETRIES)]), \
+             patch('sys.stdout', out):
+            self.assertEqual(review.eligible_reviews('', (), attempted), [])
+        self.assertIn('transient review budget exhausted', out.getvalue())
+
+
+class ReviewBudgetExhaustionTests(unittest.TestCase):
+    """Cycles plus diagnosis spent must pause the issue, not skip every scan in silence."""
+
+    def test_exhaustion_pauses_with_failed_label_and_reason(self):
+        patcher = patch.dict(os.environ, ENV)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        marked = [bot_review(sha=SHA[:39] + c, review_id=500 + i) for i, c in enumerate('abc')]
+        plans = [{'user': {'login': review.review_bot()}, 'created_at': '2026-12-21T10:00:00Z',
+                  'body': f'<!-- mrmap-diagnosis 1880 {SHA[:39] + c} {"d" * 64} -->\nplan'}
+                 for c in ('e', 'f')]
+        fake = FakeGitHub(pr=pr_fixture(sha=SHA2), reviews=marked, issue_comments=plans)
+        with patch.object(review, 'api', fake.api), \
+             patch.object(agent, 'api', fake.api), \
+             patch('sys.stdout', new_callable=io.StringIO):
+            self.assertIsNone(review.candidate(1880))
+        self.assertIn({'labels': ['agent: review failed']}, fake.posts_to('issues/1900/labels'))
+        self.assertIn({'labels': [agent.PAUSED]}, fake.posts_to('issues/1900/labels'))
+        self.assertTrue(any('exhausted' in (data.get('body') or '')
+                            for data in fake.posts_to('issues/1900/comments')))
+        self.assertTrue(any('exhausted' in (data.get('body') or '')
+                            for data in fake.posts_to('issues/1880/comments')))
 
 
 class DispatchTests(unittest.TestCase):
@@ -1170,14 +1263,19 @@ class DiagnosisTests(unittest.TestCase):
             self.assertIsNone(review.candidate(1880))
         bodies = [data['body'] for path, data in fake.posts if path == 'issues/1900/comments']
         self.assertIn(f'<!-- mrmap-diagnosis-request 1880 {SHA2} -->', ''.join(bodies))
-        # Beyond the per-PR plan cap the request flow stops; only a human reopens it.
+        # Beyond the per-PR plan cap no new request goes out, but the loop must
+        # not stall invisibly either: the issue pauses with a readable reason.
         fake = FakeGitHub(pr=pr_fixture(sha=SHA2), reviews=marked,
                           issue_comments=[diagnosis_plan_comment(sha='c' * 40),
                                           diagnosis_plan_comment(sha='d' * 40)])
-        with patch.dict(os.environ, ENV), patch.object(review, 'api', fake.api):
+        with patch.dict(os.environ, ENV), patch.object(review, 'api', fake.api), \
+             patch.object(agent, 'api', fake.api):
             self.assertIsNone(review.candidate(1880))
-        bodies = [data['body'] for path, data in fake.posts if path == 'issues/1900/comments']
-        self.assertEqual(''.join(bodies), '')
+        bodies = ''.join(data['body'] for path, data in fake.posts if path.endswith('/comments'))
+        self.assertNotIn('mrmap-diagnosis-request', bodies)
+        self.assertIn('exhausted', bodies)
+        self.assertIn({'labels': ['agent: review failed']}, fake.posts_to('issues/1900/labels'))
+        self.assertIn({'labels': [agent.PAUSED]}, fake.posts_to('issues/1900/labels'))
 
     def test_missed_request_is_recreated_from_native_stalled_review(self):
         self.env()

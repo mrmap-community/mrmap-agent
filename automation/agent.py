@@ -1278,5 +1278,11 @@ if __name__ == '__main__':
         refresh()
     elif cmd == 'publish':
         publish()
+    elif cmd == 'escalate-pause':
+        # One-shot routing target for deterministic conflicts detected in the
+        # worker (exit 42/77): the dedicated escalation job calls this with an
+        # app token so the issue pauses with a readable reason instead of
+        # re-dispatching an unresolvable candidate.
+        pause(int(os.environ['PAUSE_ISSUE']), os.environ['PAUSE_REASON'])
     else:
         raise ValueError('Unknown command')
