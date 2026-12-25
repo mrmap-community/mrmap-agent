@@ -172,6 +172,8 @@ jobs:
   work:
     needs: prepare
     if: inputs.recovery_run == '' && needs.prepare.outputs.task != '' && needs.prepare.outputs.task != 'null' && needs.prepare.outputs.prompt_digest != ''
+    outputs:
+      conflict: ${{ steps.opencode.outputs.conflict }}
     runs-on:
       group: mrmap-production
       labels: [self-hosted, linux, mrmap-agent, opencode]
@@ -207,7 +209,8 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Run OpenCode against local LLM
+      - id: opencode
+        name: Run OpenCode against local LLM
         if: inputs.recovery_run == ''
         shell: bash
         env:
@@ -392,6 +395,10 @@ jobs:
           fi
           rm -f -- "$phase_log"
           printf "Phase work-1: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          if [[ "$phase_status" -eq 42 ]]; then
+            echo 'conflict=1' >> "$GITHUB_OUTPUT"
+            echo 'Work: deterministic merge conflict (binary or protected paths); no model session was started.'
+          fi
           exit "$phase_status"
       - name: Scan publication payload
         if: inputs.recovery_run == ''
@@ -493,6 +500,7 @@ jobs:
       passed: ${{ steps.checks.outputs.passed }}
       repairable: ${{ steps.checks.outputs.repairable }}
       tree: ${{ steps.checks.outputs.tree }}
+      conflict: ${{ steps.patch-check.outputs.conflict }}
     env:
       COMPOSE_PROJECT_NAME: mrmap-ci
       EXTERNAL_BASE_URL: localhost
@@ -526,7 +534,8 @@ jobs:
         with:
           name: merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
           path: ${{ runner.temp }}/merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
-      - name: Reconstruct proposed changes
+      - id: patch-check
+        name: Reconstruct proposed changes
         shell: bash
         env:
           RST_AUTOFIX: ${{ inputs.recovery_run == '' || inputs.recovery_autofix }}
@@ -565,7 +574,7 @@ jobs:
             python3 "$MERGE_HELPER" validate .
           fi
           # Same protected-path policy as automation/agent.py.
-          python3 -c 'import subprocess, sys; paths = subprocess.check_output(["git", "diff", "--cached", "--name-only", "--no-renames", "-z"]).decode().split("\0"); sys.exit(any(set(p.split("/")) & {".github", ".gitmodules", ".opencode", "opencode.json", "opencode.jsonc"} for p in paths))'
+          python3 -c 'import subprocess, sys; paths = subprocess.check_output(["git", "diff", "--cached", "--name-only", "--no-renames", "-z"]).decode().split("\0"); hits = [p for p in paths if set(p.split("/")) & {".github", ".gitmodules", ".opencode", "opencode.json", "opencode.jsonc"}]; [print(f"error: protected path in patch: {p}") for p in sorted(hits)]; sys.exit(77 if hits else 0)'
           ) > "$phase_log" 2>&1
           phase_status=$?
           if [[ "$phase_status" -ne 0 ]]; then
@@ -573,6 +582,10 @@ jobs:
           fi
           rm -f -- "$phase_log"
           printf "Phase preflight-2: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          if [[ "$phase_status" -eq 77 ]]; then
+            echo 'conflict=1' >> "$GITHUB_OUTPUT"
+            echo 'Preflight: patch touches protected paths; see phase-report lines above.'
+          fi
           exit "$phase_status"
       - name: Resolve existing MrMap dependency images
         working-directory: mrmap
@@ -727,6 +740,7 @@ jobs:
     timeout-minutes: 75
     outputs:
       repaired: ${{ steps.done.outputs.repaired }}
+      conflict: ${{ steps.repair-phase.outputs.conflict }}
     steps:
       - name: Download encrypted task prompt
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -757,7 +771,8 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Repair reported source failures with OpenCode
+      - id: repair-phase
+        name: Repair reported source failures with OpenCode
         shell: bash
         env:
           TASK: ${{ needs.refresh.outputs.task }}
@@ -942,6 +957,10 @@ jobs:
           fi
           rm -f -- "$phase_log"
           printf "Phase repair-5: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          if [[ "$phase_status" -eq 42 ]]; then
+            echo 'conflict=1' >> "$GITHUB_OUTPUT"
+            echo 'Repair: deterministic merge conflict (binary or protected paths); no model session was started.'
+          fi
           exit "$phase_status"
       - name: Scan publication payload
         env:
@@ -1001,6 +1020,7 @@ jobs:
       passed: ${{ steps.checks.outputs.passed }}
       repairable: ${{ steps.checks.outputs.repairable }}
       tree: ${{ steps.checks.outputs.tree }}
+      conflict: ${{ steps.recheck-patch.outputs.conflict }}
     env:
       COMPOSE_PROJECT_NAME: mrmap-ci
       EXTERNAL_BASE_URL: localhost
@@ -1034,7 +1054,8 @@ jobs:
         with:
           name: merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
           path: ${{ runner.temp }}/merge-helper-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}
-      - name: Reconstruct proposed changes
+      - id: recheck-patch
+        name: Reconstruct proposed changes
         shell: bash
         env:
           RST_AUTOFIX: ${{ inputs.recovery_run == '' || inputs.recovery_autofix }}
@@ -1073,7 +1094,7 @@ jobs:
             python3 "$MERGE_HELPER" validate .
           fi
           # Same protected-path policy as automation/agent.py.
-          python3 -c 'import subprocess, sys; paths = subprocess.check_output(["git", "diff", "--cached", "--name-only", "--no-renames", "-z"]).decode().split("\0"); sys.exit(any(set(p.split("/")) & {".github", ".gitmodules", ".opencode", "opencode.json", "opencode.jsonc"} for p in paths))'
+          python3 -c 'import subprocess, sys; paths = subprocess.check_output(["git", "diff", "--cached", "--name-only", "--no-renames", "-z"]).decode().split("\0"); hits = [p for p in paths if set(p.split("/")) & {".github", ".gitmodules", ".opencode", "opencode.json", "opencode.jsonc"}]; [print(f"error: protected path in patch: {p}") for p in sorted(hits)]; sys.exit(77 if hits else 0)'
           ) > "$phase_log" 2>&1
           phase_status=$?
           if [[ "$phase_status" -ne 0 ]]; then
@@ -1081,6 +1102,10 @@ jobs:
           fi
           rm -f -- "$phase_log"
           printf "Phase recheck-6: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          if [[ "$phase_status" -eq 77 ]]; then
+            echo 'conflict=1' >> "$GITHUB_OUTPUT"
+            echo 'Preflight: patch touches protected paths; see phase-report lines above.'
+          fi
           exit "$phase_status"
       - name: Resolve existing MrMap dependency images
         working-directory: mrmap
@@ -1303,3 +1328,42 @@ jobs:
       - run: |
           echo "No fully validated patch. Check the preflight diagnostics; publication is blocked." >&2
           exit 1
+  # Deterministic conflicts (merge helper exit 42, protected paths exit 77) are
+  # properties of the candidate, not of the platform: no retry can resolve them.
+  # One app-token job pauses the issue with a readable reason so the candidate
+  # never re-enters the dispatch loop unannounced (#743/#1694/#1974).
+  escalate-conflict:
+    needs: [work, preflight, repair, recheck]
+    environment: agent-github
+    if: >-
+      always() && !cancelled() &&
+      ((needs.work.result == 'failure' && needs.work.outputs.conflict == '1') ||
+       (needs.preflight.result == 'failure' && needs.preflight.outputs.conflict == '1') ||
+       (needs.repair.result == 'failure' && needs.repair.outputs.conflict == '1') ||
+       (needs.recheck.result == 'failure' && needs.recheck.outputs.conflict == '1'))
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: controller
+          persist-credentials: false
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        id: app
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: mrmap-community
+          repositories: mrmap
+          permission-issues: write
+      - name: Pause the issue for a deterministic conflict
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PAUSE_ISSUE: ${{ inputs.issue }}
+          PAUSE_REASON: >-
+            deterministic conflict: the candidate needs a merge or patch on binary
+            or protected paths that the agent must not resolve. Retrying cannot
+            change this; the task needs rework or a maintainer exemption. The
+            phase-report lines in the failed job name the affected paths.
+        run: python3 "$GITHUB_WORKSPACE/controller/automation/agent.py" escalate-pause

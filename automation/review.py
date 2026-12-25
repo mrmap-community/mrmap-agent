@@ -267,6 +267,13 @@ def candidate(pn):
             request_diagnosis({'issue': n, 'pr': pn, 'sha': sha},
                               f'the automated review budget of {max_cycles()} cycles is exhausted '
                               f'while PR #{pn} moved on to a new head')
+        else:
+            # Cycles and diagnosis both spent means the loop cannot converge on
+            # its own (compliant authors burned every cycle, e.g. #2000/PR #2017).
+            # Say so on the issue and pause instead of skipping every scan in silence.
+            escalate_review_exhaustion({'issue': n, 'pr': pn, 'sha': sha},
+                                       f'the automated review budget of {max_cycles()} cycles and the '
+                                       f'independent diagnosis budget of {diagnosis_max()} plans are exhausted')
         return skip('automated review cycle budget exhausted')
     return {'pr': pn, 'issue': n, 'kind': 'review', 'branch': pr['head']['ref'],
             'base': base, 'sha': sha, 'cycles': len(marked),
@@ -298,6 +305,15 @@ def eligible_reviews(requested, excluded=(), attempted=()):
         if not task:
             continue
         if not requested and (task['pr'], candidate_key(task)) in attempted:
+            # One failed review attempt must not fence its head forever: a
+            # bounded transient retry re-opens it, exhaustion says so loudly
+            # instead of vanishing (#1537 family).
+            identity = (task['pr'], candidate_key(task))
+            if review_retry_available(worker_history(), identity):
+                tasks.append(task)
+                continue
+            print(f'Skipping review of PR #{pr["number"]}: attempt for this head already failed; '
+                  'transient review budget exhausted, explicit maintainer retry required', flush=True)
             continue
         tasks.append(task)
     tasks.sort(key=lambda t: t['pr'])
@@ -383,6 +399,30 @@ def reservations(active_runs):
 def latest(history, task, key):
     return max((run for run in history if (worker_identity(run) or ())[:3] == (task['pr'], key, task['issue'])),
                key=lambda run: run['run_number'], default=None)
+
+
+def review_retry_available(history, identity, now=None):
+    """Bounded automatic retry of a failed review attempt for one exact head.
+
+    A review run only reads the PR and posts at most one verdict, so re-running
+    an attempt that died on infrastructure or model level cannot duplicate
+    findings; the native review history still dedupes. Successes, cancellations
+    and unparseable timestamps never enable a retry. Without this bound a single
+    failed review run fenced its head silently and permanently (PRs #2279/#2020/
+    #2009 stalled days after one infrastructure death).
+    """
+    failed = [run for run in history if (worker_identity(run) or ())[:2] == identity
+              and run.get('status') == 'completed' and run.get('conclusion') in ('failure', 'timed_out')]
+    if not failed or len(failed) >= agent.TRANSIENT_RETRIES:
+        return False
+    latest_failed = max(failed, key=lambda run: run.get('run_number', 0))
+    try:
+        done = datetime.strptime(latest_failed.get('updated_at') or latest_failed.get('created_at', ''),
+                                 '%Y-%m-%dT%H:%M:%SZ')
+    except (TypeError, ValueError):
+        return False
+    reference = now or datetime.utcnow()
+    return (reference - done).total_seconds() >= agent.RETRY_BACKOFF_MINUTES * len(failed) * 60
 
 
 def dispatch_one(task, retry_of):
@@ -734,6 +774,18 @@ def diagnosis_body(task, diagnosis, key, run_url):
 def status(sha, state, description, target_url=''):
     api(f'statuses/{sha}', {'state': state, 'context': STATUS_CONTEXT,
                             'description': description[:140], 'target_url': target_url})
+
+
+def escalate_review_exhaustion(task, reason):
+    """Terminal review-loop state must end on the issue, not in per-scan logs.
+
+    The compliant-author loop (#2000/PR #2017): author pushed new heads, the
+    reviewer kept requesting changes until cycles and diagnosis were spent.
+    Label and pause keep the same audit shape as every machine pause (comment
+    first via agent.pause, labels last) and the display label is identity-neutral.
+    """
+    api(f'issues/{task["issue"]}/labels', {'labels': ['agent: review failed']}, retries=2)
+    pause(task, reason)
 
 
 def pause(task, reason):

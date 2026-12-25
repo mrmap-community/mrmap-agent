@@ -104,11 +104,29 @@ def validate(repo, task):
     return git(repo, 'write-tree').stdout.decode().strip()
 
 
-if __name__ == '__main__':
-    task = json.loads(os.environ['TASK'])
-    if sys.argv[1] == 'checkout':
-        print(json.dumps(checkout(sys.argv[2], task)))
-    elif sys.argv[1] == 'validate':
-        print(validate(sys.argv[2], task))
-    else:
+DETERMINISTIC_CONFLICT = 42
+
+
+def _main():
+    operation = sys.argv[1]
+    if operation not in {'checkout', 'validate'}:
         raise ValueError('Unknown conflict operation')
+    task = json.loads(os.environ['TASK'])
+    try:
+        if operation == 'checkout':
+            print(json.dumps(checkout(sys.argv[2], task)))
+        else:
+            print(validate(sys.argv[2], task))
+    except ValueError as exc:
+        # A conflict the resolver cannot express (binary, protected, marker-less)
+        # is a property of the candidate, not of the platform: retrying it burns
+        # model capacity forever (#743/#1694 died ~40 nights on exactly this).
+        # Exit 42 lets the workflow route it to a one-shot human escalation
+        # instead of the transient retry budget. Malformed input or an unknown
+        # operation stays exit 1: those are platform errors, not the candidate.
+        print(f'error: deterministic merge conflict: {exc}', file=sys.stderr)
+        raise SystemExit(DETERMINISTIC_CONFLICT)
+
+
+if __name__ == '__main__':
+    _main()

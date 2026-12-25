@@ -48,6 +48,17 @@ class PhaseReportTests(unittest.TestCase):
         self.assertTrue(all(len(line) <= len('phase-report[work-1]: ') + phase_report.WIDTH
                             for line in lines))
 
+    def test_conflict_and_protected_lines_are_emitted(self):
+        # The deterministic-conflict routing depends on these lines surviving
+        # the KEEP filter: without them #743/#1694 would fail silently again.
+        path = self.write("ValueError: Binary conflict: 'backend/locale/de/LC_MESSAGES/django.mo'\n"
+                          "error: protected path in patch: .github/workflows/release.yml\n"
+                          'merging files normally\n')
+        lines = self.capture(path).splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(any('Binary conflict' in line for line in lines))
+        self.assertTrue(any('protected path' in line for line in lines))
+
     def test_missing_file_is_silent(self):
         self.assertEqual(self.capture('/nonexistent/phase.log'), '')
 

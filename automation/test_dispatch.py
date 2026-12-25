@@ -1,8 +1,10 @@
 """Regression coverage for independent native workflow admission (no live API calls)."""
+import io
 import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch, call
+from contextlib import redirect_stdout
 
 import agent
 from status import task_groups, phase_of
@@ -25,6 +27,11 @@ def run(task=TASK, n=1, status='in_progress', retry_of=0):
 
 class DispatchTests(unittest.TestCase):
     def setUp(self):
+        # Dispatcher fixtures print like production; the controller job
+        # log must not read as a pause storm because of the self-test.
+        redir = redirect_stdout(io.StringIO())
+        redir.__enter__()
+        self.addCleanup(redir.__exit__, None, None, None)
         # Build-dispatch tests keep the additive reviewer role out of the way;
         # the reviewer has its own suite in test_review. Real dispatcher runs
         # export REQUESTED_REVIEW, so it must be pinned here as well.

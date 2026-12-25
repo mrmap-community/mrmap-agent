@@ -1,4 +1,7 @@
+import json
+import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -30,6 +33,22 @@ class NativeMergeTests(unittest.TestCase):
         self.git('add', '.')
         self.git('commit', '-qm', 'base')
         self.task = {'sha': head, 'base_sha': self.git('rev-parse', 'HEAD')}
+
+    def test_cli_deterministic_conflict_exits_42(self):
+        # A candidate-inherent unresolvable conflict must be distinguishable
+        # from platform death: exit 42 plus one masked-safe error line.
+        env = dict(os.environ, TASK=json.dumps({'sha': 'x', 'base_sha': 'y'}))
+        proc = subprocess.run([sys.executable, str(Path(m.__file__)), 'validate', str(self.repo)],
+                              env=env, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, m.DETERMINISTIC_CONFLICT)
+        self.assertIn('error: deterministic merge conflict', proc.stderr)
+
+    def test_cli_usage_error_is_not_a_deterministic_conflict(self):
+        env = dict(os.environ, TASK='{}')
+        proc = subprocess.run([sys.executable, str(Path(m.__file__)), 'bogus', str(self.repo)],
+                              env=env, capture_output=True, text=True)
+        self.assertNotEqual(proc.returncode, m.DETERMINISTIC_CONFLICT)
+        self.assertNotEqual(proc.returncode, 0)
 
     def git(self, *args):
         return subprocess.check_output(['git', *args], cwd=self.repo).decode().strip()

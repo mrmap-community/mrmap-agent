@@ -55,7 +55,9 @@ class WorkflowSecurity(unittest.TestCase):
         self.assertEqual(task[True]['workflow_call']['secrets'],
                          {'APP_PRIVATE_KEY': {'required': True}})
         self.assertNotIn('secrets', ci['jobs']['dispatch-input-contract'])
-        trusted = {'prepare', 'refresh', 'publish'}
+        # escalate-conflict posts the deterministic-conflict pause with the
+        # app token: same trust class as the publication jobs.
+        trusted = {'prepare', 'refresh', 'publish', 'escalate-conflict'}
         for name, job in task['jobs'].items():
             with self.subTest(job=name):
                 if name in trusted:
