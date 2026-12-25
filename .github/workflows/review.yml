@@ -182,6 +182,11 @@ jobs:
         with:
           name: read-token-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.pr }}
           path: ${{ runner.temp }}/read-token-${{ github.run_id }}
+      - name: Ship phase diagnostics helper
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: controller
+          persist-credentials: false
       - name: Download shared review schema
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -200,7 +205,8 @@ jobs:
           set +e
           umask 077
           phase_log=$(mktemp "$RUNNER_TEMP/private-phase.XXXXXXXX")
-          trap 'rm -f -- "$phase_log"' EXIT
+          phase_err_log=$(mktemp "$RUNNER_TEMP/private-phase-err.XXXXXXXX")
+          trap 'rm -f -- "$phase_log" "$phase_err_log"' EXIT
           phase_started=$SECONDS
           (
           set -e
@@ -378,8 +384,11 @@ jobs:
             jq --arg model "$AGENT_MODEL" '. + {model: $model}' "$REVIEW_OUTPUT" > "$work/review.json"
             mv "$work/review.json" "$REVIEW_OUTPUT"
           done
-          ) > "$phase_log" 2>&1
+          ) > "$phase_log" 2> "$phase_err_log"
           phase_status=$?
+          if [[ "$phase_status" -ne 0 && ! -s "$phase_log" ]]; then
+            python3 -I "${GITHUB_WORKSPACE:-}/controller/automation/phase_report.py" "$phase_err_log" review-1 2>/dev/null || true
+          fi
           rm -f -- "$phase_log"
           printf "Phase review-1: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
           # Only fixed controller-generated messages cross the log boundary.

@@ -35,6 +35,33 @@ class DispatchTests(unittest.TestCase):
         agent._REFETCH_CACHE.clear()
         self.addCleanup(agent._REFETCH_CACHE.clear)
 
+    def test_storm_breaker_counts_only_failed_attempts_for_the_issue_in_window(self):
+        from datetime import datetime, timedelta, timezone
+        now = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+
+        def stamp(minutes_ago):
+            return (now - timedelta(minutes=minutes_ago)).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+        def finished(task, n, conclusion, minutes_ago, status='completed', created=None):
+            return {**run(task, n, status), 'conclusion': conclusion,
+                    'created_at': created if created is not None else stamp(minutes_ago)}
+
+        history = [
+            finished(TASK, 1, 'failure', 10),
+            finished(TASK, 2, 'failure', 30),
+            finished(TASK, 3, 'success', 20),                    # success never counts
+            finished(TASK, 4, 'failure', 600),                   # outside the window
+            finished(OTHER, 5, 'failure', 5),                    # other issue
+            finished(TASK, 6, None, 1, status='in_progress'),    # not completed
+            finished(TASK, 7, 'cancelled', 8),                   # operator action
+            finished(TASK, 8, 'timed_out', 40),                  # timeouts count
+            finished(TASK, 9, 'failure', 2, created='garbage'),  # unparseable: ignored
+        ]
+        self.assertEqual(agent.storm_failures(history, 670, 360, now), 3)
+        self.assertEqual(agent.storm_failures(history, 742, 360, now), 1)
+        self.assertEqual(agent.storm_failures(history, 670, 15, now), 1)
+        self.assertEqual(agent.storm_failures(history, 1281, 360, now), 0)
+
     def test_exact_fingerprint_is_stable_and_changes_with_authorization(self):
         self.assertEqual(agent.candidate_key(TASK),
                          agent.candidate_key(dict(reversed(list(TASK.items())))))
