@@ -32,7 +32,12 @@ ENV = {'CONTROLLER_REF': 'main', 'AGENT_ENABLED': 'true', 'AGENT_REVIEW_ENABLED'
        'AGENT_PARALLEL': '2', 'AGENT_BATCH': '10', 'REQUESTED_ISSUE': '', 'REQUESTED_REVIEW': '',
        'ADMISSION_KEY': '', 'ADMISSION_RETRY_OF': '0', 'GITHUB_RUN_ID': '900',
        'AGENT_REVIEW_BOT_LOGIN': 'mrmap-review-bot[bot]', 'AGENT_BOT_LOGIN': 'mrmap-opencode[bot]',
-       'AGENT_BASE_BRANCH': 'develop'}
+       'AGENT_BASE_BRANCH': 'develop',
+       # Budget numbers are asserted literally throughout this suite; the controller
+       # job exports repo variables into the same process, so pin them here. Without
+       # this, raising AGENT_REVIEW_MAX_CYCLES once failed the whole controller scan
+       # (25.12.: discovery never ran because three-cycle fixtures met a five-cycle gate).
+       'AGENT_REVIEW_MAX_CYCLES': '3', 'AGENT_DIAGNOSIS_MAX_PER_PR': '2'}
 REVIEW_TASK = {'pr': 1880, 'issue': 1900, 'kind': 'review', 'branch': 'agent/issue-1900',
                'base': 'develop', 'sha': SHA, 'cycles': 0, 'issue_updated': 'c' * 64}
 
