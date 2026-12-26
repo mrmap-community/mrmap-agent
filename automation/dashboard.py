@@ -3,7 +3,8 @@ import datetime as dt
 import json
 from urllib.parse import quote
 
-from agent import APPROVED, REPO, OWNER, is_agent_runner, task_branch, permitted_pr
+from agent import (APPROVED, REPO, OWNER, is_agent_runner, task_branch,
+                   permitted_pr, RateLimitExceeded)
 from status import (CONTROLLER, gh, pages, rest_pages, task_groups, phase_of,
                     classify_issue, CATEGORIES)
 from review import worker_identity as review_identity, META, MARKER as REVIEW_MARKER, review_bot
@@ -107,6 +108,8 @@ def review_board(numbers):
     for number in sorted(numbers):
         try:
             rows.extend(_review_rows_for(number))
+        except RateLimitExceeded:
+            raise
         except Exception as exc:  # A review lookup must never break the dashboard refresh.
             print(f'Review board skipped issue {number}: {exc}', flush=True)
     return rows
@@ -244,7 +247,7 @@ def render(runs, issues, now, categories=None):
               f'[All workflow runs]({BASE}{CONTROLLER}/actions) · '
               '[MrMap project](https://github.com/orgs/mrmap-community/projects/3) · '
               f'[Refresh manually]({BASE}{CONTROLLER}/actions/workflows/dashboard.yml)',
-              '', 'Automatically refreshed on agent workflow events and every 15 minutes (best effort). '
+              '', 'Automatically refreshed every 15 minutes (best effort), or manually. '
               'Reload this issue to see the latest snapshot. If refresh fails, the previous timestamp remains visible.']
     return '\n'.join(lines) + '\n'
 
@@ -262,6 +265,8 @@ def main():
             continue
         try:
             categories[number] = classify_issue(number, issue, review_history=history)
+        except RateLimitExceeded:
+            raise
         except Exception as exc:  # one unavailable lookup never breaks the snapshot
             print(f'Queue classification skipped issue {number}: {exc}', flush=True)
     body = render(runs, issues, dt.datetime.now(dt.timezone.utc), categories)

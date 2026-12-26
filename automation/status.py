@@ -8,7 +8,8 @@ import time
 from urllib.parse import quote
 
 from agent import (REPO, OWNER, APPROVED, PAUSED, DISPLAY_LABELS, RUNNER_LABELS,
-                   ADOPTED_PRS, task_branch, permitted_pr, is_agent_runner, worker_jobs)
+                   ADOPTED_PRS, task_branch, permitted_pr, is_agent_runner, worker_jobs,
+                   RateLimitExceeded, DISPATCH_TITLE)
 import review as review_role
 from review import META, MARKER, STATUS_CONTEXT, review_bot, REVIEW_LABELS
 
@@ -45,6 +46,8 @@ def run_api(cmd, *, read_only=False, **kwargs):
     """Retry transient server failures for reads only, never replay mutations."""
     for attempt in range(3 if read_only else 1):
         result = subprocess.run(cmd, text=True, capture_output=True, **kwargs)
+        if result.returncode and 'rate limit' in result.stderr.lower():
+            raise RateLimitExceeded('GitHub API rate limited; stop reconciliation until next scheduled scan')
         if not result.returncode or not re.search(r'HTTP (502|503|504|500|429)\b', result.stderr):
             return result
         if attempt < 2 and read_only:
@@ -152,7 +155,17 @@ def discover_tasks():
             for run in pages(endpoint + suffix, 'workflow_runs', controller=True):
                 runs[run['id']] = run
     tasks = {}
-    for run in sorted(runs.values(), key=lambda r: r['id']):
+    # Newest first. Dispatcher runs never contain task state. Direct runs
+    # have a known issue identity, so older completed runs cannot supersede
+    # an already observed task; still inspect older active runs and all
+    # legacy matrix runs (which can contain multiple issues).
+    for run in sorted(runs.values(), key=lambda r: r['id'], reverse=True):
+        if run.get('display_title') == DISPATCH_TITLE:
+            continue
+        direct = re.fullmatch(r'Process issue #(\d+)(?: \[[0-9a-f]{64}\] retry=\d+)?',
+                              run.get('display_title', ''))
+        if direct and run['status'] == 'completed' and int(direct[1]) in tasks:
+            continue
         jobs = pages(f'repos/{CONTROLLER}/actions/runs/{run["id"]}/jobs?per_page=100',
                      'jobs', controller=True)
         for n, group in task_groups(run, jobs).items():
@@ -163,7 +176,7 @@ def discover_tasks():
                 phase, runner = 'cancelled' if run['conclusion'] == 'cancelled' else 'failed', ''
             active = run['status'] != 'completed' and phase in ACTIVE
             previous = tasks.get(n)
-            if previous and previous[3] and not active:
+            if previous and (previous[3] or not active):
                 continue
             # The completion time lets a recorded failure be reconciled with
             # newer CI evidence for the current head (see resolve_phase).
@@ -361,6 +374,8 @@ def evidence_phase(n, phase):
     """Extend a CI-derived phase with the native review state of the head."""
     try:
         review_phase = review_state(n)
+    except RateLimitExceeded:
+        raise
     except RuntimeError as exc:
         print(f'#{n}: review state unavailable: {exc}')
         review_phase = None

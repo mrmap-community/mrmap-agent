@@ -280,7 +280,7 @@ def candidate(pn):
             'issue_updated': agent.issue_revision(issue)}
 
 
-def eligible_reviews(requested, excluded=(), attempted=()):
+def eligible_reviews(requested, excluded=(), attempted=(), *, history=None):
     if requested:
         number = int(requested)
         if number < 1:
@@ -297,6 +297,8 @@ def eligible_reviews(requested, excluded=(), attempted=()):
             continue
         try:
             task = candidate(pr['number'])
+        except agent.RateLimitExceeded:
+            raise
         except (ValueError, RuntimeError) as exc:
             print(f'Skipping review of PR #{pr["number"]}: {exc}', flush=True)
             if requested:
@@ -309,7 +311,9 @@ def eligible_reviews(requested, excluded=(), attempted=()):
             # bounded transient retry re-opens it, exhaustion says so loudly
             # instead of vanishing (#1537 family).
             identity = (task['pr'], candidate_key(task))
-            if review_retry_available(worker_history(), identity):
+            if history is None:
+                history = worker_history()
+            if review_retry_available(history, identity):
                 tasks.append(task)
                 continue
             print(f'Skipping review of PR #{pr["number"]}: attempt for this head already failed; '
@@ -486,10 +490,12 @@ def dispatch_scan(active_runs, blocked, active_prs, attempted, unknown=()):
             raise ValueError('Ambiguous active review reservations; the explicit retry '
                              'stays closed until the identity resolves')
         return
-    history = worker_history()
     free = max(0, parallel() - len(active_prs))
     print(f'Active review reservations: {sorted(active_prs)}; admission slots: {free}', flush=True)
-    tasks = eligible_reviews(requested, blocked, attempted)
+    if not free and not requested:
+        return
+    history = worker_history()
+    tasks = eligible_reviews(requested, blocked, attempted, history=history)
     if requested:
         if not tasks:
             raise ValueError('No eligible review candidate for the requested PR')
@@ -527,6 +533,8 @@ def dispatch_scan(active_runs, blocked, active_prs, attempted, unknown=()):
             if previous.get('conclusion') in {'failure', 'timed_out', 'cancelled'}:
                 try:
                     reconcile(previous, task)
+                except agent.RateLimitExceeded:
+                    raise
                 except Exception as exc:  # never let reporting break dispatch
                     print(f'PR #{task["pr"]}: review reconciliation failed: {exc}', flush=True)
             continue

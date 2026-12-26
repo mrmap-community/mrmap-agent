@@ -444,8 +444,15 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertIn('ADMISSION_KEY:', task)
         self.assertIn('ADMISSION_RETRY_OF:', task)
         self.assertIn('python3 automation/agent.py prepare', task)
+        # Observers must not be re-triggered by every worker or relay event.
+        self.assertIn("github.event.workflow_run.conclusion == 'success'", dispatcher)
+        self.assertNotIn('repository_dispatch:', dispatcher)
         for name in ('status.yml', 'dashboard.yml'):
-            self.assertIn('MrMap Agent task', (workflows / name).read_text())
+            observer = (workflows / name).read_text()
+            self.assertNotIn('workflow_run:', observer)
+            self.assertNotIn('repository_dispatch:', observer)
+            self.assertIn('schedule:', observer)
+            self.assertIn('workflow_dispatch:', observer)
 
 
 if __name__ == '__main__':

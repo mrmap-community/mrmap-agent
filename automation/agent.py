@@ -91,6 +91,10 @@ def permitted_pr(n, pr, base):
     return pr['user']['login'] == BOT
 
 
+class RateLimitExceeded(RuntimeError):
+    """Stop the scan without inferring an absent candidate or replaying writes."""
+
+
 def api(path, data=None, missing=False, pages=False, *, token=None, version='2022-11-28',
         retries=0):
     url = API + (path if path.startswith('/') else f'/repos/{REPO}/{path}')
@@ -107,6 +111,11 @@ def api(path, data=None, missing=False, pages=False, *, token=None, version='202
                 value = json.load(resp)
                 link = resp.headers.get('Link', '')
         except HTTPError as exc:
+            if exc.code in (403, 429) and exc.headers.get('X-RateLimit-Remaining') == '0':
+                reset = exc.headers.get('X-RateLimit-Reset', 'unknown')
+                raise RateLimitExceeded(
+                    f'GitHub API primary rate limit exhausted (reset={reset}); '
+                    f'next scheduled scan will retry: {path}') from None
             if missing and exc.code == 404:
                 return None
             # Bounded backoff on idempotent reads only (#70): secondary rate
@@ -118,7 +127,10 @@ def api(path, data=None, missing=False, pages=False, *, token=None, version='202
                     and not (exc.code == 403 and not exc.headers.get('Retry-After'))):
                 attempts += 1
                 announced = float(exc.headers.get('Retry-After') or 2 ** attempts)
-                time.sleep(min(max(announced, 2 ** attempts), 90))
+                if announced > 90:
+                    raise RateLimitExceeded(
+                        f'GitHub API retry-after {announced}s exceeds scan wait budget: {path}') from None
+                time.sleep(max(announced, 2 ** attempts))
                 continue
             # Marker-guarded writes (escalations, diagnosis requests, pauses) are safe
             # to repeat: a dropped comment would silence the human handoff (#68
@@ -126,9 +138,14 @@ def api(path, data=None, missing=False, pages=False, *, token=None, version='202
             # a permission 403 stays a loud error instead of vanishing work.
             if (data is not None and retries > 0 and exc.code in RETRYABLE_READ
                     and exc.headers.get('Retry-After')):
+                announced = float(exc.headers['Retry-After'] or 1)
+                if announced > 30:
+                    raise RateLimitExceeded(f'GitHub API retry-after {announced}s exceeds write wait budget: {path}') from None
                 retries -= 1
-                time.sleep(min(float(exc.headers['Retry-After'] or 1), 30))
+                time.sleep(announced)
                 continue
+            if exc.code == 429 or (exc.code == 403 and exc.headers.get('Retry-After')):
+                raise RateLimitExceeded(f'GitHub API rate limit persists: {path}') from None
             raise RuntimeError(f'GitHub API {exc.code}: {path}') from None
         except URLError as exc:
             # Transient transport failure on idempotent reads (#86): a short API
@@ -567,6 +584,8 @@ def eligible_tasks(requested, excluded=(), attempted=(), *, history=()):
                         escalate_transient(n, identity, history)
                         continue
             tasks.append(task)
+        except RateLimitExceeded:
+            raise
         except (ValueError, RuntimeError) as exc:
             print(f'Skipping #{n}: {exc}')
             if requested:
@@ -781,6 +800,8 @@ def worker_jobs(run_id):
     if run_id not in _JOB_CACHE:
         try:
             _JOB_CACHE[run_id] = controller_api(f'actions/runs/{run_id}/jobs')['jobs']
+        except RateLimitExceeded:
+            raise
         except (RuntimeError, KeyError):
             _JOB_CACHE[run_id] = None
     return _JOB_CACHE[run_id]
@@ -822,6 +843,8 @@ def refetch_run(run_id, delays=(0, 1, 2, 4)):
                 time.sleep(delay)
             try:
                 value = controller_api(f'actions/runs/{run_id}')
+            except RateLimitExceeded:
+                raise
             except (RuntimeError, KeyError):
                 continue
             if isinstance(value, dict):
@@ -1008,6 +1031,8 @@ def dispatch():
     try:
         review.dispatch_scan(active_runs, active | review_issues, review_prs,
                              review_attempted, unknown_review)
+    except RateLimitExceeded:
+        raise
     except Exception as exc:
         if os.getenv('REQUESTED_REVIEW', '').strip():
             raise

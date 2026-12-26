@@ -4,6 +4,43 @@ from agent import APPROVED, DISPLAY_LABELS, PAUSED, REPO, issue_revision
 
 
 class StatusTests(unittest.TestCase):
+    def test_discovery_skips_dispatcher_and_superseded_completed_jobs(self):
+        import status
+        from unittest.mock import patch
+        def run(id, issue, state='completed'):
+            return {'id': id, 'status': state, 'conclusion': 'success',
+                    'display_title': f'Process issue #{issue}', 'html_url': str(id)}
+        runs = [dict(run(10, 7), display_title='Discover agent work'),
+                run(9, 7), run(8, 7), run(6, 8),
+                run(5, 7, 'in_progress'), run(4, 7)]
+        details = []
+        def pages(path, key, controller=False):
+            if key == 'workflow_runs':
+                return runs
+            run_id = int(path.split('/runs/')[1].split('/')[0])
+            details.append(run_id)
+            if run_id == 5:
+                return [{'name': 'task / work', 'status': 'in_progress',
+                         'runner_name': 'mrmap-runner-04'}]
+            return [{'name': 'task / publish', 'conclusion': 'success'}]
+        with patch.object(status, 'pages', side_effect=pages):
+            tasks = status.discover_tasks()
+        self.assertEqual(details, [9, 6, 5])
+        self.assertEqual(tasks[7][:4], ('working', 'mrmap-runner-04', '5', True))
+        self.assertEqual(tasks[8][0], 'published')
+
+    def test_cli_rate_limit_stops_without_retry(self):
+        import status
+        from subprocess import CompletedProcess
+        from unittest.mock import patch
+        with patch.object(status.subprocess, 'run', return_value=CompletedProcess(
+                [], 1, '', 'gh: API rate limit exceeded for installation (HTTP 403)')) as run, \
+                patch.object(status.time, 'sleep') as nap:
+            with self.assertRaises(status.RateLimitExceeded):
+                status.run_api(['gh', 'api'], read_only=True)
+            run.assert_called_once()
+            nap.assert_not_called()
+
     def test_running_runner(self):
         self.assertEqual(phase_of({'work': {'status': 'in_progress', 'runner_name': 'mrmap-runner-04'}}), ('working', 'mrmap-runner-04'))
 

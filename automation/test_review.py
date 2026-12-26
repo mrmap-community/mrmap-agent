@@ -370,7 +370,7 @@ class DispatchTests(unittest.TestCase):
                 patch.object(review, 'eligible_reviews', return_value=[REVIEW_TASK]) as select, \
                 patch.object(review, 'dispatch_one') as dispatch:
             review.dispatch_scan([active], set(), prs, attempted)
-            select.assert_called_once()
+            select.assert_not_called()  # No free review slot: no API scan.
             dispatch.assert_not_called()
 
     def test_completed_history_still_suppresses_the_same_candidate(self):
@@ -1600,10 +1600,12 @@ class WorkflowContractTests(unittest.TestCase):
                                       task['jobs']['publish']['steps']])
         self.assertNotIn('merge', json.dumps(task['jobs']['publish']['steps'][-1]).lower())
 
-    def test_dispatcher_and_status_listen_to_review_runs(self):
+    def test_dispatcher_listens_to_review_runs_and_observers_poll(self):
         self.assertIn('MrMap Review task', (ROOT / '.github/workflows/agent.yml').read_text())
-        self.assertIn('MrMap Review task', (ROOT / '.github/workflows/status.yml').read_text())
-        self.assertIn('MrMap Review task', (ROOT / '.github/workflows/dashboard.yml').read_text())
+        for name in ('status.yml', 'dashboard.yml'):
+            observer = (ROOT / '.github/workflows' / name).read_text()
+            self.assertNotIn('workflow_run:', observer)
+            self.assertIn('schedule:', observer)
         self.assertIn('python3 automation/review.py prepare', (ROOT / '.github/workflows/review.yml').read_text())
         self.assertIn('python3 automation/review.py publish', (ROOT / '.github/workflows/review.yml').read_text())
         self.assertIn('review-input-contract', (ROOT / '.github/workflows/controller-tests.yml').read_text())

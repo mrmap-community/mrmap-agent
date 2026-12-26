@@ -1,11 +1,6 @@
 name: Agent Control Center
 on:
   workflow_dispatch:
-  repository_dispatch:
-    types: [mrmap-agent-wakeup]
-  workflow_run:
-    workflows: [MrMap Agent, MrMap Agent task, Process one issue, MrMap Review task]
-    types: [requested, in_progress, completed]
   push:
     branches: [main]
     paths:
