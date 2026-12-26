@@ -29,7 +29,7 @@ SHA = 'a' * 40
 SHA2 = 'b' * 40
 KEY64 = 'a' * 64
 ENV = {'CONTROLLER_REF': 'main', 'AGENT_ENABLED': 'true', 'AGENT_REVIEW_ENABLED': 'true',
-       'AGENT_PARALLEL': '2', 'AGENT_BATCH': '10', 'REQUESTED_ISSUE': '', 'REQUESTED_REVIEW': '',
+       'AGENT_PARALLEL': '2', 'AGENT_REVIEW_PARALLEL': '1', 'AGENT_BATCH': '10', 'REQUESTED_ISSUE': '', 'REQUESTED_REVIEW': '',
        'ADMISSION_KEY': '', 'ADMISSION_RETRY_OF': '0', 'GITHUB_RUN_ID': '900',
        'AGENT_REVIEW_BOT_LOGIN': 'mrmap-review-bot[bot]', 'AGENT_BOT_LOGIN': 'mrmap-opencode[bot]',
        'AGENT_BASE_BRANCH': 'develop',
