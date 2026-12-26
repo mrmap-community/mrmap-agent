@@ -896,6 +896,28 @@ class RecoveryWiring(unittest.TestCase):
                 self.assertEqual(open_.call_count,
                                  2 if retries in (True, 'opt-in') else 1)
 
+    def test_primary_limit_stops_reads_and_writes_without_retry(self):
+        from urllib.error import HTTPError
+        headers = {'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '1234567890'}
+        for data in (None, {'body': 'x'}):
+            with self.subTest(data=data), patch.dict(os.environ, {'GH_TOKEN': 'test'}), \
+                    patch.object(agent, 'urlopen', side_effect=HTTPError(
+                        'https://api.github.com/x', 403, 'limited', headers, None)) as request, \
+                    patch.object(agent.time, 'sleep') as nap:
+                with self.assertRaisesRegex(agent.RateLimitExceeded, '1234567890'):
+                    agent.api('issues/7', data=data, retries=2)
+                request.assert_called_once()
+                nap.assert_not_called()
+
+    def test_rate_limit_stops_candidate_scan(self):
+        with patch.dict(os.environ, {'AGENT_ENABLED': 'true'}), \
+                patch.object(agent, 'REVIEWERS', {'owner'}), \
+                patch.object(agent, 'api', return_value=[{'number': 7}, {'number': 8}]), \
+                patch.object(agent, 'candidate', side_effect=agent.RateLimitExceeded('limited')) as candidate:
+            with self.assertRaises(agent.RateLimitExceeded):
+                agent.eligible_tasks('')
+            candidate.assert_called_once_with(7)
+
     def test_read_backoff_survives_a_sustained_secondary_limit(self):
         # 26.12.: secondary limits outliving the old 2x30 s budget failed whole
         # controller scans. Reads now ride out three announced waits (capped)
@@ -932,14 +954,15 @@ class RecoveryWiring(unittest.TestCase):
                 agent.api('issues/7')
         self.assertEqual([c.args[0] for c in nap.call_args_list], [2, 4, 8])
 
-        # An announced wait is honoured but capped, never trusted beyond 90 s.
+        # Long server-announced waits defer to the next scan, never retry early.
         capped = [error(429, '600'), response()]
         with patch.dict(os.environ, {'GH_TOKEN': 'test'}), \
                 patch.object(agent, 'urlopen', side_effect=capped), \
                 patch.object(agent.time, 'sleep') as nap, \
                 patch.object(agent.json, 'load', return_value=[]):
-            self.assertEqual(agent.api('issues/7'), [])
-        self.assertEqual(nap.call_args_list, [((90,),)])
+            with self.assertRaises(agent.RateLimitExceeded):
+                agent.api('issues/7')
+        nap.assert_not_called()
 
 
 if __name__ == '__main__':

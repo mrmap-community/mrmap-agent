@@ -58,21 +58,22 @@ when recreating the connected Docker fleet.
   token consumption and prefix-cache metrics.
 - Measure CI outcomes and repair rates in regular agent jobs.
 
-## Event-driven dispatch
+## Bounded native dispatch
 
 MrMap's trusted relay sends the constant `mrmap-agent-wakeup` repository dispatch
 event to this repository. It carries no task, branch, revision or authorization.
-Both MrMap Agent and Agent status listen to it on the default branch. The
-existing discovery logic independently checks approved issues, dependencies,
-reviews, current head, CI completion and retry limits; a wakeup never bypasses
-those checks or the AGENT_ENABLED / AGENT_STATUS_SYNC switches.
+To avoid exhausting the installation's API quota during relay bursts, the
+controller coalesces these changes through the existing 15-minute native
+schedule. Manual dispatch remains available. Discovery still independently
+checks approved issues, dependencies, reviews, current head, CI completion,
+retry limits and the AGENT_ENABLED switch.
 
 The short dispatcher shares the existing `mrmap-dispatch` concurrency group
 with manual discovery and the scheduled catch-up scan. A scan starts independent
 `MrMap Agent task` workflows via the native GitHub workflow-dispatch API and
 then releases the group; it never waits for the workers. Each issue run's
-completion wakes discovery again (success, failure or cancellation). GitHub may
-replace a pending scan with a newer wakeup; every scan reads current state.
+successful completion wakes discovery again; failed and cancelled runs are
+reconciled on the scheduled scan. Every scan reads current state.
 No active worker is cancelled. The existing per-issue lock in `task.yml`
 covers preparation, coding, validation and publication, including recovery.
 
@@ -154,8 +155,9 @@ runs and issues with failure/pause labels. It is an operational snapshot, not an
 eligibility check or a live log stream.
 
 The dedicated [Agent Control Center workflow](https://github.com/mrmap-community/mrmap-agent/actions/workflows/dashboard.yml)
-refreshes the single issue on agent workflow events, wakeups and every 15
-minutes, best effort; it also supports a manual refresh. It runs on GitHub-hosted
+refreshes the single issue every 15 minutes, best effort; it also supports a
+manual refresh. Status synchronization also runs every 15 minutes (staggered).
+The observers no longer fan out from relay or workflow events. It runs on GitHub-hosted
 infrastructure, not on the self-hosted agents. The existing hourly
 reconciliation remains unchanged. This private repository's scheduled runs
 consume GitHub-hosted Actions minutes; disable the dashboard workflow if needed.
