@@ -253,8 +253,14 @@ class ReviewRetryBudgetTests(unittest.TestCase):
         self.assertFalse(review.review_retry_available(two, identity))     # backoff scales with streak
         capped = [self.review_run('failure', 60 * (i + 1), i) for i in range(agent.TRANSIENT_RETRIES)]
         self.assertFalse(review.review_retry_available(capped, identity))  # budget spent
-        self.assertFalse(review.review_retry_available(
-            [self.review_run('success', 60, 1)], identity))                # success never retries
+        # A success without native evidence (the pre-check candidate() makes) is a
+        # silent death too: #2338 published a 'successful' review that never landed.
+        self.assertTrue(review.review_retry_available(
+            [self.review_run('success', 60, 1)], identity))                # silent success retries
+        self.assertTrue(review.review_retry_available(
+            [self.review_run('failure', 180, 1), self.review_run('success', 60, 2)], identity))
+        self.assertFalse(review.review_retry_available(                  # both shapes share the cap
+            [self.review_run('success', 60 * (i + 1), i) for i in range(agent.TRANSIENT_RETRIES)], identity))
         self.assertFalse(review.review_retry_available(
             [self.review_run('cancelled', 60, 1)], identity))              # operator action
         broken = [self.review_run('failure', 60, 1)]
