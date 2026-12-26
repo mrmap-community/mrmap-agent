@@ -314,6 +314,12 @@ def eligible_reviews(requested, excluded=(), attempted=()):
                 continue
             print(f'Skipping review of PR #{pr["number"]}: attempt for this head already failed; '
                   'transient review budget exhausted, explicit maintainer retry required', flush=True)
+            # Loud means the issue knows, not just this scan's log: an
+            # evidence-free head at its retry cap is exactly where a human
+            # must land (same shape as cycle/diagnosis exhaustion, #106).
+            escalate_review_exhaustion(task, 'automated review attempts for this head ended '
+                                             'without posting any evidence and the transient '
+                                             f'review retry budget of {agent.TRANSIENT_RETRIES} is exhausted')
             continue
         tasks.append(task)
     tasks.sort(key=lambda t: t['pr'])
@@ -402,17 +408,21 @@ def latest(history, task, key):
 
 
 def review_retry_available(history, identity, now=None):
-    """Bounded automatic retry of a failed review attempt for one exact head.
+    """Bounded automatic retry of a review attempt that left no native evidence.
 
-    A review run only reads the PR and posts at most one verdict, so re-running
-    an attempt that died on infrastructure or model level cannot duplicate
-    findings; the native review history still dedupes. Successes, cancellations
-    and unparseable timestamps never enable a retry. Without this bound a single
-    failed review run fenced its head silently and permanently (PRs #2279/#2020/
-    #2009 stalled days after one infrastructure death).
+    Review runs only read the PR and post at most one verdict, so re-running an
+    attempt cannot duplicate findings; the native review history still dedupes.
+    Both shapes of a dead attempt count: a run that died (failure/timed_out) and
+    - the sneaky one - a run that concluded success yet posted no review at all
+    (PR #2338, 25.12.: work produced a 10 KB result, publish 'succeeded', the PR
+    shows zero reviews). Reaching this fence means candidate() already found no
+    native evidence for the head, so any completed run here is evidence-free.
+    Cancellations are operator actions and unparseable timestamps fail closed.
+    Without this bound a single run fenced its head silently and permanently.
     """
     failed = [run for run in history if (worker_identity(run) or ())[:2] == identity
-              and run.get('status') == 'completed' and run.get('conclusion') in ('failure', 'timed_out')]
+              and run.get('status') == 'completed'
+              and run.get('conclusion') in ('failure', 'timed_out', 'success')]
     if not failed or len(failed) >= agent.TRANSIENT_RETRIES:
         return False
     latest_failed = max(failed, key=lambda run: run.get('run_number', 0))
