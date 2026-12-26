@@ -314,6 +314,12 @@ def eligible_reviews(requested, excluded=(), attempted=()):
                 continue
             print(f'Skipping review of PR #{pr["number"]}: attempt for this head already failed; '
                   'transient review budget exhausted, explicit maintainer retry required', flush=True)
+            # Loud means the issue knows, not just this scan's log: an
+            # evidence-free head at its retry cap is exactly where a human
+            # must land (same shape as cycle/diagnosis exhaustion, #106).
+            escalate_review_exhaustion(task, 'automated review attempts for this head ended '
+                                             'without posting any evidence and the transient '
+                                             f'review retry budget of {agent.TRANSIENT_RETRIES} is exhausted')
             continue
         tasks.append(task)
     tasks.sort(key=lambda t: t['pr'])

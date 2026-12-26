@@ -267,6 +267,37 @@ class ReviewRetryBudgetTests(unittest.TestCase):
         broken[0]['updated_at'] = 'garbage'
         self.assertFalse(review.review_retry_available(broken, identity))  # unparseable: fail closed
 
+    def test_exhausted_fence_says_so_on_the_issue_and_pauses(self):
+        # A fence that keeps finding evidence-free runs must not end at a
+        # per-scan print: exhaustion pauses the issue loudly (same audit shape
+        # as every other terminal review state).
+        self.env()
+        self.quiet()
+        task = dict(REVIEW_TASK)
+        key = review.candidate_key(task)
+        fake = FakeGitHub()
+
+        def api(path, data=None, **kwargs):
+            if data is not None:
+                fake.posts.append((path, data))
+                return {'html_url': 'https://github.test/x'}
+            if str(path).startswith('pulls?') or 'state=open' in str(path):
+                return [pr_fixture()]
+            return fake.api(path, data=None, **kwargs)
+
+        dead = [self.review_run('success', 60 * (i + 1), i, key=key)
+                for i in range(agent.TRANSIENT_RETRIES)]
+        with patch.object(review, 'api', api), \
+             patch.object(agent, 'api', fake.api), \
+             patch.object(review, 'candidate', lambda pn: dict(task)), \
+             patch.object(review, 'worker_history', lambda: dead), \
+             patch('sys.stdout', new_callable=io.StringIO) as out:
+            self.assertEqual(review.eligible_reviews('', (), {(1880, key)}), [])
+        self.assertIn('transient review budget exhausted', out.getvalue())
+        labels = [d for p, d in fake.posts if p.endswith('issues/1900/labels')]
+        self.assertIn({'labels': ['agent: review failed']}, labels)
+        self.assertIn({'labels': [agent.PAUSED]}, labels)
+
     def test_fenced_head_reopens_on_retry_or_says_exhausted(self):
         self.env()
         self.quiet()
@@ -281,6 +312,7 @@ class ReviewRetryBudgetTests(unittest.TestCase):
         out = io.StringIO()
         with patch.object(review, 'candidate', lambda pn: dict(task)), \
              patch.object(review, 'api', lambda *a, **k: [pr_fixture()]), \
+             patch.object(agent, 'api', lambda *a, **k: {}), \
              patch.object(review, 'worker_history',
                           lambda: [self.review_run('failure', 60 * (i + 1), i, key=key)
                                    for i in range(agent.TRANSIENT_RETRIES)]), \
