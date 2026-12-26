@@ -452,6 +452,30 @@ class DispatchTests(unittest.TestCase):
             review.dispatch_scan([], set(), set(), set())
             dispatch.assert_not_called()
 
+    def test_silent_success_is_redispatched_within_the_retry_budget(self):
+        # The #2338 shape: the last attempt concluded success yet candidate()
+        # found no native review, so eligibility let it through. dispatch_scan
+        # must not veto it on the #87 rule (that rule guards ambiguous writes,
+        # and this run wrote nothing verifiable) - it replays once within the
+        # bounded budget and stops at the cap.
+        self.env()
+        settled = dict(self.review_run(run_status='completed'), conclusion='success',
+                       updated_at='2020-01-01T00:00:00Z')
+        with patch.object(review, 'worker_history', return_value=[settled]), \
+                patch.object(review, 'eligible_reviews', return_value=[REVIEW_TASK]), \
+                patch.object(review, 'dispatch_one') as dispatch:
+            review.dispatch_scan([], set(), set(), set())
+            dispatch.assert_called_once_with(REVIEW_TASK, settled['run_number'])
+        spent = [dict(self.review_run(run_status='completed'), conclusion='success',
+                      updated_at='2020-01-01T00:00:00Z', run_number=n, id=400 + n)
+                 for n in range(1, agent.TRANSIENT_RETRIES + 1)]
+        with patch.object(review, 'worker_history', return_value=spent), \
+                patch.object(review, 'eligible_reviews', return_value=[REVIEW_TASK]), \
+                patch.object(review, 'dispatch_one') as dispatch, \
+                patch('sys.stdout', new_callable=io.StringIO):
+            review.dispatch_scan([], set(), set(), set())
+            dispatch.assert_not_called()
+
     def test_attempted_older_reviews_do_not_starve_new_candidates(self):
         self.env(AGENT_REVIEW_PARALLEL='2')
         old = [dict(REVIEW_TASK, pr=1800 + i, issue=1800 + i) for i in range(2)]

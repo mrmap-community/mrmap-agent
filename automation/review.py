@@ -432,7 +432,13 @@ def review_retry_available(history, identity, now=None):
     except (TypeError, ValueError):
         return False
     reference = now or datetime.utcnow()
-    return (reference - done).total_seconds() >= agent.RETRY_BACKOFF_MINUTES * len(failed) * 60
+    required = agent.RETRY_BACKOFF_MINUTES * len(failed) * 60
+    if any(run.get('conclusion') == 'success' for run in failed):
+        # A 'successful' run may have posted its review while the review list
+        # merely lags (eventual consistency); only a settled success can be
+        # believed as silent. Recent successes never enable a retry.
+        required = max(required, 3600)
+    return (reference - done).total_seconds() >= required
 
 
 def dispatch_one(task, retry_of):
@@ -503,6 +509,18 @@ def dispatch_scan(active_runs, blocked, active_prs, attempted, unknown=()):
             continue
         previous = latest(history, task, key)
         if previous and not retry_available(history, task):
+            # A run that concluded success without leaving a native review (the
+            # #2338 shape) is eligibility-approved by the same capped budget
+            # that opened the fence (#109); replaying it is safe for the same
+            # reason - a review only posts one verdict and the native history
+            # dedupes. Strict #87 stays untouched for real publish ambiguities.
+            if (previous.get('conclusion') == 'success'
+                    and review_retry_available(history, (task['pr'], key))):
+                dispatch_one(task, previous['run_number'])
+                free -= 1
+                active_prs.add(task['pr'])
+                blocked.add(task['issue'])
+                continue
             # #87: a failed run that is not provably pre-write stays a hard
             # stop for automatic replay, but it must not fail silently: the
             # read-only reconciliation classifies the native evidence.
