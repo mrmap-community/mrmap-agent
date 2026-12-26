@@ -896,6 +896,51 @@ class RecoveryWiring(unittest.TestCase):
                 self.assertEqual(open_.call_count,
                                  2 if retries in (True, 'opt-in') else 1)
 
+    def test_read_backoff_survives_a_sustained_secondary_limit(self):
+        # 26.12.: secondary limits outliving the old 2x30 s budget failed whole
+        # controller scans. Reads now ride out three announced waits (capped)
+        # before failing, while permission 403s stay immediately loud.
+        from unittest.mock import MagicMock
+        from urllib.error import HTTPError
+
+        def response():
+            resp = MagicMock()
+            resp.__enter__ = lambda s: s
+            resp.headers.get = lambda key, default='': default
+            return resp
+
+        def error(code, retry_after=None):
+            return HTTPError('https://api.github.com/x', code, 'err',
+                             {} if retry_after is None else {'Retry-After': retry_after}, None)
+
+        sustained = [error(403, '45')] * 3 + [response()]
+        with patch.dict(os.environ, {'GH_TOKEN': 'test'}), \
+                patch.object(agent, 'urlopen', side_effect=sustained) as open_, \
+                patch.object(agent.time, 'sleep') as nap, \
+                patch.object(agent.json, 'load', return_value=[]):
+            self.assertEqual(agent.api('issues/7'), [])
+        self.assertEqual(open_.call_count, 4)
+        self.assertEqual(nap.call_args_list, [((45,),)] * 3)
+
+        # Without an announced wait the floor grows 2/4/8 and the 4th failure raises.
+        stubborn = [error(502)] * 4
+        with patch.dict(os.environ, {'GH_TOKEN': 'test'}), \
+                patch.object(agent, 'urlopen', side_effect=stubborn), \
+                patch.object(agent.time, 'sleep') as nap, \
+                patch.object(agent.json, 'load', return_value=[]):
+            with self.assertRaises(RuntimeError):
+                agent.api('issues/7')
+        self.assertEqual([c.args[0] for c in nap.call_args_list], [2, 4, 8])
+
+        # An announced wait is honoured but capped, never trusted beyond 90 s.
+        capped = [error(429, '600'), response()]
+        with patch.dict(os.environ, {'GH_TOKEN': 'test'}), \
+                patch.object(agent, 'urlopen', side_effect=capped), \
+                patch.object(agent.time, 'sleep') as nap, \
+                patch.object(agent.json, 'load', return_value=[]):
+            self.assertEqual(agent.api('issues/7'), [])
+        self.assertEqual(nap.call_args_list, [((90,),)])
+
 
 if __name__ == '__main__':
     unittest.main()

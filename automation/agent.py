@@ -111,10 +111,14 @@ def api(path, data=None, missing=False, pages=False, *, token=None, version='202
                 return None
             # Bounded backoff on idempotent reads only (#70): secondary rate
             # limits answer 403 with Retry-After, permission errors do not.
-            if (data is None and attempts < 2 and exc.code in RETRYABLE_READ
+            # (26.12.: a burst of secondary limits exhausted the old two-attempt,
+            # 30 s budget mid-scan and killed discovery outright — the same 403
+            # that had merely delayed #2240's publish.)
+            if (data is None and attempts < 3 and exc.code in RETRYABLE_READ
                     and not (exc.code == 403 and not exc.headers.get('Retry-After'))):
                 attempts += 1
-                time.sleep(min(float(exc.headers.get('Retry-After') or 1), 30))
+                announced = float(exc.headers.get('Retry-After') or 2 ** attempts)
+                time.sleep(min(max(announced, 2 ** attempts), 90))
                 continue
             # Marker-guarded writes (escalations, diagnosis requests, pauses) are safe
             # to repeat: a dropped comment would silence the human handoff (#68
