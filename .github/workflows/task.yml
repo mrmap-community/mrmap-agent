@@ -317,7 +317,14 @@ jobs:
               python3 -I /opt/mrmap-runner/serena_pilot.py "$work"
               export OPENCODE_CONFIG="$work/opencode.json"
               guidance='Semantic code navigation is available inside the execute tool with exactly these five tools and no others: tools.serena.find_symbol, tools.serena.find_referencing_symbols, tools.serena.get_symbols_overview, tools.serena.find_implementations, tools.serena.find_declaration. Their required arguments: find_symbol({name_path_pattern: "ClassName.method_name", relative_path: "path/to/file.py", include_body: true}); find_referencing_symbols({name_path: "ClassName.method_name", relative_path: "path/to/file.py"}); get_symbols_overview({relative_path: "path/to/file.py"}); find_implementations({name_path: "BaseClassName", relative_path: "path/to/file.py"}); find_declaration({relative_path: "path/to/file.py", regex: "def handle_.*"}). Call them directly with await, for example: const r = await tools.serena.find_symbol({name_path_pattern: "ClassName.method_name"}); return r;. Any other serena name does not exist and will fail. If a call returns Invalid arguments, copy the missing key from the error message, add it and retry that call exactly once before falling back to grep or read. Prefer serena over grep or read when locating Python and TypeScript definitions, references or implementations; its read-only snapshot predates your edits, so verify current content in the checkout afterwards.'
-              prompt="$prompt"$'\n'"$guidance"
+              # kind ci/conflict sessions run the repair model on the work-phase
+              # prompt: lead with navigation there too, or the model is deep in
+              # shell loops before it ever reads the guidance.
+              if [[ "$(jq -er '.kind' <<< "$TASK")" =~ ^(ci|conflict)$ ]]; then
+                prompt='Repair mode: before reproducing or re-running any test, first locate the failing or conflicting symbols with tools.serena (find_symbol, find_referencing_symbols, get_symbols_overview) instead of reading whole files. '"$guidance"$'\n'"$prompt"
+              else
+                prompt="$prompt"$'\n'"$guidance"
+              fi
             fi
           fi
           # Runner-local profile overrides repository defaults; legacy runners keep defaults.
