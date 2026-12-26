@@ -172,13 +172,33 @@ class HumanPauseFreezesEverySurface(unittest.TestCase):
 
 class RestartIdempotency(unittest.TestCase):
     def test_repeated_scans_replay_nothing(self):
-        done = review_run(conclusion='success')
+        # A fully successful review never reaches the dispatch plane at all:
+        # candidate() saw the native verdict and eligibility dropped it (#87).
         with patch.dict(os.environ, ENV), \
-                patch.object(review, 'worker_history', return_value=[done]), \
-                patch.object(review, 'eligible_reviews', return_value=[REVIEW_TASK]), \
+                patch.object(review, 'worker_history', return_value=[review_run(conclusion='success')]), \
+                patch.object(review, 'eligible_reviews', return_value=[]), \
                 patch.object(review, 'dispatch_one') as dispatch:
             for _ in range(3):  # controller restarts / repeated wakeups
                 review.dispatch_scan([], set(), set(), set())
+            dispatch.assert_not_called()
+        # A success that left no native evidence (#2338 shape - the only shape
+        # eligibility can pass) replays inside the bounded transient budget
+        # and stops there: repeated scans can never replay without end.
+        history = [review_run(conclusion='success')]
+        for expected in (1, 2):  # TRANSIENT_RETRIES is 3: two replays fit
+            with patch.dict(os.environ, ENV), \
+                    patch.object(review, 'worker_history', return_value=list(history)), \
+                    patch.object(review, 'eligible_reviews', return_value=[REVIEW_TASK]), \
+                    patch.object(review, 'dispatch_one') as dispatch:
+                review.dispatch_scan([], set(), set(), set())
+            self.assertEqual(dispatch.call_count, 1)
+            history.append(review_run(run_number=len(history) + 1, conclusion='success'))
+        with patch.dict(os.environ, ENV), \
+                patch.object(review, 'worker_history', return_value=history), \
+                patch.object(review, 'eligible_reviews', return_value=[REVIEW_TASK]), \
+                patch.object(review, 'dispatch_one') as dispatch, \
+                patch('sys.stdout', new_callable=io.StringIO):
+            review.dispatch_scan([], set(), set(), set())
             dispatch.assert_not_called()
         # A completed run with an unattributable title reserves nothing and
         # replays nothing either (#86 completed-record isolation).
