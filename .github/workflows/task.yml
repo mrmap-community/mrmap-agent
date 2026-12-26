@@ -308,8 +308,11 @@ jobs:
             export OPENCODE_CONFIG="$work/opencode.json"
           fi
           if [[ -n "${SERENA_RUNNERS:-}" ]]; then
-            pair='^mrmap-runner-docker-([0-9a-f]{12}),mrmap-runner-docker-([0-9a-f]{12})$'
-            if [[ "$SERENA_RUNNERS" =~ $pair && "${BASH_REMATCH[1]}" != "${BASH_REMATCH[2]}" &&
+            # Any N>=2 distinct named runners may host the pilot; strict per-name
+            # shape keeps a malformed variable from enabling anything at all.
+            names='^mrmap-runner-docker-[0-9a-f]{12}(,mrmap-runner-docker-[0-9a-f]{12})*$'
+            distinct=$(tr ',' '\n' <<< "$SERENA_RUNNERS" | sort -u | wc -l)
+            if [[ "$SERENA_RUNNERS" =~ $names && "$distinct" -ge 2 &&
                   ",$SERENA_RUNNERS," == *",$RUNNER_NAME,"* ]]; then
               python3 -I /opt/mrmap-runner/serena_pilot.py "$work"
               export OPENCODE_CONFIG="$work/opencode.json"
@@ -877,13 +880,18 @@ jobs:
             export OPENCODE_CONFIG="$work/opencode.json"
           fi
           if [[ -n "${SERENA_RUNNERS:-}" ]]; then
-            pair='^mrmap-runner-docker-([0-9a-f]{12}),mrmap-runner-docker-([0-9a-f]{12})$'
-            if [[ "$SERENA_RUNNERS" =~ $pair && "${BASH_REMATCH[1]}" != "${BASH_REMATCH[2]}" &&
+            # Any N>=2 distinct named runners may host the pilot; strict per-name
+            # shape keeps a malformed variable from enabling anything at all.
+            names='^mrmap-runner-docker-[0-9a-f]{12}(,mrmap-runner-docker-[0-9a-f]{12})*$'
+            distinct=$(tr ',' '\n' <<< "$SERENA_RUNNERS" | sort -u | wc -l)
+            if [[ "$SERENA_RUNNERS" =~ $names && "$distinct" -ge 2 &&
                   ",$SERENA_RUNNERS," == *",$RUNNER_NAME,"* ]]; then
               python3 -I /opt/mrmap-runner/serena_pilot.py "$work"
               export OPENCODE_CONFIG="$work/opencode.json"
-              guidance='Semantic code navigation is available inside the execute tool with exactly these five tools and no others: tools.serena.find_symbol, tools.serena.find_referencing_symbols, tools.serena.get_symbols_overview, tools.serena.find_implementations, tools.serena.find_declaration. Their required arguments: find_symbol({name_path_pattern: "ClassName.method_name", relative_path: "path/to/file.py", include_body: true}); find_referencing_symbols({name_path: "ClassName.method_name", relative_path: "path/to/file.py"}); get_symbols_overview({relative_path: "path/to/file.py"}); find_implementations({name_path: "BaseClassName", relative_path: "path/to/file.py"}); find_declaration({relative_path: "path/to/file.py", regex: "def handle_.*"}). Call them directly with await, for example: const r = await tools.serena.find_symbol({name_path_pattern: "ClassName.method_name"}); return r;. Any other serena name does not exist and will fail. If a call returns Invalid arguments, copy the missing key from the error message, add it and retry that call exactly once before falling back to grep or read. Prefer serena over grep or read when locating Python and TypeScript definitions, references or implementations; its read-only snapshot predates your edits, so verify current content in the checkout afterwards.'
-              printf '\n%s\n' "$guidance" >> "$work/prompt.txt"
+              guidance='Repair mode: before reproducing or re-running any test, first locate the failing symbols with tools.serena (find_symbol, find_referencing_symbols, get_symbols_overview) instead of reading whole files. Semantic code navigation is available inside the execute tool with exactly these five tools and no others: tools.serena.find_symbol, tools.serena.find_referencing_symbols, tools.serena.get_symbols_overview, tools.serena.find_implementations, tools.serena.find_declaration. Their required arguments: find_symbol({name_path_pattern: "ClassName.method_name", relative_path: "path/to/file.py", include_body: true}); find_referencing_symbols({name_path: "ClassName.method_name", relative_path: "path/to/file.py"}); get_symbols_overview({relative_path: "path/to/file.py"}); find_implementations({name_path: "BaseClassName", relative_path: "path/to/file.py"}); find_declaration({relative_path: "path/to/file.py", regex: "def handle_.*"}). Call them directly with await, for example: const r = await tools.serena.find_symbol({name_path_pattern: "ClassName.method_name"}); return r;. Any other serena name does not exist and will fail. If a call returns Invalid arguments, copy the missing key from the error message, add it and retry that call exactly once before falling back to grep or read. Prefer serena over grep or read when locating Python and TypeScript definitions, references or implementations; its read-only snapshot predates your edits, so verify current content in the checkout afterwards.'
+              # Prepend, not append: repair prompts are dominated by CI output and
+              # the model reaches for the shell before it ever sees trailing advice.
+              printf '%s\n\n' "$guidance" | cat - "$work/prompt.txt" > "$work/prompt.txt.nav" && mv "$work/prompt.txt.nav" "$work/prompt.txt"
             fi
           fi
           AGENT_MODEL="${MRMAP_RUNNER_REPAIR_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"

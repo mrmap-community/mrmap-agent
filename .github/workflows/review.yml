@@ -266,8 +266,11 @@ jobs:
             export OPENCODE_CONFIG="$work/opencode.json"
           fi
           if [[ -n "${SERENA_RUNNERS:-}" ]]; then
-            pair='^mrmap-runner-docker-([0-9a-f]{12}),mrmap-runner-docker-([0-9a-f]{12})$'
-            if [[ "$SERENA_RUNNERS" =~ $pair && "${BASH_REMATCH[1]}" != "${BASH_REMATCH[2]}" &&
+            # Any N>=2 distinct named runners may host the pilot; strict per-name
+            # shape keeps a malformed variable from enabling anything at all.
+            names='^mrmap-runner-docker-[0-9a-f]{12}(,mrmap-runner-docker-[0-9a-f]{12})*$'
+            distinct=$(tr ',' '\n' <<< "$SERENA_RUNNERS" | sort -u | wc -l)
+            if [[ "$SERENA_RUNNERS" =~ $names && "$distinct" -ge 2 &&
                   ",$SERENA_RUNNERS," == *",$RUNNER_NAME,"* ]]; then
               python3 -I /opt/mrmap-runner/serena_pilot.py "$work"
               export OPENCODE_CONFIG="$work/opencode.json"
