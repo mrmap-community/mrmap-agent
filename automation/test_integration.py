@@ -98,7 +98,12 @@ class SharedRecoveryContract(unittest.TestCase):
         # as review recovery evidence either.
         active = {'id': 950, 'status': 'in_progress', 'name': 'MrMap Review task',
                   'path': '.github/workflows/review-work.yml', 'display_title': 'garbage'}
-        with patch('sys.stdout', new_callable=io.StringIO) as out:
+        # The unparseable identity must stay a bounded conservative hold even
+        # when the authoritative endpoint is up but the record is unresolvable.
+        # Without this stub the refetch reaches GitHub and, once the record is
+        # eventually deleted, the run drops to absent and the hold disappears.
+        with patch('agent.controller_api', return_value=active), \
+                patch('sys.stdout', new_callable=io.StringIO) as out:
             prs, issues, attempted, unknown = review.reservations([active])
         self.assertEqual((prs, issues), (set(), set()))
         self.assertEqual(len(unknown), 1)
