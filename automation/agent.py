@@ -785,10 +785,10 @@ def escalate_transient(n, identity, history):
     api(f'issues/{n}/comments', {'body': body}, retries=2)
 
 
-def controller_api(path, data=None, *, pages=False):
+def controller_api(path, data=None, *, pages=False, missing=False):
     # The controller's GITHUB_TOKEN is never the cross-repo MrMap app token.
     return api(f'/repos/{CONTROLLER}/{path}', data, pages=pages,
-               token=os.environ['CONTROLLER_TOKEN'], version='2026-03-10')
+               token=os.environ['CONTROLLER_TOKEN'], version='2026-03-10', missing=missing)
 
 
 _JOB_CACHE = {}
@@ -825,6 +825,11 @@ def active_controller_runs():
 
 _REFETCH_CACHE = {}
 
+# Authoritative answer to refetch_run: the run record is deleted (404), so the
+# surviving list projection is a ghost that can never resolve. Distinct from
+# None, which means "stayed unavailable" and must stay conservative.
+RUN_ABSENT = {'_absent': True}
+
 
 def refetch_run(run_id, delays=(0, 1, 2, 4)):
     """Authoritative single-run record for eventually consistent list metadata (#86).
@@ -832,7 +837,11 @@ def refetch_run(run_id, delays=(0, 1, 2, 4)):
     The list projection can expose an unrendered run-name or partial fields for
     a freshly dispatched run. This reads the run itself with a bounded backoff,
     is cached per dispatch scan and never raises: None means the record stayed
-    unavailable, which callers must treat as unknown capacity, never as absent.
+    unavailable, which callers must treat as unknown capacity. RUN_ABSENT means
+    the record is authoritatively deleted (404): the list entry is a ghost that
+    can never resolve, so callers must drop it log-only instead of reserving
+    capacity for it forever (27.12.: review run 401 "garbage" lost its record
+    and held a shared slot plus review admission closed indefinitely).
     """
     if not isinstance(run_id, int) or run_id < 1:
         return None
@@ -842,11 +851,14 @@ def refetch_run(run_id, delays=(0, 1, 2, 4)):
             if delay:
                 time.sleep(delay)
             try:
-                value = controller_api(f'actions/runs/{run_id}')
+                value = controller_api(f'actions/runs/{run_id}', missing=True)
             except RateLimitExceeded:
                 raise
             except (RuntimeError, KeyError):
                 continue
+            if value is None:
+                latest = RUN_ABSENT
+                break
             if isinstance(value, dict):
                 latest = value
                 if value.get('display_title'):
@@ -902,7 +914,11 @@ def reservations(history, active_runs):
             attempted.add(identity[:2])
         if run.get('status') != 'completed':
             if not identity:
-                run = refetch_run(run.get('id')) or run
+                refetched = refetch_run(run.get('id'))
+                if refetched is RUN_ABSENT:
+                    ambiguous(run, 'authoritative run record deleted; entry dropped', capacity=False)
+                    continue
+                run = refetched or run
                 identity = worker_identity(run)
                 if identity:
                     attempted.add(identity[:2])
@@ -921,7 +937,11 @@ def reservations(history, active_runs):
         if path == worker_path or (name == 'MrMap Agent task' and path not in other_paths):
             identity = worker_identity(run)
             if not identity:
-                run = refetch_run(run.get('id')) or run
+                refetched = refetch_run(run.get('id'))
+                if refetched is RUN_ABSENT:
+                    ambiguous(run, 'authoritative run record deleted; entry dropped', capacity=False)
+                    continue
+                run = refetched or run
                 if run.get('status') == 'completed':
                     continue
                 # The authoritative record decides isolation, not the stale list entry.
@@ -939,7 +959,11 @@ def reservations(history, active_runs):
         elif path == '.github/workflows/task.yml' or name == 'Process one issue':
             match = re.fullmatch(r'Process issue #([1-9]\d*)', run.get('display_title', ''))
             if not match:
-                run = refetch_run(run.get('id')) or run
+                refetched = refetch_run(run.get('id'))
+                if refetched is RUN_ABSENT:
+                    ambiguous(run, 'authoritative run record deleted; entry dropped', capacity=False)
+                    continue
+                run = refetched or run
                 if run.get('status') == 'completed':
                     continue
                 match = re.fullmatch(r'Process issue #([1-9]\d*)', run.get('display_title', ''))

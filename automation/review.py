@@ -386,7 +386,11 @@ def reservations(active_runs):
             active_prs.add(identity[0])
             active_issues.add(identity[2])
             continue
-        run = agent.refetch_run(run.get('id')) or run
+        refetched = agent.refetch_run(run.get('id'))
+        if refetched is agent.RUN_ABSENT:
+            ambiguous(run, 'authoritative run record deleted; entry dropped', capacity=False)
+            continue
+        run = refetched or run
         if run.get('status') == 'completed':
             identity = worker_identity(run)
             if identity:

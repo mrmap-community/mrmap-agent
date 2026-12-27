@@ -396,7 +396,7 @@ class DispatchTests(unittest.TestCase):
             prs, issues, attempted, unknown = review.reservations([stale])
         self.assertEqual((prs, issues), ({1880}, {1900}))
         self.assertEqual(unknown, [])
-        fetch.assert_called_once_with('actions/runs/400')
+        fetch.assert_called_once_with('actions/runs/400', missing=True)
 
     def test_persistent_ambiguous_review_identity_holds_review_only(self):
         # #86: a run that stays unknown produces an actionable blocked reason
@@ -420,6 +420,18 @@ class DispatchTests(unittest.TestCase):
         with patch.dict(os.environ, {'REQUESTED_REVIEW': '1880'}):
             with self.assertRaises(ValueError):
                 review.dispatch_scan([], set(), prs, attempted, unknown)
+
+    def test_deleted_review_record_is_dropped_not_reserved(self):
+        # The list projection can outlive a deleted run record. The 404 from the
+        # authoritative endpoint is definitive: the ghost is dropped log-only,
+        # so it neither holds a shared slot nor closes review admission.
+        self.env()
+        ghost = {'id': 401, 'status': 'in_progress', 'name': 'MrMap Review task',
+                 'path': '.github/workflows/review-work.yml', 'display_title': 'garbage'}
+        with patch.object(review.agent, 'controller_api', return_value=None) as fetch:
+            prs, issues, attempted, unknown = review.reservations([ghost])
+        self.assertEqual((prs, issues, attempted, unknown), (set(), set(), set(), []))
+        fetch.assert_called_once_with('actions/runs/401', missing=True)
 
     def test_unrelated_review_named_run_is_isolated(self):
         # #86: isolation only when proven unrelated by the authoritative path.
