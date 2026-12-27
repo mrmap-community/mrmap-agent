@@ -68,6 +68,13 @@ ADOPTED_PRS = {
 RESTART_APPROVALS = {
     1498: ('agent/issue-1498-v2', (1738,)),
     1691: ('agent/issue-1691-v2', (1868,)),
+    # Maintainer restarts 27.12.: #1500 lost its closed-unmerged generation
+    # (#1871, branch deleted); #1504/#1505 burned three consecutive CI repair
+    # budgets each, their red PRs were closed unmerged and their branches
+    # deleted so restart_history_ok sees exactly the approved rejected set.
+    1500: ('agent/issue-1500-v2', (1871,)),
+    1504: ('agent/issue-1504-v2', (2358,)),
+    1505: ('agent/issue-1505-v2', (2356,)),
 }
 
 
