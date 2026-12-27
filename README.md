@@ -190,7 +190,16 @@ existing correction loop, and pauses for a human when findings repeat or the
 cycle budget runs out; each such stall also requests a bounded independent
 diagnosis instead of pausing silently (see below). No GitHub credential reaches the reviewer model, no
 automated approval is posted by default, and the human approval gate is never
-replaced. The role ships disabled; see
+replaced. After a recorded review correction (`MrMap-Review: <id>`), the next
+independent technical review verifies each eligible open inline conversation
+from the configured reviewers against the exact head, including replies and
+regression tests. Only explicit, snapshot-matched verification is eligible for
+GitHub's native `resolveReviewThread` mutation in the trusted publish job.
+Partial, outdated-but-unverified, edited or newly replied-to threads and
+unrelated scanner findings remain open. The reviewer's permission and issue
+approval/pause gates still apply; resolving a thread never approves or merges
+a PR or dismisses a human review. Already-reviewed heads are not automatically
+replayed. The role ships disabled; see
 [docs/review-agent.md](docs/review-agent.md) for the lifecycle diagram,
 configuration and activation steps. The self-healing lifecycle (transient
 recovery, stale-status reconciliation and independent diagnosis of stalled

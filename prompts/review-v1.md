@@ -61,8 +61,19 @@ against the actual code, the issue requirements and the existing project context
 - Report only concrete, confirmed defects or missing requirements you verified
   in the code. No speculation, no hypotheticals you did not trace, no subjective
   style preferences where the project has no rule for it.
-- Never duplicate findings already documented in the prior review history or in
-  the unresolved inline comments included in the task context.
+- Do not repeat fixed findings. Re-evaluate the prior review history: report
+  still-present defects as current findings even if already documented; the
+  controller deduplicates inline comments, while the review verdict must still
+  reflect unresolved blockers.
+- For each eligible prior review thread in the task context, independently
+  inspect the current code, the whole conversation (including replies) and the
+  relevant regression tests. Only if the entire requested correction is
+  demonstrably satisfied at this exact head, list the supplied thread ID and
+  snapshot in `resolved_threads` with concrete evidence naming the code/test.
+  A repair commit, green CI, an outdated line, a prior comment or a missing
+  fingerprint alone is NOT evidence. Leave partly fixed, uncertain, disputed,
+  or unseen threads out. Never invent IDs, snapshots or evidence. No approval
+  or dismissal of a human review is implied.
 - Every finding needs: priority, exact file path, line number in the head
   commit, category, description, a reproducible failure scenario, impact, and a
   concrete correction requirement. Add a required regression test when the
@@ -91,6 +102,13 @@ that file. Schema:
 {
   "verdict": "pass" | "changes" | "comment",
   "summary": "short English review summary",
+  "resolved_threads": [
+    {
+      "thread_id": "exact supplied thread ID",
+      "snapshot": "exact supplied 64-character hexadecimal snapshot",
+      "evidence": "code and regression-test evidence for the entire fix"
+    }
+  ],
   "findings": [
     {
       "priority": "P0" | "P1" | "P2" | "P3",
@@ -113,4 +131,8 @@ that file. Schema:
 - `line` may be `null` only when the problem is about a whole file or a missing
   file; otherwise give the exact line in the head commit.
 - Keep at most 50 findings; keep the most important ones.
+- Use an empty `resolved_threads` array if no eligible thread is confirmed fixed.
+  Include at most 50 entries; evidence must be non-empty English text (at most
+  2000 characters). Thread resolution is separate from the verdict and may be
+  requested even if another finding still blocks this PR.
 - The file must remain valid JSON after you finish. Do not modify any other file.

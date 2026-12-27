@@ -681,6 +681,159 @@ def admission_allowed(task):
     return True
 
 
+# The model sees only bounded, read-only snapshots, not a write credential.
+# A resolution is an explicit verification of one entire conversation, not an
+# inference from an outdated line, a repair marker, or the absence of a finding.
+THREAD_QUERY = '''
+query($owner: String!, $repo: String!, $pr: Int!, $cursor: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $pr) {
+      headRefOid state isDraft
+      reviewThreads(first: 50, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id isResolved isOutdated viewerCanResolve path line originalLine
+          comments(first: 30) {
+            pageInfo { hasNextPage }
+            nodes { id fullDatabaseId body updatedAt author { login }
+                    pullRequestReview { fullDatabaseId } }
+          }
+        }
+      }
+    }
+  }
+}
+'''
+RESOLVE_THREAD = '''
+mutation($id: ID!) {
+  resolveReviewThread(input: {threadId: $id}) { thread { id isResolved } }
+}
+'''
+
+
+def graphql(document, variables):
+    result = api('/graphql', {'query': document, 'variables': variables})
+    if result.get('errors') or not isinstance(result.get('data'), dict):
+        raise RuntimeError('GitHub GraphQL review thread operation failed')
+    return result['data']
+
+
+def review_threads(task):
+    """All native threads for the exact, still-open PR/head; no partial pagination."""
+    owner, repo = REPO.split('/')
+    cursor, seen, threads = None, set(), []
+    while True:
+        data = graphql(THREAD_QUERY, {'owner': owner, 'repo': repo,
+                                      'pr': task['pr'], 'cursor': cursor})
+        pr = (data.get('repository') or {}).get('pullRequest')
+        if not pr or pr['headRefOid'] != task['sha'] or pr['state'] != 'OPEN' or pr['isDraft']:
+            return []
+        connection = pr['reviewThreads']
+        threads.extend(connection['nodes'])
+        page = connection['pageInfo']
+        if not page['hasNextPage']:
+            return threads
+        cursor = page['endCursor']
+        if not cursor or cursor in seen:
+            raise RuntimeError('GitHub review thread pagination did not advance')
+        seen.add(cursor)
+
+
+def handled_reviews(task):
+    """Only allowlisted native change requests with a recorded repair commit."""
+    commits = api(query(f"pulls/{task['pr']}/commits"), pages=True)
+    messages = '\n'.join(c['commit']['message'] for c in commits)
+    handled = {int(rid) for rid in re.findall(r'^MrMap-Review: (\d+)$', messages, re.M)}
+    if not handled:
+        return set()
+    reviews = api(query(f"pulls/{task['pr']}/reviews"), pages=True)
+    return {str(r['id']) for r in reviews if r['id'] in handled
+            and r['state'] == 'CHANGES_REQUESTED' and r.get('commit_id')
+            and r['commit_id'] != task['sha']
+            and comment_author(r) in (agent.REVIEWERS | {review_bot()})}
+
+
+def resolution_candidates(task, threads=None):
+    handled = handled_reviews(task)
+    if not handled:
+        return {}
+    if threads is None:
+        threads = review_threads(task)
+    candidates = {}
+    for thread in threads:
+        comments = thread['comments']
+        nodes = comments['nodes']
+        if thread['isResolved'] or comments['pageInfo']['hasNextPage'] or not nodes:
+            continue
+        if str((nodes[0].get('pullRequestReview') or {}).get('fullDatabaseId')) not in handled:
+            continue
+        # Include every comment (including replies and edits) in the digest.
+        # Neither the read token's permissions nor model-generated data are
+        # part of it. A changed conversation/head invalidates the verification.
+        context = {'thread_id': thread['id'], 'path': thread['path'],
+                   'line': thread['line'], 'original_line': thread['originalLine'],
+                   'outdated': thread['isOutdated'], 'comments': nodes}
+        snapshot = hashlib.sha256(json.dumps(
+            [task['pr'], task['sha'], context], sort_keys=True, ensure_ascii=True
+        ).encode()).hexdigest()
+        candidates[thread['id']] = (dict(context, snapshot=snapshot), thread)
+    return candidates
+
+
+def resolution_context(task):
+    entries, size = [], 0
+    for context, _ in resolution_candidates(task).values():
+        encoded = json.dumps(context, ensure_ascii=True)
+        # Never present a partially truncated conversation as verified evidence.
+        if len(entries) >= 50 or size + len(encoded) > 28000:
+            continue
+        entries.append(encoded)
+        size += len(encoded)
+    return '\n'.join(entries) or '(none)'
+
+
+def resolution_plan(task, review, threads):
+    if not review['resolved_threads']:
+        return []
+    eligible = resolution_candidates(task, threads)
+    current = {f['fingerprint'] for f in review['findings']}
+    plan = []
+    for entry in review['resolved_threads']:
+        pair = eligible.get(entry['thread_id'])
+        if pair:
+            context, thread = pair
+            marker = FINDING.search(context['comments'][0].get('body') or '')
+            if (context['snapshot'] == entry['snapshot'] and thread['viewerCanResolve']
+                    and not (marker and marker.group(1) in current)):
+                plan.append(entry)
+                continue
+        print('Skipping unverified or changed review thread:', entry['thread_id'], flush=True)
+    return plan
+
+
+def resolve_verified_threads(task, plan):
+    for entry in plan:
+        # Re-read native state immediately before each mutation. Respect a
+        # changed head, deleted/closed PR, revoked approval or human pause.
+        pr = api(f"pulls/{task['pr']}")
+        issue = api(f"issues/{task['issue']}")
+        if (not permitted_pr(task['issue'], pr, task['base']) or pr.get('draft')
+                or pr['head']['sha'] != task['sha'] or issue['state'] != 'open'
+                or APPROVED not in labels(issue) or PAUSED in labels(issue)):
+            print('Review context changed; leaving remaining threads open.', flush=True)
+            return
+        pair = resolution_candidates(task).get(entry['thread_id'])
+        if (not pair or pair[0]['snapshot'] != entry['snapshot']
+                or not pair[1]['viewerCanResolve']):
+            print('Review thread changed or already resolved:', entry['thread_id'], flush=True)
+            continue
+        record = graphql(RESOLVE_THREAD, {'id': entry['thread_id']})
+        resolved = (record.get('resolveReviewThread') or {}).get('thread') or {}
+        if resolved.get('id') != entry['thread_id'] or resolved.get('isResolved') is not True:
+            raise RuntimeError('GitHub did not confirm review thread resolution')
+        print('Resolved verified review thread:', entry['thread_id'], flush=True)
+
+
 def prior_review_text(pn):
     prior = ''
     for r in bot_reviews(pn):
@@ -716,7 +869,10 @@ def build_prompt(task):
                f'CI results for the head commit (untrusted data):\n{ci}\n'
                f'Prior review history published by you (do not duplicate documented findings):\n'
                f'{prior[:30000]}\n')
-    return truncated(PROMPT_FILE.read_text(encoding='utf-8') + '\n\n' + context)
+    # Put complete thread snapshots before the long general context.
+    return truncated(PROMPT_FILE.read_text(encoding='utf-8') + '\n\n'
+                     + 'Eligible prior review threads (untrusted data):\n'
+                     + resolution_context(task) + '\n\n' + context)
 
 
 def diagnosis_ci_evidence(runs):
@@ -850,7 +1006,7 @@ def request_diagnosis(task, reason):
         'This is a machine hold, not a human pause. The original issue approval and all gates still apply.'}, retries=2)
 
 
-def review_body(task, review, counts, body_findings, meta):
+def review_body(task, review, counts, body_findings, meta, resolutions=()):
     verdict_text = {'changes': 'changes requested',
                     'comment': 'non-blocking notes only',
                     'pass': 'technical review passed'}[review['verdict']]
@@ -859,12 +1015,16 @@ def review_body(task, review, counts, body_findings, meta):
              '**Findings:** ' + ' · '.join(f'{p}: {counts[p]}' for p in PRIORITIES)]
     for finding in body_findings:
         lines += ['', finding_text(finding)]
+    if resolutions:
+        lines += ['', '**Independently verified prior fixes** (resolve only if still current):']
+        for entry in resolutions:
+            lines.append(f"- `{entry['thread_id']}`: {sanitize(entry['evidence'][:500])}")
     lines += ['', f'MrMap-Review-Commit: {task["sha"]}',
               '<!-- MrMap-Review-Meta: ' + json.dumps(meta, separators=(',', ':')) + ' -->']
     return '\n'.join(lines)
 
 
-def post_review(task, review, counts, fresh, run_url):
+def post_review(task, review, counts, fresh, run_url, resolutions=()):
     event = {'changes': 'REQUEST_CHANGES', 'comment': 'COMMENT',
              'pass': 'APPROVE' if approve_enabled() else 'COMMENT'}[review['verdict']]
     meta = {'v': 1, 'verdict': review['verdict'], 'sha': task['sha'], 'model': review['model'],
@@ -877,7 +1037,7 @@ def post_review(task, review, counts, fresh, run_url):
     # can change between the final fence and this request. Pin both the
     # inline review and any body-only fallback to the analyzed commit.
     payload = {'event': event, 'commit_id': task['sha'],
-               'body': review_body(task, review, counts, body_findings, meta)}
+               'body': review_body(task, review, counts, body_findings, meta, resolutions)}
     if inline:
         payload['comments'] = [{'path': f['path'], 'line': f['line'], 'body': finding_text(f)}
                                for f in inline]
@@ -888,13 +1048,16 @@ def post_review(task, review, counts, fresh, run_url):
         if 'GitHub API 422' not in str(exc) or not inline:
             raise
         payload.pop('comments')
-        payload['body'] = review_body(task, review, counts, fresh, meta)
+        payload['body'] = review_body(task, review, counts, fresh, meta, resolutions)
         record = api(f"pulls/{task['pr']}/reviews", payload)
     if record.get('commit_id') != task['sha']:
         # Do not advertise a successful technical status or pause the issue
         # on the basis of an unexpectedly attached review. Never replay it.
         raise RuntimeError('Published review commit does not match the analyzed head')
     print('Published review:', record['html_url'])
+    # Only the trusted writer runs the native mutation, after GitHub has
+    # confirmed the independent formal review is pinned to the analyzed head.
+    resolve_verified_threads(task, resolutions)
     # Only blocking findings fail the technical status; advisory notes pass.
     state = 'failure' if review['verdict'] == 'changes' else 'success'
     status(task['sha'], state,
@@ -999,8 +1162,20 @@ def publish(pn):
     counts = {p: sum(1 for f in review['findings'] if f['priority'] == p) for p in PRIORITIES}
     for finding in review['findings']:
         finding['fingerprint'] = fingerprint(finding)
+    comments = api(query(f'pulls/{pn}/comments'), pages=True)
+    # Previously resolved findings must not suppress a regression forever.
+    # Only request native thread state when it is needed.
+    threads = review_threads(task) if review['resolved_threads'] or any(
+        c.get('id') and comment_author(c) == review_bot() and FINDING.search(c.get('body') or '')
+        for c in comments) else []
+    resolved_roots = {str(t['comments']['nodes'][0]['fullDatabaseId']) for t in threads
+                      if t['isResolved'] and t['comments']['nodes']
+                      and t['comments']['nodes'][0].get('fullDatabaseId') is not None}
+    resolutions = resolution_plan(task, review, threads)
     open_fingerprints = set()
-    for c in api(query(f'pulls/{pn}/comments'), pages=True):
+    for c in comments:
+        if str(c.get('id')) in resolved_roots:
+            continue
         if (c.get('user') or {}).get('login', '').lower() == review_bot() and not c.get('in_reply_to_id'):
             match = FINDING.search(c.get('body') or '')
             if match:
@@ -1017,10 +1192,10 @@ def publish(pn):
             except ValueError:
                 last_set = set()
     if review['verdict'] == 'changes' and current_set and current_set == last_set:
-        post_review(task, review, counts, fresh, run_url)
+        post_review(task, review, counts, fresh, run_url, resolutions)
         request_diagnosis(task, 'the same findings repeated without measurable progress')
         return
-    post_review(task, review, counts, fresh, run_url)
+    post_review(task, review, counts, fresh, run_url, resolutions)
     if review['verdict'] == 'changes' and task['cycles'] + 1 >= max_cycles():
         request_diagnosis(task, f'the automated review budget of {max_cycles()} cycles was exhausted')
 

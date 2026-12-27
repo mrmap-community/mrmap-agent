@@ -1211,6 +1211,193 @@ class SchemaContractTests(unittest.TestCase):
             self.assertNotIn('secrets.', json.dumps(step))
 
 
+class ThreadResolutionTests(unittest.TestCase):
+    """Native thread mutation is gated by independent, exact-head verification."""
+
+    env = PublicationTests.env
+    write_review = PublicationTests.write_review
+    publish = PublicationTests.publish
+
+    TASK = dict(REVIEW_TASK, sha=SHA2, cycles=1)
+    RID = 4_900_000_001
+    CID = 5_000_000_001
+
+    @staticmethod
+    def thread(thread_id='PRRT_fixed', rid=RID, cid=CID, **overrides):
+        return dict(id=thread_id, isResolved=False, isOutdated=True, viewerCanResolve=True,
+                    path='backend/mrmap/views.py', line=None, originalLine=42,
+                    comments={'nodes': [{'id': 'PRRC_root', 'fullDatabaseId': str(cid),
+                                         'body': 'Fix the permission check.',
+                                         'updatedAt': '2026-12-18T10:00:00Z',
+                                         'author': {'login': 'jokiefer'},
+                                         'pullRequestReview': {'fullDatabaseId': str(rid)}}],
+                              'pageInfo': {'hasNextPage': False}}) | overrides
+
+    class GitHub(FakeGitHub):
+        def __init__(self, threads, **kwargs):
+            super().__init__(**kwargs)
+            self.threads = threads
+            self.commits = []
+            self.mutations = []
+            self.pages = []
+            self.after_review = lambda: None
+            self.reject_mutation = False
+
+        def api(self, path, data=None, **kwargs):
+            if path == '/graphql':
+                if 'resolveReviewThread' in data['query']:
+                    thread_id = data['variables']['id']
+                    self.mutations.append(thread_id)
+                    if self.reject_mutation:
+                        return {'errors': [{'message': 'denied'}], 'data': None}
+                    thread = next(t for t in self.threads if t['id'] == thread_id)
+                    thread['isResolved'] = True
+                    return {'data': {'resolveReviewThread': {'thread': {
+                        'id': thread_id, 'isResolved': True}}}}
+                self.assert_query(data)
+                cursor = data['variables']['cursor']
+                self.pages.append(cursor)
+                # Two pages when there are at least two threads.
+                nodes = self.threads[:1] if cursor is None else self.threads[1:]
+                more = len(self.threads) > 1 and cursor is None
+                return {'data': {'repository': {'pullRequest': {
+                    'headRefOid': self.pr['head']['sha'], 'state': self.pr['state'].upper(),
+                    'isDraft': self.pr['draft'], 'reviewThreads': {
+                        'nodes': nodes, 'pageInfo': {'hasNextPage': more,
+                                                    'endCursor': 'next' if more else None}}}}}}
+            if path.split('?')[0] == 'pulls/1880/commits':
+                return self.commits
+            result = super().api(path, data, **kwargs)
+            if path == 'pulls/1880/reviews' and data:
+                self.after_review()
+            return result
+
+        @staticmethod
+        def assert_query(data):
+            assert 'fullDatabaseId' in data['query']
+            assert data['variables']['pr'] == 1880
+
+    def fake(self, threads=None, *, author='jokiefer', repaired=True):
+        prior = bot_review(sha=SHA, review_id=self.RID)
+        prior['user'] = {'login': author}
+        fake = self.GitHub(threads if threads is not None else [self.thread()],
+                           pr=pr_fixture(sha=SHA2), reviews=[prior])
+        if repaired:
+            fake.commits = [{'commit': {'message': f'fix: permission\n\nMrMap-Review: {self.RID}'}}]
+        return fake
+
+    def setUp(self):
+        self.env(TASK=json.dumps(self.TASK), AGENT_REVIEW_APPROVE='false')
+        allowlist = patch.object(agent, 'REVIEWERS', {'jokiefer'})
+        allowlist.start()
+        self.addCleanup(allowlist.stop)
+
+    def proof(self, fake, thread_id='PRRT_fixed'):
+        with patch.object(review, 'api', fake.api):
+            context = review.resolution_candidates(self.TASK)[thread_id][0]
+        return {'thread_id': thread_id, 'snapshot': context['snapshot'],
+                'evidence': 'views.py:42 enforces object permission; test_permission rejects foreign objects.'}
+
+    def publish_proof(self, fake, entries, findings=None):
+        data = review_json('pass' if not findings else 'changes', findings or [])
+        data['resolved_threads'] = entries
+        self.publish(fake, data)
+
+    def test_only_explicit_verified_thread_resolves_after_formal_review(self):
+        fake = self.fake([self.thread(), self.thread('PRRT_other', cid=self.CID+1)])
+        entry = self.proof(fake)
+        self.publish_proof(fake, [entry])
+        self.assertEqual(fake.mutations, ['PRRT_fixed'])
+        self.assertTrue(fake.threads[0]['isResolved'])
+        self.assertFalse(fake.threads[1]['isResolved'])
+        self.assertIn('next', fake.pages)
+        posted = fake.posts_to('pulls/1880/reviews')
+        self.assertEqual(posted[0]['event'], 'COMMENT')
+        self.assertIn(entry['evidence'], posted[0]['body'])
+        self.assertEqual(fake.posts_to('statuses/' + SHA2)[0]['state'], 'success')
+
+    def test_no_proof_no_resolution_even_with_green_review(self):
+        fake = self.fake()
+        self.publish_proof(fake, [])
+        self.assertEqual(fake.mutations, [])
+
+    def test_unhandled_untrusted_and_unknown_threads_are_never_resolved(self):
+        for fake in (self.fake(repaired=False), self.fake(author='stranger'),
+                     self.fake([self.thread('PRRT_other')])):
+            self.publish_proof(fake, [{'thread_id': 'PRRT_fixed', 'snapshot': 'a'*64, 'evidence': 'fixed'}])
+            self.assertEqual(fake.mutations, [])
+
+    def test_new_reply_or_new_head_or_revoked_approval_after_review_blocks_mutation(self):
+        for change in ('reply', 'head', 'pause'):
+            with self.subTest(change=change):
+                fake = self.fake()
+                entry = self.proof(fake)
+                def modify():
+                    if change == 'reply':
+                        fake.threads[0]['comments']['nodes'].append(
+                            {'id': 'PRRC_reply', 'body': 'Still broken', 'updatedAt': '2026-12-26T00:00:00Z'})
+                    elif change == 'head':
+                        fake.pr['head']['sha'] = 'c'*40
+                    else:
+                        fake.issue = issue_fixture(labels=(agent.APPROVED, agent.PAUSED))
+                fake.after_review = modify
+                self.publish_proof(fake, [entry])
+                self.assertEqual(fake.mutations, [])
+
+    def test_outdated_and_incomplete_threads_not_implicitly_resolved(self):
+        fake = self.fake()
+        entry = self.proof(fake)
+        fake.threads[0]['comments']['pageInfo']['hasNextPage'] = True
+        self.publish_proof(fake, [entry])
+        self.assertEqual(fake.mutations, [])
+
+    def test_partial_review_can_resolve_fixed_thread_but_preserves_new_blocker(self):
+        fake = self.fake()
+        entry = self.proof(fake)
+        self.publish_proof(fake, [entry], [finding('P1', path='other.py')])
+        self.assertEqual(fake.mutations, ['PRRT_fixed'])
+        self.assertEqual(fake.posts_to('pulls/1880/reviews')[0]['event'], 'REQUEST_CHANGES')
+        self.assertEqual(fake.posts_to('statuses/' + SHA2)[0]['state'], 'failure')
+
+    def test_repeated_fingerprint_cannot_be_resolved_even_if_report_claims_fixed(self):
+        fake = self.fake(author=review.review_bot())
+        fp = review.fingerprint(finding())
+        fake.threads[0]['comments']['nodes'][0]['body'] += f'\n<!-- MrMap-Finding: {fp} -->'
+        self.publish_proof(fake, [self.proof(fake)], [finding()])
+        self.assertEqual(fake.mutations, [])
+
+    def test_native_mutation_failure_is_loud_and_not_replayed(self):
+        fake = self.fake()
+        fake.reject_mutation = True
+        with self.assertRaisesRegex(RuntimeError, 'GraphQL review thread operation failed'):
+            self.publish_proof(fake, [self.proof(fake)])
+        self.assertEqual(fake.mutations, ['PRRT_fixed'])
+        self.assertFalse(fake.threads[0]['isResolved'])
+        self.assertEqual(fake.posts_to('statuses/' + SHA2), [])
+
+    def test_already_resolved_and_no_permission_are_left_untouched(self):
+        for field in ('isResolved', 'viewerCanResolve'):
+            fake = self.fake()
+            entry = self.proof(fake)
+            fake.threads[0][field] = field == 'isResolved'
+            self.publish_proof(fake, [entry])
+            self.assertEqual(fake.mutations, [])
+
+    def test_resolved_finding_does_not_hide_regression(self):
+        fake = self.fake([self.thread(isResolved=True)], author=review.review_bot())
+        fp = review.fingerprint(finding())
+        fake.comments = [{'id': self.CID, 'user': {'login': review.review_bot()},
+                          'body': f'<!-- MrMap-Finding: {fp} -->', 'in_reply_to_id': None}]
+        self.publish_proof(fake, [], [finding()])
+        self.assertIn('comments', fake.posts_to('pulls/1880/reviews')[0])
+
+    def test_bad_resolution_schema_is_rejected(self):
+        good = {'thread_id': 'PRRT_fixed', 'snapshot': 'a'*64, 'evidence': 'code and test'}
+        for entries in ({}, [dict(good, evidence='')], [dict(good, snapshot='wrong')], [good, good]):
+            with self.subTest(entries=entries), self.assertRaises(review_schema.ValidationFailure):
+                review_schema.validate_review(dict(review_json('pass', []), resolved_threads=entries), set())
+
+
 class DiagnosisTests(unittest.TestCase):
     def env(self, **overrides):
         patcher = patch.dict(os.environ, {**ENV, 'TASK': json.dumps(DIAGNOSIS_TASK),

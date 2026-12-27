@@ -27,6 +27,7 @@ VERDICTS = ('pass', 'changes', 'comment')
 PRIORITIES = ('P0', 'P1', 'P2', 'P3')
 BLOCKERS = {'P0', 'P1'}
 MAX_FINDINGS = 50
+MAX_RESOLUTIONS = 50
 FINDING_FIELDS = ('category', 'scenario', 'impact', 'fix')
 # Synonym field names seen in live model output, mapped onto the canonical finding
 # schema. They are promoted only when the canonical field is absent and the synonym
@@ -147,8 +148,26 @@ def validate_review(data, changed):
         verdict = 'comment'
     if verdict == 'pass' and findings:
         verdict = 'comment'
+    # Optional extension: old results still validate but can never close threads.
+    raw_resolutions = data.get('resolved_threads', [])
+    if not isinstance(raw_resolutions, list) or len(raw_resolutions) > MAX_RESOLUTIONS:
+        raise ValidationFailure('Invalid resolved_threads list', 'invalid_resolved_threads', 'resolved_threads')
+    resolutions, seen = [], set()
+    for entry in raw_resolutions:
+        if not isinstance(entry, dict):
+            raise ValidationFailure('Invalid thread resolution', 'invalid_resolution', 'resolved_threads')
+        thread_id, snapshot, evidence = (entry.get(field) for field in ('thread_id', 'snapshot', 'evidence'))
+        if (not isinstance(thread_id, str) or not re.fullmatch(r'[A-Za-z0-9_+/=-]{1,200}', thread_id)
+                or thread_id in seen or not isinstance(snapshot, str)
+                or not re.fullmatch(r'[0-9a-f]{64}', snapshot)
+                or not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 2000):
+            raise ValidationFailure('Invalid or duplicate thread resolution', 'invalid_resolution', 'resolved_threads')
+        seen.add(thread_id)
+        resolutions.append({'thread_id': thread_id, 'snapshot': snapshot,
+                            'evidence': ' '.join(evidence.split())})
     model = data.get('model')
     return {'verdict': verdict, 'summary': ' '.join(summary.split()), 'findings': findings,
+            'resolved_threads': resolutions,
             'model': model if isinstance(model, str) and len(model) <= 120 else 'unknown'}
 
 
@@ -226,6 +245,10 @@ REPAIR_RULES = {
         'strings for "category", "scenario", "impact" and "fix"; "path" is a repo-relative '
         'string or null, "line" a positive integer or null, "description" and "test" optional '
         'strings.',
+        'Optional "resolved_threads" must be an array of at most 50 unique objects with '
+        '"thread_id", the exact 64-character hexadecimal "snapshot" from the supplied context, '
+        'and non-empty "evidence" of at most 2000 characters. Never invent or change a thread ID, '
+        'snapshot or verification evidence.',
     ],
     'diagnosis': [
         '"root_cause" must be a non-empty string of at most 4000 characters.',
