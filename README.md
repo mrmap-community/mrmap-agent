@@ -72,7 +72,7 @@ The short dispatcher shares the existing `mrmap-dispatch` concurrency group
 with manual discovery and the scheduled catch-up scan. A scan starts independent
 `MrMap Agent task` workflows via the native GitHub workflow-dispatch API and
 then releases the group; it never waits for the workers. Each issue run's
-successful completion wakes discovery again; failed and cancelled runs are
+successful completion is configured to wake discovery again; failed and cancelled runs are
 reconciled on the scheduled scan. Every scan reads current state.
 No active worker is cancelled. The existing per-issue lock in `task.yml`
 covers preparation, coding, validation and publication, including recovery.
@@ -85,9 +85,16 @@ may push for one CI episode before it stops and posts an escalation comment on
 the issue (default 8); any regular commit on the branch restarts the budget.
 Explicit artifact recovery retains its separate human entry point and is
 included in capacity observations. Native self-hosted runner scheduling still
-determines actual online capacity. No new queue, PAT, service or runner is
-needed. Only the hosted dispatcher has the controller repository's
-`actions: write` token; the MrMap App retains its previous scope.
+determines actual online capacity. No new queue, PAT or runner is needed.
+Only the hosted dispatcher uses the controller's `actions: write` token to
+admit workers; the MrMap App retains its previous scope.
+
+An optional [self-hosted dispatcher watchdog](docker/watchdog/README.md)
+provides independent wakeups if GitHub's scheduled and completion events
+are delayed or missing. It runs once per fleet as a separate Compose project,
+with a dedicated, controller-only App and observe-only mode by default.
+It only requests the same dispatcher without retry inputs; all admission
+rules remain in the existing workflow.
 
 Admission reads native workflow run history, including pending runs before
 jobs appear, and confirms the returned run ID is visible before releasing

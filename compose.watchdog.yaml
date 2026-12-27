@@ -1,0 +1,32 @@
+# Standalone project: run exactly one watchdog across all runner profiles.
+name: mrmap-dispatch-watchdog
+services:
+  watchdog:
+    image: ${RUNNER_IMAGE:?Set RUNNER_IMAGE to a tested image digest}
+    container_name: mrmap-dispatch-watchdog
+    entrypoint: ["/usr/bin/python3", "-I", "/opt/mrmap-watchdog/watchdog.py"]
+    user: "0:0"
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      WATCHDOG_MODE: ${WATCHDOG_MODE:-observe}
+      WATCHDOG_APP_CLIENT_ID: ${WATCHDOG_APP_CLIENT_ID:?Set the dedicated watchdog App client ID}
+      WATCHDOG_INSTALLATION_ID: ${WATCHDOG_INSTALLATION_ID:?Set the watchdog installation ID}
+    secrets:
+      - watchdog_key
+    volumes:
+      - type: bind
+        source: ./docker/watchdog/watchdog.py
+        target: /opt/mrmap-watchdog/watchdog.py
+        read_only: true
+        bind:
+          create_host_path: false
+      - watchdog_state:/var/lib/mrmap-watchdog
+secrets:
+  watchdog_key:
+    file: ${WATCHDOG_KEY_FILE:-./runtime/watchdog.pem}
+volumes:
+  watchdog_state:
