@@ -121,7 +121,7 @@ class DispatchTests(unittest.TestCase):
             active, attempted, unknown = agent.reservations([stale], [])
         self.assertEqual(active, {670})
         self.assertEqual(unknown, [])
-        fetch.assert_called_once_with('actions/runs/101')
+        fetch.assert_called_once_with('actions/runs/101', missing=True)
 
     def test_persistent_ambiguity_reserves_capacity_instead_of_global_stop(self):
         # #86: a run that stays unknown never raises; it conservatively reserves
@@ -144,6 +144,16 @@ class DispatchTests(unittest.TestCase):
             dispatch.assert_not_called()
             agent.dispatch()  # resolved: normal admission resumes, exactly once
             dispatch.assert_called_once_with(OTHER, 0)
+
+    def test_deleted_active_record_is_dropped_not_reserved(self):
+        # A list projection can outlive its run record. The authoritative 404
+        # is definitive, unlike an unavailable record: no capacity is reserved
+        # and admission stays open (27.12. ghost "garbage" run 401).
+        ghost = dict(run(), display_title='garbage')
+        with patch('agent.controller_api', return_value=None) as fetch:
+            active, attempted, unknown = agent.reservations([], [ghost])
+        self.assertEqual((active, attempted, unknown), (set(), set(), []))
+        fetch.assert_called_once_with('actions/runs/101', missing=True)
 
     def test_blocked_reason_is_machine_readable(self):
         stale = dict(run(), display_title='garbage')
