@@ -140,7 +140,7 @@ class WatchdogTest(unittest.TestCase):
             self.assertEqual(app.installation_token(), "token")
         request.assert_called_once_with(
             "POST", "/app/installations/123/access_tokens", "jwt",
-            {"repositories": ["mrmap-agent"], "permissions": {"actions": "write", "variables": "read"}},
+            {"repositories": ["mrmap-agent"], "permissions": {"actions": "write", "actions_variables": "read"}},
         )
 
     def test_compose_credential_and_state_isolation(self):

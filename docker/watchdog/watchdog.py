@@ -73,7 +73,7 @@ class GitHub:
                 "POST", "/app/installations/" + self.installation_id + "/access_tokens",
                 jwt(self.client_id, int(time.time())),
                 {"repositories": ["mrmap-agent"],
-                 "permissions": {"actions": "write", "variables": "read"}},
+                 "permissions": {"actions": "write", "actions_variables": "read"}},
             )
             self.token = result["token"]
             self.refresh_at = time.monotonic() + 2700
