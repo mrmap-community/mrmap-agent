@@ -1163,7 +1163,8 @@ def git(*args, cwd=None, capture=False):
 
 def forbidden(path):
     parts = path.split('/')
-    return any(p in {'.github', '.gitmodules', '.opencode', 'opencode.json', 'opencode.jsonc'} for p in parts)
+    return any(p in {'.github', '.gitmodules', '.opencode', 'opencode.json',
+                     'opencode.jsonc', '.serena'} for p in parts)
 
 
 def pause(n, reason):

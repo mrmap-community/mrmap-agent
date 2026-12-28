@@ -307,7 +307,8 @@ class TaskSelection(unittest.TestCase):
         self.assertEqual(self.adopted_candidate(ci=True)['kind'], 'ci')
 
     def test_protected(self):
-        for path in ['.github/workflows/test.yml', '.opencode/config.json', 'x/opencode.json', '.gitmodules']:
+        for path in ['.github/workflows/test.yml', '.opencode/config.json', 'x/opencode.json', '.gitmodules',
+                     '.serena/project.yml', 'sub/.serena/memories/x.md']:
             self.assertTrue(agent.forbidden(path))
         self.assertFalse(agent.forbidden('mrmap/tests.py'))
 

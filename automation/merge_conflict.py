@@ -24,7 +24,7 @@ def git(repo, *args, check=True):
 
 def protected(path):
     return bool(set(path.split('/')) & {'.github', '.gitmodules', '.opencode',
-                                       'opencode.json', 'opencode.jsonc'})
+                                       'opencode.json', 'opencode.jsonc', '.serena'})
 
 
 def merge_tree(repo, task):

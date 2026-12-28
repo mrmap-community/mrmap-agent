@@ -644,7 +644,7 @@ jobs:
             python3 "$MERGE_HELPER" validate .
           fi
           # Same protected-path policy as automation/agent.py.
-          python3 -c 'import subprocess, sys; paths = subprocess.check_output(["git", "diff", "--cached", "--name-only", "--no-renames", "-z"]).decode().split("\0"); hits = [p for p in paths if set(p.split("/")) & {".github", ".gitmodules", ".opencode", "opencode.json", "opencode.jsonc"}]; [print(f"error: protected path in patch: {p}") for p in sorted(hits)]; sys.exit(77 if hits else 0)'
+          python3 -c 'import subprocess, sys; paths = subprocess.check_output(["git", "diff", "--cached", "--name-only", "--no-renames", "-z"]).decode().split("\0"); hits = [p for p in paths if set(p.split("/")) & {".github", ".gitmodules", ".opencode", "opencode.json", "opencode.jsonc", ".serena"}]; [print(f"error: protected path in patch: {p}") for p in sorted(hits)]; sys.exit(77 if hits else 0)'
           ) > "$phase_log" 2>&1
           phase_status=$?
           if [[ "$phase_status" -ne 0 ]]; then
@@ -1196,7 +1196,7 @@ jobs:
             python3 "$MERGE_HELPER" validate .
           fi
           # Same protected-path policy as automation/agent.py.
-          python3 -c 'import subprocess, sys; paths = subprocess.check_output(["git", "diff", "--cached", "--name-only", "--no-renames", "-z"]).decode().split("\0"); hits = [p for p in paths if set(p.split("/")) & {".github", ".gitmodules", ".opencode", "opencode.json", "opencode.jsonc"}]; [print(f"error: protected path in patch: {p}") for p in sorted(hits)]; sys.exit(77 if hits else 0)'
+          python3 -c 'import subprocess, sys; paths = subprocess.check_output(["git", "diff", "--cached", "--name-only", "--no-renames", "-z"]).decode().split("\0"); hits = [p for p in paths if set(p.split("/")) & {".github", ".gitmodules", ".opencode", "opencode.json", "opencode.jsonc", ".serena"}]; [print(f"error: protected path in patch: {p}") for p in sorted(hits)]; sys.exit(77 if hits else 0)'
           ) > "$phase_log" 2>&1
           phase_status=$?
           if [[ "$phase_status" -ne 0 ]]; then
