@@ -6,10 +6,14 @@ import runpy
 import subprocess
 import tempfile
 
-probe = runpy.run_path("/probe.py")
-# Both pilot modes must serve the same catalog and navigate both languages;
-# the live-checkout mode additionally must not dirty the repo it points at.
-for checkout in ("0", "1"):
+# Every pilot mode must serve the expected catalog and navigate both
+# languages; the live-checkout mode additionally must not dirty the repo it
+# points at, and the edit mode must actually rewrite a symbol in the checkout.
+# probe.py reads the canary environment at import, so it is loaded per mode.
+for checkout, edit in (("0", "0"), ("1", "0"), ("1", "1")):
+    os.environ["SERENA_CHECKOUT"] = checkout
+    os.environ["SERENA_EDIT_TOOLS"] = edit
+    probe = runpy.run_path("/probe.py")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         repo = work / "repo"
@@ -20,8 +24,8 @@ for checkout in ("0", "1"):
         subprocess.run(["git", "add", "."], cwd=repo, check=True)
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@invalid",
                         "commit", "-q", "-m", "init"], cwd=repo, check=True)
-        subprocess.run(["python3", "-I", "/opt/mrmap-runner/serena_pilot.py", tmp], cwd=repo, check=True,
-                       env={**os.environ, "SERENA_CHECKOUT": checkout})
+        subprocess.run(["python3", "-I", "/opt/mrmap-runner/serena_pilot.py", tmp],
+                       cwd=repo, check=True)
         command = json.loads((work / "opencode.json").read_text())["mcp"]["servers"]["serena"]["command"]
         with subprocess.Popen(command, cwd=repo, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               text=True) as proc:
@@ -38,6 +42,13 @@ for checkout in ("0", "1"):
                                        relative_path=path, include_body=True)
                     if "return 17" not in body:
                         raise RuntimeError(f"Navigation failed for {path}")
+                if edit == "1":
+                    client.call("replace_symbol_body", name_path="example",
+                                relative_path="sample.py",
+                                body="def example():\n    return 42\n")
+                    if "return 42" not in (repo / "sample.py").read_text():
+                        raise RuntimeError("replace_symbol_body did not modify the checkout")
+                    subprocess.run(["git", "checkout", "--", "sample.py"], cwd=repo, check=True)
             finally:
                 proc.stdin.close()
                 try:

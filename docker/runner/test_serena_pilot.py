@@ -97,6 +97,34 @@ class Pilot(unittest.TestCase):
             self.assertEqual(subprocess.check_output(
                 ["git", "status", "--porcelain"], cwd=repo), b"")
 
+    def test_edit_tools_gate(self):
+        for checkout, enabled in ((False, False), (True, True)):
+            with self.subTest(checkout=checkout):
+                with tempfile.TemporaryDirectory() as tmp:
+                    work = Path(tmp).resolve()
+                    repo = work / "repo"
+                    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+                    (repo / "source.py").write_text("def f():\n    return 1\n")
+                    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+                    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@invalid",
+                                    "commit", "-q", "-m", "init"], cwd=repo, check=True)
+                    cfg = work / "opencode.json"
+                    cfg.write_text('{"mcp":{"servers":{"orm-lens":{}}}}')
+                    env = {"SERENA_EDIT_TOOLS": "1"}
+                    if checkout:
+                        env["SERENA_CHECKOUT"] = "1"
+                    with mock.patch.dict(os.environ, env, clear=False):
+                        os.environ.pop("SERENA_CHECKOUT", None)
+                        os.environ.update(env)
+                        pilot.configure(repo, work)
+                        expected = set(pilot.exposed_tools(checkout))
+                    root = repo if checkout else work / "navigation-source"
+                    project = json.loads((root / ".serena" / "project.yml").read_text())
+                    self.assertEqual(project["read_only"], not enabled)
+                    self.assertEqual(set(project["fixed_tools"]) & set(pilot.EDIT_TOOLS),
+                                     set(pilot.EDIT_TOOLS) if enabled else set())
+                    self.assertEqual(set(project["fixed_tools"]), expected)
+
     def test_checkout_falls_back_when_serena_tracked(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp).resolve()
