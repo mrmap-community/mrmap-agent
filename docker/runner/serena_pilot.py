@@ -6,13 +6,29 @@ import stat
 import subprocess
 import sys
 
-TOOLS = sorted(("find_symbol", "find_referencing_symbols", "get_symbols_overview",
-                "find_implementations", "find_declaration"))
+TOOLS_BASE = sorted(("find_symbol", "find_referencing_symbols", "get_symbols_overview",
+                     "find_implementations", "find_declaration"))
+# Read-only extensions behind a workflow-side per-runner canary (env
+# SERENA_EXTRA_TOOLS=1, set only for runners listed in the
+# SERENA_EXTRA_TOOLS_RUNNERS repository variable). Neither is an editing
+# tool, so both survive the project's read_only filter: search_for_pattern
+# is a filesystem regex search over the snapshot, and get_diagnostics_for_file
+# returns LSP diagnostics for the snapshot state (the PR head CI just ran).
+EXTRA_TOOLS = sorted(("search_for_pattern", "get_diagnostics_for_file"))
+
+
+def exposed_tools():
+    if os.environ.get("SERENA_EXTRA_TOOLS") == "1":
+        return sorted(set(TOOLS_BASE) | set(EXTRA_TOOLS))
+    return list(TOOLS_BASE)
+
+
 SEED = Path("/opt/serena-seed/language_servers/static")
 CLI = "/opt/serena/.venv/bin/serena"
 
 
 def configure(repo, work):
+    tools = exposed_tools()
     config = work / "opencode.json"
     cfg = json.loads(config.read_text()) if config.exists() else {}
     servers = cfg.setdefault("mcp", {}).setdefault("servers", {})
@@ -45,7 +61,7 @@ def configure(repo, work):
     (root / "tsconfig.json").write_text('{"include":["**/*.ts","**/*.tsx"]}')
     (root / ".serena").mkdir()
     (root / ".serena/project.yml").write_text(json.dumps(dict(
-        project_name="mrmap", language_servers=sorted(languages), read_only=True, fixed_tools=TOOLS)))
+        project_name="mrmap", language_servers=sorted(languages), read_only=True, fixed_tools=tools)))
     # Pyright creates its own resource directory even with a fixed executable.
     static = home / "language_servers/static"
     static.mkdir(parents=True)
@@ -60,7 +76,7 @@ def configure(repo, work):
         prompts={"connection_prompt": "Use only the tools listed in this server's tool catalog. "
                "Other Serena tool names are unavailable here and calling them will fail."})))
     (home / "serena_config.yml").write_text(json.dumps(dict(
-        language_backend="LSP", projects=[], fixed_tools=TOOLS, agent_interface="tools",
+        language_backend="LSP", projects=[], fixed_tools=tools, agent_interface="tools",
         web_dashboard=False, gui_log_window=False, ls_specific_settings={
             "python": {"ls_path": "/usr/local/bin/pyright-langserver"}})))
     servers["serena"] = {"type": "local", "command": [
