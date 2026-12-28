@@ -158,6 +158,9 @@ jobs:
       AGENT_MODEL: ${{ vars.AGENT_REVIEW_MODEL || vars.AGENT_MODEL }}
       AGENT_REVIEW_TIMEOUT: ${{ vars.AGENT_REVIEW_TIMEOUT }}
       AGENT_REVIEW_CORRECTIONS: ${{ vars.AGENT_REVIEW_CORRECTIONS }}
+      # Forensic separation: the session's agent column distinguishes reviews
+      # from diagnoses (both historically ran with the shared review/build model).
+      REVIEW_AGENT: ${{ inputs.kind == 'diagnosis' && 'mrmap-diagnosis' || 'mrmap-review' }}
       OPENCODE_DISABLE_FREE_MODELS: '1'
       SERENA_RUNNERS: ${{ vars.SERENA_RUNNERS }}
       GH_READ_TOKEN_RUNNERS: ${{ vars.GH_READ_TOKEN_RUNNERS }}
@@ -324,11 +327,20 @@ jobs:
             rm -f -- "$read_cms" "$read_out"
           fi
           printf '%s' "$prompt" > "$work/final-prompt.txt"
+          # Session classification: named primary agents tag session_v2.agent so
+          # reviews and diagnoses are separable without title guessing; applied
+          # only when a job-local config exists, and no permissions change here.
+          agent_flag=()
+          if [[ -f "$work/opencode.json" ]]; then
+            jq '.agents = ((.agents // {}) * {"mrmap-review": {"mode": "primary"}, "mrmap-diagnosis": {"mode": "primary"}})' "$work/opencode.json" > "$work/opencode.json.cls" && mv "$work/opencode.json.cls" "$work/opencode.json"
+            export OPENCODE_CONFIG="$work/opencode.json"
+            agent_flag=(--agent "${REVIEW_AGENT:-mrmap-review}")
+          fi
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"
           timeout --kill-after=20s "${limit}m" \
             env "${gh_env[@]}" -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --log-level "$OPENCODE_LOGLEVEL" \
-              --model "$AGENT_MODEL" "$prompt" \
+              "${agent_flag[@]}" --model "$AGENT_MODEL" "$prompt" \
             > /dev/null 2>&1 || status=$?
           echo "::$marker::"
           echo "OpenCode exit code: $status"
@@ -372,7 +384,7 @@ jobs:
             echo "::stop-commands::$correction_marker"
             timeout --kill-after=20s "${limit}m" \
               env "${gh_env[@]}" -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --log-level "$OPENCODE_LOGLEVEL" \
-                --model "$AGENT_MODEL" "$(cat "$work/correction-prompt.txt")" \
+                "${agent_flag[@]}" --model "$AGENT_MODEL" "$(cat "$work/correction-prompt.txt")" \
               > /dev/null 2>&1 || status=$?
             echo "::$correction_marker::"
             echo "Correction round $attempt of $corrections: OpenCode exit code $status"

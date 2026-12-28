@@ -382,12 +382,27 @@ jobs:
             fi
             rm -f -- "$read_cms" "$read_out"
           fi
+          # Session classification: named primary agents tag session_v2.agent so
+          # builds and repairs are separable without title or model guessing
+          # (model ids are shared across kinds). Applied only when a job-local
+          # config file already exists; runners without one keep the default
+          # agent, and no permissions change with this.
+          agent_flag=()
+          if [[ -f "$work/opencode.json" ]]; then
+            jq '.agents = ((.agents // {}) * {"mrmap-build": {"mode": "primary"}, "mrmap-repair": {"mode": "primary"}})' "$work/opencode.json" > "$work/opencode.json.cls" && mv "$work/opencode.json.cls" "$work/opencode.json"
+            export OPENCODE_CONFIG="$work/opencode.json"
+            if [[ "$(jq -er '.kind' <<< "$TASK")" =~ ^(ci|conflict)$ ]]; then
+              agent_flag=(--agent mrmap-repair)
+            else
+              agent_flag=(--agent mrmap-build)
+            fi
+          fi
           # Never publish raw model output; it may contain local credentials.
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"
           timeout --kill-after=20s "${OPENCODE_TIMEOUT_MIN}m" \
             env "${gh_env[@]}" -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --log-level "$OPENCODE_LOGLEVEL" \
-              --model "$AGENT_MODEL" "$prompt" \
+              "${agent_flag[@]}" --model "$AGENT_MODEL" "$prompt" \
             > /dev/null 2>&1 || status=$?
           echo "::$marker::"
           echo "OpenCode exit code: $status"
@@ -949,11 +964,20 @@ jobs:
             fi
             rm -f -- "$read_cms" "$read_out"
           fi
+          # Session classification (see the build-phase block): this session
+          # continues a candidate after preflight diagnostics, so it is always
+          # the repair agent when a job-local config exists.
+          agent_flag=()
+          if [[ -f "$work/opencode.json" ]]; then
+            jq '.agents = ((.agents // {}) * {"mrmap-build": {"mode": "primary"}, "mrmap-repair": {"mode": "primary"}})' "$work/opencode.json" > "$work/opencode.json.cls" && mv "$work/opencode.json.cls" "$work/opencode.json"
+            export OPENCODE_CONFIG="$work/opencode.json"
+            agent_flag=(--agent mrmap-repair)
+          fi
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"
           timeout --kill-after=20s "${OPENCODE_TIMEOUT_MIN}m" \
             env "${gh_env[@]}" -u GITHUB_TOKEN -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RESULTS_URL -u ACTIONS_CACHE_URL -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_STEP_SUMMARY opencode run --standalone --auto --log-level "$OPENCODE_LOGLEVEL" \
-              --model "$AGENT_MODEL" --file "$work/prompt.txt" -- \
+              "${agent_flag[@]}" --model "$AGENT_MODEL" --file "$work/prompt.txt" -- \
               'Read the attached original task and preflight diagnostics, then repair the candidate as instructed.' \
             > /dev/null 2>&1 || status=$?
           echo "::$marker::"
