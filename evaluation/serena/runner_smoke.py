@@ -18,6 +18,8 @@ for checkout in ("0", "1"):
         (repo / "sample.ts").write_text("export function example() { return 17; }\n")
         (repo / "tsconfig.json").write_text('{"include":["*.ts","*.tsx"]}')
         subprocess.run(["git", "add", "."], cwd=repo, check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@invalid",
+                        "commit", "-q", "-m", "init"], cwd=repo, check=True)
         subprocess.run(["python3", "-I", "/opt/mrmap-runner/serena_pilot.py", tmp], cwd=repo, check=True,
                        env={**os.environ, "SERENA_CHECKOUT": checkout})
         command = json.loads((work / "opencode.json").read_text())["mcp"]["servers"]["serena"]["command"]
