@@ -70,3 +70,52 @@ class Pilot(unittest.TestCase):
                     serena = json.loads((work / "navigation-home" / "serena_config.yml").read_text())
                     self.assertEqual(project["fixed_tools"], tools)
                     self.assertEqual(serena["fixed_tools"], tools)
+
+    def test_checkout_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve()
+            repo = work / "repo"
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            (repo / "source.py").write_text("def f():\n    return 1\n")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@invalid",
+                            "commit", "-q", "-m", "init"], cwd=repo, check=True)
+            cfg = work / "opencode.json"
+            cfg.write_text('{"mcp":{"servers":{"orm-lens":{}}}}')
+            with mock.patch.dict(os.environ, {"SERENA_CHECKOUT": "1"}):
+                pilot.configure(repo, work)
+                pilot.exclude_from_publish(repo)  # idempotent excludes
+            self.assertFalse((work / "navigation-source").exists())
+            project = json.loads((repo / ".serena" / "project.yml").read_text())
+            self.assertTrue(project["read_only"])
+            self.assertEqual(project["fixed_tools"], pilot.exposed_tools())
+            command = json.loads(cfg.read_text())["mcp"]["servers"]["serena"]["command"]
+            self.assertEqual(command[command.index("--project") + 1], str(repo))
+            exclude = (repo / ".git" / "info" / "exclude").read_text()
+            self.assertEqual(exclude.count(".serena/"), 1)
+            # Nothing the pilot created may reach the publish diff.
+            self.assertEqual(subprocess.check_output(
+                ["git", "status", "--porcelain"], cwd=repo), b"")
+
+    def test_checkout_falls_back_when_serena_tracked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve()
+            repo = work / "repo"
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            (repo / "source.py").write_text("test")
+            (repo / ".serena").mkdir()
+            (repo / ".serena" / "project.yml").write_text("mine")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@invalid",
+                            "commit", "-q", "-m", "init"], cwd=repo, check=True)
+            cfg = work / "opencode.json"
+            cfg.write_text('{"mcp":{"servers":{"orm-lens":{}}}}')
+            with mock.patch.dict(os.environ, {"SERENA_CHECKOUT": "1"}):
+                pilot.configure(repo, work)
+            self.assertTrue((work / "navigation-source").exists())
+            self.assertEqual((repo / ".serena" / "project.yml").read_text(), "mine")
+            command = json.loads(cfg.read_text())["mcp"]["servers"]["serena"]["command"]
+            self.assertEqual(command[command.index("--project") + 1],
+                             str(work / "navigation-source"))
+            self.assertEqual(subprocess.check_output(
+                ["git", "status", "--porcelain"], cwd=repo), b"")
