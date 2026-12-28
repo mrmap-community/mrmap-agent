@@ -1,8 +1,10 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import serena_pilot as pilot
 
@@ -44,3 +46,27 @@ class Pilot(unittest.TestCase):
             (root / "opencode.json").write_text('{"mcp":{"servers":{"serena":{}}}}')
             with self.assertRaises(ValueError):
                 pilot.configure(root, root)
+
+    def test_extra_tools_gate(self):
+        expected = sorted(set(pilot.TOOLS_BASE) | set(pilot.EXTRA_TOOLS))
+        for enabled, tools in ((False, list(pilot.TOOLS_BASE)), (True, expected)):
+            with self.subTest(enabled=enabled):
+                with tempfile.TemporaryDirectory() as tmp:
+                    work = Path(tmp).resolve()
+                    repo = work / "repo"
+                    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+                    (repo / "source.py").write_text("test")
+                    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+                    cfg = work / "opencode.json"
+                    cfg.write_text('{"mcp":{"servers":{"orm-lens":{}}}}')
+                    env = {"SERENA_EXTRA_TOOLS": "1"} if enabled else {}
+                    with mock.patch.dict(os.environ, env, clear=False):
+                        if not enabled:
+                            os.environ.pop("SERENA_EXTRA_TOOLS", None)
+                        pilot.configure(repo, work)
+                        self.assertEqual(pilot.exposed_tools(), tools)
+                    project = json.loads(
+                        (work / "navigation-source" / ".serena" / "project.yml").read_text())
+                    serena = json.loads((work / "navigation-home" / "serena_config.yml").read_text())
+                    self.assertEqual(project["fixed_tools"], tools)
+                    self.assertEqual(serena["fixed_tools"], tools)

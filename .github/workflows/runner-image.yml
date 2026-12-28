@@ -21,10 +21,13 @@ jobs:
       - run: docker build --tag mrmap-runner:test docker/runner
       - name: Check offline Serena catalog and both language servers
         run: |
-          timeout -k 15s 4m docker run --rm --init --network none --user runner --cap-drop ALL \
-            --security-opt no-new-privileges -v "$PWD/evaluation/serena/probe.py:/probe.py:ro" \
-            -v "$PWD/evaluation/serena/runner_smoke.py:/check.py:ro" \
-            --entrypoint python3 mrmap-runner:test -I /check.py
+          for extra in 0 1; do
+            timeout -k 15s 4m docker run --rm --init --network none --user runner --cap-drop ALL \
+              -e SERENA_EXTRA_TOOLS="$extra" \
+              --security-opt no-new-privileges -v "$PWD/evaluation/serena/probe.py:/probe.py:ro" \
+              -v "$PWD/evaluation/serena/runner_smoke.py:/check.py:ro" \
+              --entrypoint python3 mrmap-runner:test -I /check.py
+          done
       - name: Provision isolated CI coordination directory
         run: |
           sudo install -d -m 0755 /var/lib/mrmap-grounded{,/state}
