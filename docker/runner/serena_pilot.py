@@ -23,6 +23,14 @@ TOOLS_BASE = sorted(("find_symbol", "find_referencing_symbols", "get_symbols_ove
 # is a filesystem regex search, and get_diagnostics_for_file returns LSP
 # diagnostics (the PR head CI just ran).
 EXTRA_TOOLS = sorted(("search_for_pattern", "get_diagnostics_for_file"))
+# Symbolic editing behind the edit canary (SERENA_EDIT_TOOLS=1, honoured in
+# checkout mode only): replace_symbol_body rewrites a whole symbol body in
+# one call — no oldString text matching, our largest measured error class —
+# and the two inserts add code around a named symbol. They require the live
+# checkout: a 0400 snapshot cannot take writes, and edits into a copy would
+# never reach the publish diff. Bulk and project-wide refactoring tools
+# (replace_in_files, rename_symbol) stay excluded.
+EDIT_TOOLS = sorted(("replace_symbol_body", "insert_before_symbol", "insert_after_symbol"))
 
 # Untracked paths Serena or the language servers may create inside a live
 # checkout. Excluded locally, never published; the preflight gate rejects
@@ -30,10 +38,13 @@ EXTRA_TOOLS = sorted(("search_for_pattern", "get_diagnostics_for_file"))
 CHECKOUT_EXCLUDES = (".serena/", ".pyright/")
 
 
-def exposed_tools():
+def exposed_tools(checkout=False):
+    tools = set(TOOLS_BASE)
     if os.environ.get("SERENA_EXTRA_TOOLS") == "1":
-        return sorted(set(TOOLS_BASE) | set(EXTRA_TOOLS))
-    return list(TOOLS_BASE)
+        tools |= set(EXTRA_TOOLS)
+    if checkout and os.environ.get("SERENA_EDIT_TOOLS") == "1":
+        tools |= set(EDIT_TOOLS)
+    return sorted(tools)
 
 
 SEED = Path("/opt/serena-seed/language_servers/static")
@@ -102,7 +113,9 @@ def snapshot(repo, root):
 
 
 def configure(repo, work):
-    tools = exposed_tools()
+    checkout = want_checkout(repo)
+    editable = checkout and os.environ.get("SERENA_EDIT_TOOLS") == "1"
+    tools = exposed_tools(checkout)
     config = work / "opencode.json"
     cfg = json.loads(config.read_text()) if config.exists() else {}
     servers = cfg.setdefault("mcp", {}).setdefault("servers", {})
@@ -110,7 +123,7 @@ def configure(repo, work):
         raise ValueError("Expected filtered MCP config")
     home = work / "navigation-home"
     home.mkdir(mode=0o700)
-    if want_checkout(repo):
+    if checkout:
         root = repo
         exclude_from_publish(repo)
         languages = source_languages(repo)
@@ -120,7 +133,8 @@ def configure(repo, work):
         languages = snapshot(repo, root)
     (root / ".serena").mkdir(exist_ok=True)
     (root / ".serena/project.yml").write_text(json.dumps(dict(
-        project_name="mrmap", language_servers=sorted(languages), read_only=True, fixed_tools=tools)))
+        project_name="mrmap", language_servers=sorted(languages),
+        read_only=not editable, fixed_tools=tools)))
     # Pyright creates its own resource directory even with a fixed executable.
     static = home / "language_servers/static"
     static.mkdir(parents=True)

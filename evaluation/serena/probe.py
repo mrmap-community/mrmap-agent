@@ -20,9 +20,11 @@ CASES = (
 )
 TOOLS = {"find_symbol", "find_referencing_symbols", "get_symbols_overview",
          "find_implementations", "find_declaration"}
-# Mirrors the pilot's canary gate so the image smoke checks both tool sets.
+# Mirrors the pilot's canary gates so the image smoke checks every tool set.
 if os.environ.get("SERENA_EXTRA_TOOLS") == "1":
     TOOLS |= {"search_for_pattern", "get_diagnostics_for_file"}
+if (os.environ.get("SERENA_CHECKOUT") == "1" and os.environ.get("SERENA_EDIT_TOOLS") == "1"):
+    TOOLS |= {"replace_symbol_body", "insert_before_symbol", "insert_after_symbol"}
 
 
 def prepare(root):
