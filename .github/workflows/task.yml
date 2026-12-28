@@ -378,6 +378,24 @@ jobs:
                 gh_env=(GH_TOKEN="$read_token")
                 read_guidance='GitHub read access: an authenticated read-only identity is active for mrmap-community/mrmap; gh and curl to api.github.com work. It cannot write; issue and pull request publication stays with the workflow, so never attempt writes. Never print, copy or persist the token.'
                 prompt="$prompt"$'\n'"$read_guidance"
+                # CI repairs burned rounds rediscovering logs through
+                # api.github.com (404/403, deleted records, lost _temp files):
+                # hand the session the failed logs as local files instead.
+                # The app read token already carries actions:read.
+                if [[ "$(jq -er '.kind' <<< "$TASK")" == ci ]]; then
+                  log_dir="$work/ci-logs"
+                  branch=$(git branch --show-current)
+                  mkdir -p "$log_dir"
+                  while read -r run_id run_name; do
+                    [[ "$run_id" =~ ^[0-9]+$ ]] || continue
+                    GH_TOKEN="$read_token" timeout 120 gh run view "$run_id" --repo mrmap-community/mrmap --log-failed 2>/dev/null \
+                      | tail -c 400000 > "$log_dir/$run_name-$run_id.log" || true
+                    [[ -s "$log_dir/$run_name-$run_id.log" ]] || rm -f -- "$log_dir/$run_name-$run_id.log"
+                  done < <([[ -n "$branch" ]] && GH_TOKEN="$read_token" timeout 60 gh run list --repo mrmap-community/mrmap --branch "$branch" --status failure --limit 2 --json databaseId,workflowName --jq '.[] | "\(.databaseId) \(.workflowName | gsub(" "; "_"))"' 2>/dev/null)
+                  if compgen -G "$log_dir/*.log" >/dev/null; then
+                    prompt="$prompt"$'\n'"Failed CI job logs are pre-downloaded to $log_dir (newest two runs, one file per run). Read those files with the read tool before touching the network; never fetch action logs from api.github.com yourself."
+                  fi
+                fi
               fi
             fi
             rm -f -- "$read_cms" "$read_out"
