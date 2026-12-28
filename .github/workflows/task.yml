@@ -222,6 +222,7 @@ jobs:
           AGENT_MODEL: ${{ (fromJSON(needs.prepare.outputs.task).kind == 'ci' || fromJSON(needs.prepare.outputs.task).kind == 'conflict') && (vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL) || (vars.AGENT_BUILD_MODEL || vars.AGENT_MODEL) }}
           OPENCODE_DISABLE_FREE_MODELS: '1'
           SERENA_RUNNERS: ${{ vars.SERENA_RUNNERS }}
+          SERENA_EXTRA_TOOLS_RUNNERS: ${{ vars.SERENA_EXTRA_TOOLS_RUNNERS }}
           GH_READ_TOKEN_RUNNERS: ${{ vars.GH_READ_TOKEN_RUNNERS }}
           READ_TOKEN_DIGEST: ${{ needs.prepare.outputs.read_token_digest }}
           AGENT_CANARY_RUNNERS: ${{ vars.AGENT_CANARY_RUNNERS }}
@@ -853,6 +854,7 @@ jobs:
           AGENT_MODEL: ${{ vars.AGENT_REPAIR_MODEL || vars.AGENT_MODEL }}
           OPENCODE_DISABLE_FREE_MODELS: '1'
           SERENA_RUNNERS: ${{ vars.SERENA_RUNNERS }}
+          SERENA_EXTRA_TOOLS_RUNNERS: ${{ vars.SERENA_EXTRA_TOOLS_RUNNERS }}
           GH_READ_TOKEN_RUNNERS: ${{ vars.GH_READ_TOKEN_RUNNERS }}
           READ_TOKEN_DIGEST: ${{ needs.prepare.outputs.read_token_digest }}
           AGENT_CANARY_RUNNERS: ${{ vars.AGENT_CANARY_RUNNERS }}
