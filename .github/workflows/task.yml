@@ -223,6 +223,7 @@ jobs:
           OPENCODE_DISABLE_FREE_MODELS: '1'
           SERENA_RUNNERS: ${{ vars.SERENA_RUNNERS }}
           SERENA_EXTRA_TOOLS_RUNNERS: ${{ vars.SERENA_EXTRA_TOOLS_RUNNERS }}
+          SERENA_CHECKOUT_RUNNERS: ${{ vars.SERENA_CHECKOUT_RUNNERS }}
           GH_READ_TOKEN_RUNNERS: ${{ vars.GH_READ_TOKEN_RUNNERS }}
           READ_TOKEN_DIGEST: ${{ needs.prepare.outputs.read_token_digest }}
           AGENT_CANARY_RUNNERS: ${{ vars.AGENT_CANARY_RUNNERS }}
@@ -324,6 +325,15 @@ jobs:
                 extra_serena=1
                 export SERENA_EXTRA_TOOLS=1
               fi
+              # Live-checkout canary: the pilot points the language servers at
+              # the real checkout (still read-only) so navigation reflects the
+              # agent's own edits. Same strict name-list shape as above.
+              serena_checkout=''
+              if [[ -n "${SERENA_CHECKOUT_RUNNERS:-}" && "$SERENA_CHECKOUT_RUNNERS" =~ $names &&
+                    ",$SERENA_CHECKOUT_RUNNERS," == *",$RUNNER_NAME,"* ]]; then
+                serena_checkout=1
+                export SERENA_CHECKOUT=1
+              fi
               python3 -I /opt/mrmap-runner/serena_pilot.py "$work"
               export OPENCODE_CONFIG="$work/opencode.json"
               # Guidance is composed so repair prompts can swap in the hard
@@ -333,14 +343,22 @@ jobs:
               serena_list='tools.serena.find_symbol, tools.serena.find_referencing_symbols, tools.serena.get_symbols_overview, tools.serena.find_implementations, tools.serena.find_declaration'
               serena_sigs='find_symbol({name_path_pattern: "ClassName.method_name", relative_path: "path/to/file.py", include_body: true}); find_referencing_symbols({name_path: "ClassName.method_name", relative_path: "path/to/file.py"}); get_symbols_overview({relative_path: "path/to/file.py"}); find_implementations({name_path: "BaseClassName", relative_path: "path/to/file.py"}); find_declaration({relative_path: "path/to/file.py", regex: "def handle_.*"})'
               serena_extra=''
+              serena_fresh='its read-only snapshot predates your edits, so verify current content in the checkout afterwards.'
+              if [[ -n "$serena_checkout" ]]; then
+                serena_fresh='it reads the live checkout, so navigation reflects your own edits; still read a file right before editing it.'
+              fi
               if [[ -n "$extra_serena" ]]; then
                 serena_count='seven'
                 serena_list="$serena_list, tools.serena.search_for_pattern, tools.serena.get_diagnostics_for_file"
                 serena_sigs="$serena_sigs; search_for_pattern({substring_pattern: \"def handle_.*\", paths_include_glob: \"backend/**/*.py\", context_lines_before: 2, context_lines_after: 2}); get_diagnostics_for_file({relative_path: \"path/to/file.py\", min_severity: 1})"
-                serena_extra=' search_for_pattern and get_diagnostics_for_file read the same pre-edit snapshot: use search_for_pattern for first-pass discovery across files (grep files you already edited yourself) and get_diagnostics_for_file with min_severity: 1 to see the type errors the CI run already saw.'
+                if [[ -n "$serena_checkout" ]]; then
+                  serena_extra=' search_for_pattern and get_diagnostics_for_file read the live checkout: use search_for_pattern for first-pass discovery across files (grep files you already edited yourself) and get_diagnostics_for_file with min_severity: 1 to see the type errors the CI run already saw.'
+                else
+                  serena_extra=' search_for_pattern and get_diagnostics_for_file read the same pre-edit snapshot: use search_for_pattern for first-pass discovery across files (grep files you already edited yourself) and get_diagnostics_for_file with min_severity: 1 to see the type errors the CI run already saw.'
+                fi
               fi
               nav_head="Semantic code navigation is available inside the execute tool with exactly these $serena_count tools and no others: $serena_list. Their required arguments: $serena_sigs. Call them directly with await, for example: const r = await tools.serena.find_symbol({name_path_pattern: \"ClassName.method_name\"}); return r;. Any other serena name does not exist and will fail. "
-              nav_tail=' Prefer serena over grep or read when locating Python and TypeScript definitions, references or implementations; its read-only snapshot predates your edits, so verify current content in the checkout afterwards.'"$serena_extra"
+              nav_tail=' Prefer serena over grep or read when locating Python and TypeScript definitions, references or implementations; '"$serena_fresh$serena_extra"
               retry_soft='If a call returns Invalid arguments, copy the missing key from the error message, add it and retry that call exactly once before falling back to grep or read.'
               retry_hard='If a call returns Invalid arguments, the argument names you used do not exist here: keep the same tool, drop the keys you invented, copy the exact key names the error lists as missing and retry that one call; only when that retry also fails may you fall back to grep or read. Keys like query, relation or symbol belong to other serena APIs and are invalid: only the '"$serena_count"' signatures above exist.'
               guidance="$nav_head$retry_soft$nav_tail"
@@ -855,6 +873,7 @@ jobs:
           OPENCODE_DISABLE_FREE_MODELS: '1'
           SERENA_RUNNERS: ${{ vars.SERENA_RUNNERS }}
           SERENA_EXTRA_TOOLS_RUNNERS: ${{ vars.SERENA_EXTRA_TOOLS_RUNNERS }}
+          SERENA_CHECKOUT_RUNNERS: ${{ vars.SERENA_CHECKOUT_RUNNERS }}
           GH_READ_TOKEN_RUNNERS: ${{ vars.GH_READ_TOKEN_RUNNERS }}
           READ_TOKEN_DIGEST: ${{ needs.prepare.outputs.read_token_digest }}
           AGENT_CANARY_RUNNERS: ${{ vars.AGENT_CANARY_RUNNERS }}
@@ -961,19 +980,36 @@ jobs:
                 extra_serena=1
                 export SERENA_EXTRA_TOOLS=1
               fi
+              # Live-checkout canary: the pilot points the language servers at
+              # the real checkout (still read-only) so navigation reflects the
+              # agent's own edits. Same strict name-list shape as above.
+              serena_checkout=''
+              if [[ -n "${SERENA_CHECKOUT_RUNNERS:-}" && "$SERENA_CHECKOUT_RUNNERS" =~ $names &&
+                    ",$SERENA_CHECKOUT_RUNNERS," == *",$RUNNER_NAME,"* ]]; then
+                serena_checkout=1
+                export SERENA_CHECKOUT=1
+              fi
               python3 -I /opt/mrmap-runner/serena_pilot.py "$work"
               export OPENCODE_CONFIG="$work/opencode.json"
               serena_count='five'
               serena_list='tools.serena.find_symbol, tools.serena.find_referencing_symbols, tools.serena.get_symbols_overview, tools.serena.find_implementations, tools.serena.find_declaration'
               serena_sigs='find_symbol({name_path_pattern: "ClassName.method_name", relative_path: "path/to/file.py", include_body: true}); find_referencing_symbols({name_path: "ClassName.method_name", relative_path: "path/to/file.py"}); get_symbols_overview({relative_path: "path/to/file.py"}); find_implementations({name_path: "BaseClassName", relative_path: "path/to/file.py"}); find_declaration({relative_path: "path/to/file.py", regex: "def handle_.*"})'
               serena_extra=''
+              serena_fresh='its read-only snapshot predates your edits, so verify current content in the checkout afterwards.'
+              if [[ -n "$serena_checkout" ]]; then
+                serena_fresh='it reads the live checkout, so navigation reflects your own edits; still read a file right before editing it.'
+              fi
               if [[ -n "$extra_serena" ]]; then
                 serena_count='seven'
                 serena_list="$serena_list, tools.serena.search_for_pattern, tools.serena.get_diagnostics_for_file"
                 serena_sigs="$serena_sigs; search_for_pattern({substring_pattern: \"def handle_.*\", paths_include_glob: \"backend/**/*.py\", context_lines_before: 2, context_lines_after: 2}); get_diagnostics_for_file({relative_path: \"path/to/file.py\", min_severity: 1})"
-                serena_extra=' search_for_pattern and get_diagnostics_for_file read the same pre-edit snapshot: use search_for_pattern for first-pass discovery across files (grep files you already edited yourself) and get_diagnostics_for_file with min_severity: 1 to see the type errors the CI run already saw.'
+                if [[ -n "$serena_checkout" ]]; then
+                  serena_extra=' search_for_pattern and get_diagnostics_for_file read the live checkout: use search_for_pattern for first-pass discovery across files (grep files you already edited yourself) and get_diagnostics_for_file with min_severity: 1 to see the type errors the CI run already saw.'
+                else
+                  serena_extra=' search_for_pattern and get_diagnostics_for_file read the same pre-edit snapshot: use search_for_pattern for first-pass discovery across files (grep files you already edited yourself) and get_diagnostics_for_file with min_severity: 1 to see the type errors the CI run already saw.'
+                fi
               fi
-              guidance='Repair mode: before reproducing or re-running any test, first locate the failing symbols with tools.serena (find_symbol, find_referencing_symbols, get_symbols_overview) instead of reading whole files. '"Semantic code navigation is available inside the execute tool with exactly these $serena_count tools and no others: $serena_list. Their required arguments: $serena_sigs. Call them directly with await, for example: const r = await tools.serena.find_symbol({name_path_pattern: \"ClassName.method_name\"}); return r;. Any other serena name does not exist and will fail. If a call returns Invalid arguments, the argument names you used do not exist here: keep the same tool, drop the keys you invented, copy the exact key names the error lists as missing and retry that one call; only when that retry also fails may you fall back to grep or read. Keys like query, relation or symbol belong to other serena APIs and are invalid: only the $serena_count signatures above exist. Prefer serena over grep or read when locating Python and TypeScript definitions, references or implementations; its read-only snapshot predates your edits, so verify current content in the checkout afterwards.$serena_extra"
+              guidance='Repair mode: before reproducing or re-running any test, first locate the failing symbols with tools.serena (find_symbol, find_referencing_symbols, get_symbols_overview) instead of reading whole files. '"Semantic code navigation is available inside the execute tool with exactly these $serena_count tools and no others: $serena_list. Their required arguments: $serena_sigs. Call them directly with await, for example: const r = await tools.serena.find_symbol({name_path_pattern: \"ClassName.method_name\"}); return r;. Any other serena name does not exist and will fail. If a call returns Invalid arguments, the argument names you used do not exist here: keep the same tool, drop the keys you invented, copy the exact key names the error lists as missing and retry that one call; only when that retry also fails may you fall back to grep or read. Keys like query, relation or symbol belong to other serena APIs and are invalid: only the $serena_count signatures above exist. Prefer serena over grep or read when locating Python and TypeScript definitions, references or implementations; $serena_fresh$serena_extra"
               # Prepend, not append: repair prompts are dominated by CI output and
               # the model reaches for the shell before it ever sees trailing advice.
               printf '%s\n\n' "$guidance" | cat - "$work/prompt.txt" > "$work/prompt.txt.nav" && mv "$work/prompt.txt.nav" "$work/prompt.txt"
