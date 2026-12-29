@@ -506,6 +506,56 @@ class PullRequestTitle(unittest.TestCase):
             self.assertTrue(data['body'].startswith('Closes #7\n'))
 
 
+class VulnerabilityPullRequestBody(unittest.TestCase):
+    def umbrella(self, **overrides):
+        return {'title': 'security: redis: patch packages',
+                'body': 'Konsolidiert 2 Einzel-Issues\n\nCloses #8\nCloses #9\n',
+                'author_association': 'MEMBER', 'user': {'login': 'maintainer'},
+                **overrides}
+
+    def ledger_api(self, path, **kwargs):
+        if '/comments?' in path:
+            return [{'author_association': 'MEMBER', 'user': {'login': 'maintainer'},
+                     'body': 'Konsolidiert in #7 — wird mit dem Merge geschlossen.'}]
+        number = int(path.split('/')[1])
+        return {'number': number, 'body': '<!-- vuln-triage:1 key=C:image:pkg -->'}
+
+    def test_verified_cve_references_are_non_closing(self):
+        with patch.object(agent, 'api', side_effect=self.ledger_api):
+            body = agent.pr_body(self.umbrella(), 7)
+        self.assertIn('Consolidated vulnerability ledger issues: #8, #9.', body)
+        self.assertIn('vuln_ledger_cleanup.py', body)
+        self.assertEqual([line for line in body.splitlines() if line.startswith('Closes ')],
+                         ['Closes #7'])
+
+    def test_ordinary_or_untrusted_issue_does_not_import_closing_keywords(self):
+        for issue in ({'title': 'fix: regular', 'body': 'Closes #9'},
+                      self.umbrella(author_association='CONTRIBUTOR')):
+            with patch.object(agent, 'api') as api:
+                self.assertNotIn('#9', agent.pr_body(issue, 7))
+                api.assert_not_called()
+
+    def test_missing_reciprocal_confirmation_is_refused(self):
+        def api(path, **kwargs):
+            if '/comments?' in path:
+                return [{'author_association': 'CONTRIBUTOR', 'user': {'login': 'other'},
+                         'body': 'Konsolidiert in #7 — forged'}]
+            return self.ledger_api(path)
+        with patch.object(agent, 'api', side_effect=api), self.assertRaises(ValueError):
+            agent.pr_body(self.umbrella(), 7)
+
+    def test_invalid_or_unrelated_reference_is_refused(self):
+        for body in ('Konsolidiert 1\nCloses #7\n',
+                     'Konsolidiert 1\nCloses other/repo#8\n',
+                     'Konsolidiert 1\nCloses #8\nCloses #9\nignored'):
+            with patch.object(agent, 'api') as api, self.assertRaises(ValueError):
+                agent.pr_body(self.umbrella(body=body), 7)
+            api.assert_not_called()
+        with patch.object(agent, 'api', return_value={'number': 8, 'body': 'unrelated'}), \
+                self.assertRaises(ValueError):
+            agent.pr_body(self.umbrella(), 7)
+
+
 class RefreshTask(unittest.TestCase):
     def setUp(self):
         self.task = {'issue': 7, 'kind': 'new', 'sha': 'a' * 40,
