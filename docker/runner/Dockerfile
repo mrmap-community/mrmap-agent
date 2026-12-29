@@ -6,7 +6,7 @@ FROM ghcr.io/actions/actions-runner:2.339.0@sha256:10b27a808cadac719f97ba54e0aad
 # Same glibc/.NET runtime base as the upstream GitHub runner. Do not copy
 # Docker CLI, buildx, Kubernetes hooks or upstream sudo/administration tools.
 FROM mcr.microsoft.com/dotnet/runtime-deps:8.0-noble
-ARG OPENCODE_VERSION=2.5.1
+ARG OPENCODE_VERSION=2.7.0
 # Match the pinned MCP versions in MrMap develop's opencode.json.
 ARG ORMLENS_VERSION=1.18.0
 ARG PLAYWRIGHT_MCP_VERSION=0.0.85

@@ -327,10 +327,10 @@ jobs:
           # Session classification: named primary agents tag session_v2.agent so
           # reviews and diagnoses are separable without title guessing (the task
           # JSON carries the kind; both kinds share one model id). Applied only
-          # when a job-local config exists; no permissions change here.
+          # when a job-local config exists; opencode_api is denied per agent.
           agent_flag=()
           if [[ -f "$work/opencode.json" ]]; then
-            jq '.agents = ((.agents // {}) * {"mrmap-review": {"mode": "primary"}, "mrmap-diagnosis": {"mode": "primary"}})' "$work/opencode.json" > "$work/opencode.json.cls" && mv "$work/opencode.json.cls" "$work/opencode.json"
+            jq '.agents = ((.agents // {}) * {"mrmap-review": {"mode": "primary", "permission": {"opencode_api": "deny"}}, "mrmap-diagnosis": {"mode": "primary", "permission": {"opencode_api": "deny"}}})' "$work/opencode.json" > "$work/opencode.json.cls" && mv "$work/opencode.json.cls" "$work/opencode.json"
             export OPENCODE_CONFIG="$work/opencode.json"
             if [[ "$(jq -er '.kind' <<< "$TASK")" == diagnosis ]]; then
               agent_flag=(--agent mrmap-diagnosis)
