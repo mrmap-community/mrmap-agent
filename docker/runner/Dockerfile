@@ -81,7 +81,7 @@ RUN export HOME=/root && git init -q /opt/serena \
  && git -C /opt/serena checkout --detach FETCH_HEAD \
  && python3 -m venv /opt/serena-build \
  && /opt/serena-build/bin/pip install --no-cache-dir uv==0.9.18 \
- && npm install --global --ignore-scripts --no-audit --no-fund pyright@1.1.403 \
+ && npm install --global --ignore-scripts --no-audit --no-fund pyright@1.1.414 \
  && cd /opt/serena \
  && HOME=/root /opt/serena-build/bin/uv sync --frozen --no-dev --python /usr/bin/python3 \
  && HOME=/root SERENA_HOME=/opt/serena-seed .venv/bin/serena download-ls-dependencies typescript \
