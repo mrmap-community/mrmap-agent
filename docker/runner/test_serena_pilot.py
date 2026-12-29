@@ -125,6 +125,38 @@ class Pilot(unittest.TestCase):
                                      set(pilot.EDIT_TOOLS) if enabled else set())
                     self.assertEqual(set(project["fixed_tools"]), expected)
 
+    def test_checkout_mode_in_shared_cache_worktree(self):
+        # The runner reuses one bare clone and checks each job out as a linked
+        # worktree; info/exclude only takes effect from the common dir.
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve()
+            cache = work / "repository.git"
+            subprocess.run(["git", "init", "-q", "--bare", str(cache)], check=True)
+            seed = work / "seed"
+            subprocess.run(["git", "init", "-q", str(seed)], check=True)
+            (seed / "source.py").write_text("def f():\n    return 1\n")
+            subprocess.run(["git", "add", "."], cwd=seed, check=True)
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@invalid",
+                            "commit", "-q", "-m", "init"], cwd=seed, check=True)
+            subprocess.run(["git", "-C", str(seed), "push", "-q", str(cache), "HEAD:master"],
+                           check=True)
+            repo = work / "repo"
+            subprocess.run(["git", "worktree", "add", "-q", "--detach", str(repo), "master"],
+                           cwd=cache, check=True)
+            self.assertTrue((repo / ".git").is_file())
+            cfg = work / "opencode.json"
+            cfg.write_text('{"mcp":{"servers":{"orm-lens":{}}}}')
+            with mock.patch.dict(os.environ, {"SERENA_CHECKOUT": "1"}):
+                pilot.configure(repo, work)
+            self.assertEqual(subprocess.check_output(
+                ["git", "status", "--porcelain"], cwd=repo), b"")
+            # git add -A (the publish step) must not see the pilot's files.
+            subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+            staged = subprocess.check_output(
+                ["git", "diff", "--cached", "--name-only"], cwd=repo).decode()
+            self.assertEqual(staged, "")
+            self.assertIn(".serena/", (cache / "info" / "exclude").read_text())
+
     def test_checkout_falls_back_when_serena_tracked(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp).resolve()

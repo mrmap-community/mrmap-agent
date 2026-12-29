@@ -16,6 +16,12 @@ for checkout, edit in (("0", "0"), ("1", "0"), ("1", "1")):
     probe = runpy.run_path("/probe.py")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
+        # Production layout: one shared bare cache, the job in a linked
+        # worktree. info/exclude must take effect from the common dir.
+        cache = work / "repository.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(cache)], check=True)
+        seed = work / "seed"
+        subprocess.run(["git", "init", "-q", str(seed)], check=True)
         repo = work / "repo"
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         (repo / "sample.py").write_text("def example():\n    return 17\n")
@@ -24,6 +30,10 @@ for checkout, edit in (("0", "0"), ("1", "0"), ("1", "1")):
         subprocess.run(["git", "add", "."], cwd=repo, check=True)
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@invalid",
                         "commit", "-q", "-m", "init"], cwd=repo, check=True)
+        subprocess.run(["git", "-C", str(repo), "push", "-q", str(cache), "HEAD:master"], check=True)
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", str(work / "wt"), "master"],
+                       cwd=cache, check=True)
+        repo = work / "wt"
         subprocess.run(["python3", "-I", "/opt/mrmap-runner/serena_pilot.py", tmp],
                        cwd=repo, check=True)
         command = json.loads((work / "opencode.json").read_text())["mcp"]["servers"]["serena"]["command"]
