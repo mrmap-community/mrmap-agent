@@ -147,11 +147,25 @@ def configure(repo, work):
     # Neutralize the built-in connection prompt: opencode injects the MCP initialize
     # instructions verbatim, and the stock text commands the model to call
     # initial_instructions, which fixed_tools deliberately does not expose.
+    # With the edit canary on, the same injection point carries the edit-tool
+    # decision rule: prompt prose in the task guidance never fired at the
+    # moment of editing (zero replace_symbol_body uses across canary sessions
+    # while edit failed on oldString mismatches), so the rule lives where the
+    # model reads the tool catalog itself.
+    connection = ('Use only the tools listed in this server\'s tool catalog. '
+                  'Other Serena tool names are unavailable here and calling them will fail.')
+    if editable:
+        connection += (' Editing rule: when your change replaces the entire body of a '
+                       'function, method or class, call replace_symbol_body instead of the '
+                       'built-in edit tool - it takes the complete new code in body and '
+                       'cannot fail with oldString mismatches. Take name_path from '
+                       'find_symbol. Use insert_before_symbol or insert_after_symbol to add '
+                       'code next to an existing symbol, and the built-in edit tool only for '
+                       'small in-place tweaks that do not span a whole symbol body.')
     templates = home / "prompt_templates"
     templates.mkdir()
     (templates / "connection_prompt.yml").write_text(json.dumps(dict(
-        prompts={"connection_prompt": "Use only the tools listed in this server's tool catalog. "
-               "Other Serena tool names are unavailable here and calling them will fail."})))
+        prompts={"connection_prompt": connection})))
     (home / "serena_config.yml").write_text(json.dumps(dict(
         language_backend="LSP", projects=[], fixed_tools=tools, agent_interface="tools",
         web_dashboard=False, gui_log_window=False, ls_specific_settings={

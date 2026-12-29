@@ -124,6 +124,13 @@ class Pilot(unittest.TestCase):
                     self.assertEqual(set(project["fixed_tools"]) & set(pilot.EDIT_TOOLS),
                                      set(pilot.EDIT_TOOLS) if enabled else set())
                     self.assertEqual(set(project["fixed_tools"]), expected)
+                    # The edit decision rule rides the connection prompt only
+                    # with the edit canary on; with it off the prompt stays the
+                    # neutralization text alone.
+                    prompt = json.loads((work / "navigation-home" / "prompt_templates" / "connection_prompt.yml").read_text())
+                    prompt = prompt["prompts"]["connection_prompt"]
+                    self.assertEqual("replace_symbol_body" in prompt, enabled)
+                    self.assertIn("Use only the tools listed", prompt)
 
     def test_checkout_mode_in_shared_cache_worktree(self):
         # The runner reuses one bare clone and checks each job out as a linked
