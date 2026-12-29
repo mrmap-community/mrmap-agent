@@ -78,8 +78,12 @@ def want_checkout(repo):
 
 
 def exclude_from_publish(repo):
+    # info/exclude is a common repository file: linked worktrees (the runner
+    # reuses one bare cache) read it from the common dir, not from their own
+    # per-worktree gitdir. Writing to the latter leaves .serena visible to
+    # git add -A and the publish diff trips the protected-path gate.
     git_dir = Path(subprocess.check_output(
-        ["git", "rev-parse", "--git-dir"], cwd=repo).decode().strip())
+        ["git", "rev-parse", "--git-common-dir"], cwd=repo).decode().strip())
     if not git_dir.is_absolute():
         git_dir = repo / git_dir
     exclude = git_dir / "info" / "exclude"
