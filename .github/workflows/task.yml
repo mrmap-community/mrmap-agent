@@ -368,11 +368,13 @@ jobs:
                 fi
               fi
               serena_edit_note=''
+              serena_edit_head=''
               if [[ -n "$serena_checkout" && -n "$serena_edit" ]]; then
                 if [[ -n "$extra_serena" ]]; then serena_count='ten'; else serena_count='eight'; fi
                 serena_list="$serena_list, tools.serena.replace_symbol_body, tools.serena.insert_before_symbol, tools.serena.insert_after_symbol"
                 serena_sigs="$serena_sigs; replace_symbol_body({name_path: \"ClassName.method_name\", relative_path: \"path/to/file.py\", body: \"def method_name(arg): return compute(arg)\"}); insert_before_symbol({name_path: \"ClassName\", relative_path: \"path/to/file.py\", body: \"def helper(): return 1\"}); insert_after_symbol({name_path: \"ClassName.method_name\", relative_path: \"path/to/file.py\", body: \"def new_method(): return 2\"})"
-                serena_edit_note=' With replace_symbol_body you rewrite the entire body of a function, method or class in one call: pass the new code in body, no oldString matching is involved, so prefer it over edit for whole-symbol rewrites. insert_before_symbol and insert_after_symbol add code around a named symbol. Read the changed region before editing it further.'
+                serena_edit_note=' Editing rule: if your change rewrites the whole body of a function, method or class, call replace_symbol_body instead of edit - it takes the complete new code in body and cannot fail with oldString mismatches, the most common edit failure here. To add code next to an existing symbol use insert_before_symbol or insert_after_symbol. Take name_path from find_symbol. Keep edit for small in-place tweaks that do not span a whole symbol body. Read the changed region before editing it further.'
+                serena_edit_head=' When fixing, rewrite whole symbol bodies with replace_symbol_body instead of edit.'
               fi
               nav_head="Semantic code navigation is available inside the execute tool with exactly these $serena_count tools and no others: $serena_list. Their required arguments: $serena_sigs. Call them directly with await, for example: const r = await tools.serena.find_symbol({name_path_pattern: \"ClassName.method_name\"}); return r;. Any other serena name does not exist and will fail. "
               nav_tail=' Prefer serena over grep or read when locating Python and TypeScript definitions, references or implementations; '"$serena_fresh$serena_extra$serena_edit_note"
@@ -383,7 +385,7 @@ jobs:
               # prompt: lead with navigation there too, or the model is deep in
               # shell loops before it ever reads the guidance.
               if [[ "$(jq -er '.kind' <<< "$TASK")" =~ ^(ci|conflict)$ ]]; then
-                prompt='Repair mode: before reproducing or re-running any test, first locate the failing or conflicting symbols with tools.serena (find_symbol, find_referencing_symbols, get_symbols_overview) instead of reading whole files. '"$nav_head$retry_hard$nav_tail"$'\n'"$prompt"
+                prompt='Repair mode: before reproducing or re-running any test, first locate the failing or conflicting symbols with tools.serena (find_symbol, find_referencing_symbols, get_symbols_overview) instead of reading whole files. '"$serena_edit_head$nav_head$retry_hard$nav_tail"$'\n'"$prompt"
               else
                 prompt="$prompt"$'\n'"$guidance"
               fi
@@ -1037,13 +1039,15 @@ jobs:
                 fi
               fi
               serena_edit_note=''
+              serena_edit_head=''
               if [[ -n "$serena_checkout" && -n "$serena_edit" ]]; then
                 if [[ -n "$extra_serena" ]]; then serena_count='ten'; else serena_count='eight'; fi
                 serena_list="$serena_list, tools.serena.replace_symbol_body, tools.serena.insert_before_symbol, tools.serena.insert_after_symbol"
                 serena_sigs="$serena_sigs; replace_symbol_body({name_path: \"ClassName.method_name\", relative_path: \"path/to/file.py\", body: \"def method_name(arg): return compute(arg)\"}); insert_before_symbol({name_path: \"ClassName\", relative_path: \"path/to/file.py\", body: \"def helper(): return 1\"}); insert_after_symbol({name_path: \"ClassName.method_name\", relative_path: \"path/to/file.py\", body: \"def new_method(): return 2\"})"
-                serena_edit_note=' With replace_symbol_body you rewrite the entire body of a function, method or class in one call: pass the new code in body, no oldString matching is involved, so prefer it over edit for whole-symbol rewrites. insert_before_symbol and insert_after_symbol add code around a named symbol. Read the changed region before editing it further.'
+                serena_edit_note=' Editing rule: if your change rewrites the whole body of a function, method or class, call replace_symbol_body instead of edit - it takes the complete new code in body and cannot fail with oldString mismatches, the most common edit failure here. To add code next to an existing symbol use insert_before_symbol or insert_after_symbol. Take name_path from find_symbol. Keep edit for small in-place tweaks that do not span a whole symbol body. Read the changed region before editing it further.'
+                serena_edit_head=' When fixing, rewrite whole symbol bodies with replace_symbol_body instead of edit.'
               fi
-              guidance='Repair mode: before reproducing or re-running any test, first locate the failing symbols with tools.serena (find_symbol, find_referencing_symbols, get_symbols_overview) instead of reading whole files. '"Semantic code navigation is available inside the execute tool with exactly these $serena_count tools and no others: $serena_list. Their required arguments: $serena_sigs. Call them directly with await, for example: const r = await tools.serena.find_symbol({name_path_pattern: \"ClassName.method_name\"}); return r;. Any other serena name does not exist and will fail. If a call returns Invalid arguments, the argument names you used do not exist here: keep the same tool, drop the keys you invented, copy the exact key names the error lists as missing and retry that one call; only when that retry also fails may you fall back to grep or read. Keys like query, relation or symbol belong to other serena APIs and are invalid: only the $serena_count signatures above exist. Prefer serena over grep or read when locating Python and TypeScript definitions, references or implementations; $serena_fresh$serena_extra$serena_edit_note"
+              guidance='Repair mode: before reproducing or re-running any test, first locate the failing symbols with tools.serena (find_symbol, find_referencing_symbols, get_symbols_overview) instead of reading whole files. '"$serena_edit_head""Semantic code navigation is available inside the execute tool with exactly these $serena_count tools and no others: $serena_list. Their required arguments: $serena_sigs. Call them directly with await, for example: const r = await tools.serena.find_symbol({name_path_pattern: \"ClassName.method_name\"}); return r;. Any other serena name does not exist and will fail. If a call returns Invalid arguments, the argument names you used do not exist here: keep the same tool, drop the keys you invented, copy the exact key names the error lists as missing and retry that one call; only when that retry also fails may you fall back to grep or read. Keys like query, relation or symbol belong to other serena APIs and are invalid: only the $serena_count signatures above exist. Prefer serena over grep or read when locating Python and TypeScript definitions, references or implementations; $serena_fresh$serena_extra$serena_edit_note"
               # Prepend, not append: repair prompts are dominated by CI output and
               # the model reaches for the shell before it ever sees trailing advice.
               printf '%s\n\n' "$guidance" | cat - "$work/prompt.txt" > "$work/prompt.txt.nav" && mv "$work/prompt.txt.nav" "$work/prompt.txt"
