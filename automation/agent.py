@@ -1220,6 +1220,47 @@ def scan_for_publication(patch, base_sha):
             raise
 
 
+def pr_body(issue, number):
+    """Describe verified CVE consolidation without closing the scan ledger early."""
+    body = (f'Closes #{number}\n\nAutomated implementation using OpenCode. '
+            'Full tests run in GitHub CI. Human review and merge required.')
+    raw = issue.get('body') or ''
+    if not (issue.get('title', '').startswith('security: ')
+            and raw.startswith('Konsolidiert ')
+            and issue.get('author_association') in ('OWNER', 'MEMBER')):
+        return body
+    # Only the maintainer's explicit trailing reference list is considered.
+    # Issue text is untrusted: never copy prose or arbitrary closing keywords.
+    match = re.search(r'(?:^|\n)((?:Closes #[1-9][0-9]{0,9}\n?)+)\Z', raw.rstrip() + '\n')
+    if not match:
+        raise ValueError('Missing canonical vulnerability consolidation references')
+    refs = list(dict.fromkeys(int(n) for n in re.findall(r'Closes #(\d+)', match[1])))
+    if not 1 <= len(refs) <= 9 or number in refs:
+        raise ValueError('Invalid vulnerability consolidation reference count or self-reference')
+    author = (issue.get('user') or {}).get('login')
+    if not author:
+        raise ValueError('Missing vulnerability consolidation author')
+    for ref in refs:
+        child = api(f'issues/{ref}', missing=True)
+        if (not child or child.get('number') != ref or 'pull_request' in child
+                or '<!-- vuln-triage:1 key=C:' not in (child.get('body') or '')):
+            raise ValueError('Unverified derivative vulnerability ledger reference')
+        comments = api(f'issues/{ref}/comments?per_page=100', pages=True)
+        if not any((c.get('user') or {}).get('login') == author
+                   and c.get('author_association') in ('OWNER', 'MEMBER')
+                   and (c.get('body') or '').startswith(f'Konsolidiert in #{number} —')
+                   for c in comments):
+            raise ValueError('Missing maintainer confirmation of vulnerability consolidation')
+    # A merged implementation is not proof of a fixed published image. Keep the
+    # CVE issues linked, but leave their state to the evidence-gated ledger cleanup.
+    return (body + '\n\nConsolidated vulnerability ledger issues: '
+            + ', '.join(f'#{ref}' for ref in refs)
+            + '.\n\nThe implementation umbrella closes on merge. Individual vulnerability '
+            'ledger issues remain open until evidence-gated cleanup confirms their findings '
+            'are fixed or moved; see `scripts/vuln_ledger_cleanup.py` in mrmap. A merge alone '
+            'does not establish that the published image is fixed.')
+
+
 def publish():
     task = json.loads(os.environ['TASK'])
     n = task['issue']
@@ -1247,6 +1288,7 @@ def publish():
             return
         try:
             title = pr_title(issue)
+            description = pr_body(issue, n)
         except ValueError as exc:
             pause(n, str(exc))
             return
@@ -1319,7 +1361,7 @@ def publish():
     if task['kind'] == 'new':
         pr = api('pulls', {'title': title, 'head': task['branch'],
                            'base': task['base'], 'draft': False,
-                           'body': f'Closes #{n}\n\nAutomated implementation using OpenCode. Full tests run in GitHub CI. Human review and merge required.'})
+                           'body': description})
         print('Created PR:', pr['html_url'])
     elif task['kind'] == 'conflict':
         print(f'Resolved merge conflicts on PR #{task["pr"]}; pending reviews remain unhandled.')
