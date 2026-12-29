@@ -48,7 +48,7 @@ RUN test "$(dpkg --print-architecture)" = amd64 \
 RUN test "$(dpkg --print-architecture)" = amd64 \
  && curl --fail --silent --show-error --location --retry 3 https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_amd64.tar.gz -o /tmp/gh.tar.gz \
  && echo '09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e  /tmp/gh.tar.gz' | sha256sum -c - \
- && tar -xzf /tmp/gh.tar.gz --strip-components=1 -C /usr/local/bin gh_2.108.0_linux_amd64/bin/gh \
+ && tar -xzf /tmp/gh.tar.gz --strip-components=2 -C /usr/local/bin gh_2.108.0_linux_amd64/bin/gh \
  && rm /tmp/gh.tar.gz \
  && gh --version | head -1 | grep -F "2.108.0"
 # Static ORM analysis and browser MCP use the same paths/versions as MrMap.
