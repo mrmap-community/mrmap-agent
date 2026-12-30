@@ -39,8 +39,9 @@ jobs:
           set -euo pipefail
           size=$(docker image inspect mrmap-runner:test --format '{{.Size}}')
           echo "Runner image size (local, uncompressed): $size bytes" >> "$GITHUB_STEP_SUMMARY"
-          docker run --rm -v /var/lib/mrmap-grounded:/var/lib/mrmap-grounded:ro --user runner --entrypoint /bin/bash mrmap-runner:test -ec '
-            test "$(opencode --version)" = "2.5.1" || test "$(opencode --version)" = "opencode v2.5.1"
+          expected="$(awk -F= '/^ARG OPENCODE_VERSION=/{print $2}' docker/runner/Dockerfile)"
+          docker run --rm -v /var/lib/mrmap-grounded:/var/lib/mrmap-grounded:ro --user runner -e EXPECTED="$expected" --entrypoint /bin/bash mrmap-runner:test -ec '
+            test "$(opencode --version)" = "$EXPECTED" || test "$(opencode --version)" = "opencode v$EXPECTED"
             /home/runner/bin/Runner.Listener --version
             /home/runner/config.sh --help >/dev/null
             if command -v docker || command -v sudo; then exit 1; fi
