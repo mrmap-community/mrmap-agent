@@ -56,6 +56,7 @@ jobs:
               command -v "$tool"
             done
             k6 version | grep -F "v2.4.0"
+            gh --version | head -1 | grep -F "2.108.0"
             printf "export default function () {}\n" > /tmp/k6-smoke.js
             k6 inspect /tmp/k6-smoke.js
             k6 run --vus 1 --iterations 1 /tmp/k6-smoke.js

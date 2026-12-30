@@ -27,7 +27,7 @@ COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -sf /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
  && apt-get update \
- && apt-get install -y --no-install-recommends bash passwd python3 python3-pip python3-venv python3-yaml python3-lxml openssl git gh jq curl ripgrep ca-certificates libatomic1 unzip tar gzip xz-utils \
+ && apt-get install -y --no-install-recommends bash passwd python3 python3-pip python3-venv python3-yaml python3-lxml openssl git jq curl ripgrep ca-certificates libatomic1 unzip tar gzip xz-utils \
       gettext patch diffutils file findutils procps make shellcheck \
  && rm -rf /var/lib/apt/lists/* \
  && npm install --global "@opencode/cli@${OPENCODE_VERSION}" \
@@ -45,6 +45,15 @@ RUN test "$(dpkg --print-architecture)" = amd64 \
  && tar -xzf /tmp/k6.tar.gz -C /usr/local/bin --strip-components=1 k6-v2.4.0-linux-amd64/k6 \
  && rm /tmp/k6.tar.gz \
  && k6 version
+# Stable gh CLI, pinned release and upstream checksum (amd64 fleet), same
+# pattern as k6: the Ubuntu snapshot ships gh 2.45 (2025) while the agent
+# drives PRs and the API with it and upstream is at 2.108.
+RUN test "$(dpkg --print-architecture)" = amd64 \
+ && curl --fail --silent --show-error --location --retry 3 https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_amd64.tar.gz -o /tmp/gh.tar.gz \
+ && echo '09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e  /tmp/gh.tar.gz' | sha256sum -c - \
+ && tar -xzf /tmp/gh.tar.gz --strip-components=2 -C /usr/local/bin gh_2.108.0_linux_amd64/bin/gh \
+ && rm /tmp/gh.tar.gz \
+ && gh --version | head -1 | grep -F "2.108.0"
 # Static ORM analysis and browser MCP use the same paths/versions as MrMap.
 # Browser binaries live in shared immutable image layers, not a per-runner cache.
 RUN python3 -m venv /home/runner/.venvs/orm-lens \
