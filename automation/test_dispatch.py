@@ -69,6 +69,50 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(agent.storm_failures(history, 670, 15, now), 1)
         self.assertEqual(agent.storm_failures(history, 1281, 360, now), 0)
 
+    def test_storm_breaker_ignores_prework_aborts(self):
+        # A refresh-guard abort during a dependency merge burst is an
+        # infrastructure failure of the attempt: it must not burn the storm
+        # breaker. A model-stage death still counts against the limit.
+        from datetime import datetime, timedelta, timezone
+        agent._JOB_CACHE.clear()
+        self.addCleanup(agent._JOB_CACHE.clear)
+        now = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+        stamp = (now - timedelta(minutes=10)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        aborted = [{**run(TASK, n, 'completed'), 'conclusion': 'failure', 'created_at': stamp}
+                   for n in range(1, 5)]
+        model = {**run(TASK, 9, 'completed'), 'conclusion': 'failure', 'created_at': stamp}
+        jobs = {r['id']: [{'name': 'task / refresh', 'status': 'completed',
+                           'conclusion': 'failure', 'steps': []}] for r in aborted}
+        jobs[model['id']] = [{'name': 'task / work', 'status': 'completed',
+                              'conclusion': 'failure', 'steps': []}]
+        with patch.object(agent, 'worker_jobs', side_effect=lambda rid: jobs.get(rid)):
+            self.assertEqual(agent.storm_failures(aborted + [model], 670, 360, now), 1)
+            self.assertEqual(agent.recent_prework_aborts(aborted + [model], 670, now), 4)
+            # Unavailable evidence never excuses a failure (fail closed).
+            with patch.object(agent, 'worker_jobs', return_value=None):
+                self.assertEqual(agent.storm_failures(aborted, 670, 360, now), 4)
+
+    def test_conflict_task_falls_behind_ci_after_repeated_base_move_aborts(self):
+        # A conflict task the refresh guard aborted CONFLICT_ABORT_LIMIT times
+        # has proven only that develop keeps moving; it must not starve ci
+        # repairs behind priority 0. Without abort evidence it keeps the lead.
+        agent._JOB_CACHE.clear()
+        self.addCleanup(agent._JOB_CACHE.clear)
+        conflict = dict(TASK, kind='conflict')
+        repair = dict(OTHER, kind='ci')
+        from datetime import datetime, timedelta, timezone
+        stamp = (datetime.now(timezone.utc) - timedelta(minutes=10)).strftime('%Y-%m-%dT%H:%M:%SZ')
+        aborts = [{**run(conflict, n, 'completed'), 'conclusion': 'failure', 'created_at': stamp}
+                  for n in range(1, agent.CONFLICT_ABORT_LIMIT + 1)]
+        jobs = {r['id']: [{'name': 'task / refresh', 'status': 'completed',
+                           'conclusion': 'failure', 'steps': []}] for r in aborts}
+        with patch('agent.REVIEWERS', {'maintainer'}), \
+                patch('agent.api', return_value=[{'number': 670}, {'number': 742}]), \
+                patch('agent.candidate', side_effect=lambda n: {670: conflict, 742: repair}[n]), \
+                patch.object(agent, 'worker_jobs', side_effect=lambda rid: jobs.get(rid)):
+            self.assertEqual(agent.eligible_tasks('', history=aborts), [repair, conflict])
+            self.assertEqual(agent.eligible_tasks('', history=[]), [conflict, repair])
+
     def test_exact_fingerprint_is_stable_and_changes_with_authorization(self):
         self.assertEqual(agent.candidate_key(TASK),
                          agent.candidate_key(dict(reversed(list(TASK.items())))))

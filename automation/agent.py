@@ -36,6 +36,15 @@ if STORM_LIMIT < 0:
     raise ValueError('AGENT_STORM_LIMIT must not be negative')
 if STORM_WINDOW_MIN < 1:
     raise ValueError('AGENT_STORM_WINDOW_MIN must be positive')
+# A conflict task whose base keeps moving is aborted by the refresh guard
+# before the model ever runs. That is an infrastructure abort, not model
+# behaviour: it neither burns the storm breaker (see storm_failures) nor may
+# it hold priority 0 forever. After this many recent base-move aborts the
+# conflict task falls behind ci repairs so a Renovate merge burst cannot
+# starve the repair queue (see the priority sort in eligible_tasks).
+CONFLICT_ABORT_LIMIT = int(os.getenv('AGENT_CONFLICT_ABORT_LIMIT') or '3')
+if CONFLICT_ABORT_LIMIT < 1:
+    raise ValueError('AGENT_CONFLICT_ABORT_LIMIT must be positive')
 # #70: bounded automatic recovery for transient infrastructure, API and
 # model failures. An unchanged candidate may be re-dispatched at most this
 # many times in a row, with a per-streak backoff in minutes.
@@ -598,7 +607,20 @@ def eligible_tasks(requested, excluded=(), attempted=(), *, history=()):
             if requested:
                 raise
     priority = {'conflict': 0, 'review': 1, 'ci': 2, 'new': 3}
-    tasks.sort(key=lambda t: priority[t['kind']])
+
+    def rank(task):
+        # A conflict task aborted at the refresh guard repeatedly has proven
+        # only that develop keeps moving, not that it owns the front of the
+        # queue. Past the limit it falls behind ci repairs so a dependency
+        # merge burst cannot starve the repair queue; it still outranks
+        # brand-new work, which is never blocked by a red PR.
+        if (task['kind'] == 'conflict'
+                and recent_prework_aborts(history, task['issue']) >= CONFLICT_ABORT_LIMIT):
+            print(f"MrMap-Conflict-Fairness {json.dumps({'issue': task['issue'], 'aborts': CONFLICT_ABORT_LIMIT}, separators=(',', ':'))}",
+                  flush=True)
+            return priority['ci'] + 0.5
+        return priority[task['kind']]
+    tasks.sort(key=rank)
     return tasks
 
 
@@ -631,12 +653,35 @@ def worker_identity(run):
     return (int(match[1]), match[2], int(match[3])) if match else None
 
 
+def is_prework_abort(run, jobs=None):
+    """True when a completed failed run died before any model stage ran.
+
+    prepare and refresh are pure infrastructure: the refresh guard in
+    particular drops a conflict task whenever the base moves, which is
+    routine under a dependency merge burst. Such an abort says nothing about
+    the candidate or the model, so it must not burn the storm breaker nor
+    hold build priority. Unavailable job evidence never reads as an abort
+    (fail closed), so a real failure is never silently excused.
+    """
+    if run.get('status') != 'completed' or run.get('conclusion') not in ('failure', 'timed_out'):
+        return False
+    if jobs is None:
+        jobs = worker_jobs(run['id'])
+    if jobs is None:
+        return False
+    failed = [job for job in jobs
+              if job.get('status') == 'completed' and job.get('conclusion') not in SUCCESSFUL]
+    return bool(failed) and all(job_stage(job) in PREWORK_STAGES for job in failed)
+
+
 def storm_failures(history, issue, window_minutes, now=None):
     """Completed failed worker attempts for one issue inside the storm window.
 
     Only the worker's own deterministic run identities count; cancellations are
-    excluded because they are operator actions, not model behaviour. Missing or
-    malformed timestamps are ignored rather than trusted.
+    excluded because they are operator actions, not model behaviour. Pre-work
+    aborts (prepare/refresh) are excluded too: they are infrastructure aborts
+    of the attempt, not evidence about the candidate. Missing or malformed
+    timestamps are ignored rather than trusted.
     """
     reference = now or datetime.now(timezone.utc)
     count = 0
@@ -651,7 +696,29 @@ def storm_failures(history, issue, window_minutes, now=None):
         except ValueError:
             continue
         if reference - stamp.replace(tzinfo=timezone.utc) <= timedelta(minutes=window_minutes):
+            if is_prework_abort(run):
+                continue
             count += 1
+    return count
+
+
+def recent_prework_aborts(history, issue, now=None):
+    """Recent pre-work aborts for one issue, used to demote a stuck conflict task."""
+    reference = now or datetime.now(timezone.utc)
+    count = 0
+    for run in history:
+        identity = worker_identity(run)
+        if not identity or identity[0] != issue:
+            continue
+        if run.get('status') != 'completed' or run.get('conclusion') not in ('failure', 'timed_out'):
+            continue
+        try:
+            stamp = datetime.strptime(run.get('created_at', ''), '%Y-%m-%dT%H:%M:%SZ')
+        except ValueError:
+            continue
+        if reference - stamp.replace(tzinfo=timezone.utc) <= timedelta(minutes=STORM_WINDOW_MIN):
+            if is_prework_abort(run):
+                count += 1
     return count
 
 
@@ -661,6 +728,9 @@ def storm_failures(history, issue, window_minutes, now=None):
 # current attempt, not the candidate, and die transiently within bounds. A
 # recheck that fails at job level describes the repaired candidate itself.
 TRANSIENT_STAGES = {'prepare', 'refresh', 'preflight', 'publish', 'recovery'}
+# The subset that runs before the model touches the candidate: a failure here
+# is an abort of the attempt, never evidence about the code.
+PREWORK_STAGES = frozenset({'prepare', 'refresh'})
 MODEL_STAGES = {'work', 'repair'}
 DETERMINISTIC_STAGES = {'recheck'}
 SUCCESSFUL = ('success', 'skipped', 'neutral')

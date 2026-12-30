@@ -1,15 +1,18 @@
 # syntax=docker/dockerfile:1
 # Donor stages only: neither Debian nor the full GitHub runner image is shipped.
 FROM node:24.24.0-bookworm-slim AS node
-FROM ghcr.io/actions/actions-runner:2.339.0@sha256:10b27a808cadac719f97ba54e0aad3f97de2809fae33a9d7c0e7173147952359 AS github-runner
+FROM ghcr.io/actions/actions-runner:2.339.1@sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f AS github-runner
 
 # Same glibc/.NET runtime base as the upstream GitHub runner. Do not copy
 # Docker CLI, buildx, Kubernetes hooks or upstream sudo/administration tools.
-FROM mcr.microsoft.com/dotnet/runtime-deps:8.0-noble
-ARG OPENCODE_VERSION=2.5.1
-# Match the pinned MCP versions in MrMap develop's opencode.json.
-ARG ORMLENS_VERSION=1.18.0
-ARG PLAYWRIGHT_MCP_VERSION=0.0.85
+# Digest-pinned for reproducible rebuilds; bump deliberately together with
+# the apt snapshot refresh, never implicitly.
+FROM mcr.microsoft.com/dotnet/runtime-deps:8.0.34-noble@sha256:7745316518f2abec3e133889558c2e8d4b616d3ca138db4c5b8c0914a0af3919
+ARG OPENCODE_VERSION=2.7.0
+# Match the pinned MCP versions in MrMap develop's opencode.json: bump
+# both sides together (develop's scripts/mcp-setup.sh installs the same).
+ARG ORMLENS_VERSION=1.19.0
+ARG PLAYWRIGHT_MCP_VERSION=0.0.88
 ENV DEBIAN_FRONTEND=noninteractive \
     HOME=/home/runner \
     ImageOS=ubuntu24 \
@@ -89,7 +92,7 @@ RUN export HOME=/root && git init -q /opt/serena \
  && git -C /opt/serena fetch --depth=1 --no-tags https://github.com/oraios/serena.git 5e4f5cd173c7ff3eed37ee3f1de6c266b937c5dc \
  && git -C /opt/serena checkout --detach FETCH_HEAD \
  && python3 -m venv /opt/serena-build \
- && /opt/serena-build/bin/pip install --no-cache-dir uv==0.9.18 \
+ && /opt/serena-build/bin/pip install --no-cache-dir uv==0.14.0 \
  && npm install --global --ignore-scripts --no-audit --no-fund pyright@1.1.403 \
  && cd /opt/serena \
  && HOME=/root /opt/serena-build/bin/uv sync --frozen --no-dev --python /usr/bin/python3 \
