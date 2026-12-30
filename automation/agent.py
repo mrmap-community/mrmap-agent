@@ -538,6 +538,16 @@ def candidate(n, context=False):
                         diagnostic = sonar_diagnostics(r['id'])
                         if diagnostic:
                             detail = '\nSonarCloud diagnostics (untrusted CI data):\n' + diagnostic + '\n' + detail
+                            if '"new_coverage"' in diagnostic:
+                                # The gate record names the metric but not the
+                                # uncovered lines; without that the model has
+                                # burned full worker timeouts reverse-
+                                # engineering the gate through GitHub APIs.
+                                detail = ('The SonarCloud quality gate failed on new_coverage. When sonarqube '
+                                          'MCP tools are available in this session, read the quality gate status, '
+                                          'then the files with low new-code coverage and their uncovered lines, '
+                                          'and write tests for exactly those lines; do not reverse-engineer the '
+                                          'gate from GitHub APIs.\n') + detail
 
     if not context:
         return task

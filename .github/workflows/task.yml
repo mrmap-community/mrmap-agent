@@ -225,6 +225,7 @@ jobs:
           SERENA_EXTRA_TOOLS_RUNNERS: ${{ vars.SERENA_EXTRA_TOOLS_RUNNERS }}
           SERENA_CHECKOUT_RUNNERS: ${{ vars.SERENA_CHECKOUT_RUNNERS }}
           SERENA_EDIT_RUNNERS: ${{ vars.SERENA_EDIT_RUNNERS }}
+          SONAR_RUNNERS: ${{ vars.SONAR_RUNNERS }}
           GH_READ_TOKEN_RUNNERS: ${{ vars.GH_READ_TOKEN_RUNNERS }}
           READ_TOKEN_DIGEST: ${{ needs.prepare.outputs.read_token_digest }}
           AGENT_CANARY_RUNNERS: ${{ vars.AGENT_CANARY_RUNNERS }}
@@ -303,7 +304,7 @@ jobs:
             test ! -w /etc/opencode
             test ! -r /run/secrets/registrar_key
             test ! -S /var/run/docker.sock
-            jq -e 'any(.permissions[]?; .action == "mui-mcp_generateReactCode" and .resource == "*" and .effect == "deny") and ([.policies[]? | select(.action == "mcp.use" and .effect == "deny") | .resource] | contains(["github", "postgres", "sonarqube"])) and any(.policies[]?; .action == "tool.use" and .resource == "mui-mcp_generateReactCode:*" and .effect == "deny") and any(.permissions[]?; .action == "opencode_api" and .resource == "*" and .effect == "deny")' /etc/opencode/opencode.json >/dev/null
+            jq -e 'any(.permissions[]?; .action == "mui-mcp_generateReactCode" and .resource == "*" and .effect == "deny") and ([.policies[]? | select(.action == "mcp.use" and .effect == "deny") | .resource] | contains(["github", "postgres"])) and any(.policies[]?; .action == "tool.use" and .resource == "mui-mcp_generateReactCode:*" and .effect == "deny") and any(.permissions[]?; .action == "opencode_api" and .resource == "*" and .effect == "deny")' /etc/opencode/opencode.json >/dev/null
           fi
           # Allow only the two non-documentation project MCPs; Grounded Docs is host-managed.
           if [[ -f opencode.json ]]; then
@@ -471,6 +472,20 @@ jobs:
               agent_flag=(--agent mrmap-repair)
             else
               agent_flag=(--agent mrmap-build)
+            fi
+          fi
+          # SonarQube read-only MCP: host-managed like the Serena pilot and
+          # gated per runner. The token rides in on the read-only policy
+          # mount; without a readable token file the server stays off. The
+          # system policy no longer denies sonarqube (system policies outrank
+          # job config, so a deny here could never be lifted); the gates that
+          # keep this honest are the strict name list, the token file and the
+          # repo-config allowlist above.
+          if [[ -f "$work/opencode.json" && -n "${SONAR_RUNNERS:-}" && -r /etc/opencode/sonar-token ]]; then
+            sonar_names='^mrmap-runner-docker-[0-9a-f]{12}(,mrmap-runner-docker-[0-9a-f]{12})*$'
+            if [[ "$SONAR_RUNNERS" =~ $sonar_names && ",$SONAR_RUNNERS," == *",$RUNNER_NAME,"* ]]; then
+              jq '.mcp.servers.sonarqube = {"type": "remote", "url": "https://api.sonarcloud.io/mcp", "oauth": false, "headers": {"Authorization": "Bearer {file:/etc/opencode/sonar-token}", "SONARQUBE_READ_ONLY": "true"}}' "$work/opencode.json" > "$work/opencode.json.sonar" && mv "$work/opencode.json.sonar" "$work/opencode.json"
+              echo "SonarQube read-only MCP enabled for $RUNNER_NAME"
             fi
           fi
           # Never publish raw model output; it may contain local credentials.
@@ -895,6 +910,7 @@ jobs:
           SERENA_EXTRA_TOOLS_RUNNERS: ${{ vars.SERENA_EXTRA_TOOLS_RUNNERS }}
           SERENA_CHECKOUT_RUNNERS: ${{ vars.SERENA_CHECKOUT_RUNNERS }}
           SERENA_EDIT_RUNNERS: ${{ vars.SERENA_EDIT_RUNNERS }}
+          SONAR_RUNNERS: ${{ vars.SONAR_RUNNERS }}
           GH_READ_TOKEN_RUNNERS: ${{ vars.GH_READ_TOKEN_RUNNERS }}
           READ_TOKEN_DIGEST: ${{ needs.prepare.outputs.read_token_digest }}
           AGENT_CANARY_RUNNERS: ${{ vars.AGENT_CANARY_RUNNERS }}
@@ -980,7 +996,7 @@ jobs:
             test ! -w /etc/opencode
             test ! -r /run/secrets/registrar_key
             test ! -S /var/run/docker.sock
-            jq -e 'any(.permissions[]?; .action == "mui-mcp_generateReactCode" and .resource == "*" and .effect == "deny") and ([.policies[]? | select(.action == "mcp.use" and .effect == "deny") | .resource] | contains(["github", "postgres", "sonarqube"])) and any(.policies[]?; .action == "tool.use" and .resource == "mui-mcp_generateReactCode:*" and .effect == "deny") and any(.permissions[]?; .action == "opencode_api" and .resource == "*" and .effect == "deny")' /etc/opencode/opencode.json >/dev/null
+            jq -e 'any(.permissions[]?; .action == "mui-mcp_generateReactCode" and .resource == "*" and .effect == "deny") and ([.policies[]? | select(.action == "mcp.use" and .effect == "deny") | .resource] | contains(["github", "postgres"])) and any(.policies[]?; .action == "tool.use" and .resource == "mui-mcp_generateReactCode:*" and .effect == "deny") and any(.permissions[]?; .action == "opencode_api" and .resource == "*" and .effect == "deny")' /etc/opencode/opencode.json >/dev/null
           fi
           # Allow only the two non-documentation project MCPs; Grounded Docs is host-managed.
           if [[ -f opencode.json ]]; then
@@ -1103,6 +1119,16 @@ jobs:
             jq '.agents = ((.agents // {}) * {"mrmap-build": {"mode": "primary", "permission": {"opencode_api": "deny"}}, "mrmap-repair": {"mode": "primary", "permission": {"opencode_api": "deny"}}})' "$work/opencode.json" > "$work/opencode.json.cls" && mv "$work/opencode.json.cls" "$work/opencode.json"
             export OPENCODE_CONFIG="$work/opencode.json"
             agent_flag=(--agent mrmap-repair)
+          fi
+          # SonarQube read-only MCP for repairs: same gate as in the work job
+          # (strict runner list + readable token file); see the work job for
+          # the full rationale.
+          if [[ -f "$work/opencode.json" && -n "${SONAR_RUNNERS:-}" && -r /etc/opencode/sonar-token ]]; then
+            sonar_names='^mrmap-runner-docker-[0-9a-f]{12}(,mrmap-runner-docker-[0-9a-f]{12})*$'
+            if [[ "$SONAR_RUNNERS" =~ $sonar_names && ",$SONAR_RUNNERS," == *",$RUNNER_NAME,"* ]]; then
+              jq '.mcp.servers.sonarqube = {"type": "remote", "url": "https://api.sonarcloud.io/mcp", "oauth": false, "headers": {"Authorization": "Bearer {file:/etc/opencode/sonar-token}", "SONARQUBE_READ_ONLY": "true"}}' "$work/opencode.json" > "$work/opencode.json.sonar" && mv "$work/opencode.json.sonar" "$work/opencode.json"
+              echo "SonarQube read-only MCP enabled for $RUNNER_NAME"
+            fi
           fi
           marker=$(cat /proc/sys/kernel/random/uuid)
           echo "::stop-commands::$marker"

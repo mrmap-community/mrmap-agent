@@ -84,7 +84,7 @@ class Smoke(unittest.TestCase):
             return MagicMock(returncode=0, stdout="\n".join(snapshots).encode())
 
         policy = [{"action": "mcp.use", "resource": name, "effect": "deny"}
-                  for name in ("github", "postgres", "sonarqube", "context7", "mui-mcp")]
+                  for name in ("github", "postgres", "context7", "mui-mcp")]
         files = [json.dumps({"mcp": {"servers": {"orm-lens": {}, "playwright": {}}}}),
                  json.dumps({"mcp": {"servers": {"grounded_docs": {}}}, "policies": policy}), "{}"]
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {

@@ -242,7 +242,7 @@ def catalog():
         return 14
     denied = {rule["resource"] for rule in system["policies"]
               if rule["action"] == "mcp.use" and rule["effect"] == "deny"}
-    if not {"github", "postgres", "sonarqube", "context7", "mui-mcp"} <= denied:
+    if not {"github", "postgres", "context7", "mui-mcp"} <= denied:
         return 14
     provider, model = os.environ["AGENT_MODEL"].split("/", 1)
     if provider != "local" or not model:

@@ -24,11 +24,6 @@
       "effect": "deny"
     },
     {
-      "action": "mcp.use",
-      "resource": "sonarqube",
-      "effect": "deny"
-    },
-    {
       "action": "tool.use",
       "resource": "mui-mcp_generateReactCode:*",
       "effect": "deny"
