@@ -190,6 +190,33 @@ class TaskSelection(unittest.TestCase):
         self.runs[0]['status'] = 'in_progress'
         self.assertIsNone(self.candidate(ci=True))
 
+    def _ci_prompt_with_diagnostic(self, diagnostic):
+        from types import SimpleNamespace
+        self.ci_failure()
+        with patch.object(agent, 'api', side_effect=self.api), patch.object(agent, 'BASE', 'develop'), \
+                patch.object(agent, 'REVIEWERS', {'reviewer'}), patch.object(agent, 'CI', True), \
+                patch.object(agent, 'sonar_diagnostics', return_value=diagnostic), \
+                patch.object(agent.subprocess, 'run', return_value=SimpleNamespace(returncode=1, stdout='')):
+            task, prompt = agent.candidate(7, context=True)
+        self.assertEqual(task['kind'], 'ci')
+        return prompt
+
+    def test_coverage_gate_failure_routes_to_sonar_tools(self):
+        gate = ('{"kind": "gate", "status": "ERROR", "conditions": [{"metricKey": "new_coverage",'
+                ' "status": "ERROR", "actualValue": "40.0", "errorThreshold": "80"}]}')
+        prompt = self._ci_prompt_with_diagnostic(gate)
+        self.assertIn('sonarqube', prompt)
+        self.assertIn('do not reverse-engineer', prompt)
+
+    def test_non_coverage_diagnostic_stays_unrouted(self):
+        # A rule-violation gate record must not claim the coverage drill-down
+        # hint: the model would chase uncovered lines that are not the blocker.
+        gate = ('{"kind": "gate", "status": "ERROR", "conditions": [{"metricKey": "new_violations",'
+                ' "status": "ERROR", "actualValue": "2", "errorThreshold": "0"}]}')
+        prompt = self._ci_prompt_with_diagnostic(gate)
+        self.assertIn('SonarCloud diagnostics', prompt)
+        self.assertNotIn('do not reverse-engineer', prompt)
+
     def ci_failure(self):
         self.own_pr()
         self.runs = [{'id': 42, 'workflow_id': 3, 'event': 'pull_request', 'head_branch': 'agent/issue-7',

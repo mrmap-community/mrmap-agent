@@ -95,7 +95,7 @@ class WorkflowSecurity(unittest.TestCase):
         profile = json.loads((ROOT / 'docker/runner/profile/opencode-system.json.example').read_text())
         denied = {rule['resource'] for rule in profile['policies']
                   if rule['action'] == 'mcp.use' and rule['effect'] == 'deny'}
-        self.assertTrue({'context7', 'mui-mcp', 'github', 'postgres', 'sonarqube'} <= denied)
+        self.assertTrue({'context7', 'mui-mcp', 'github', 'postgres'} <= denied)
 
     def test_delegated_jobs_have_no_app_environment_or_token_and_no_plain_prompt(self):
         text = (ROOT / '.github/workflows/task.yml').read_text()
