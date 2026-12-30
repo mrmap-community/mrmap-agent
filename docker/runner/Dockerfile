@@ -8,7 +8,7 @@ FROM ghcr.io/actions/actions-runner:2.339.1@sha256:c42d2486c3e48af611257202bf161
 # Digest-pinned for reproducible rebuilds; bump deliberately together with
 # the apt snapshot refresh, never implicitly.
 FROM mcr.microsoft.com/dotnet/runtime-deps:8.0.34-noble@sha256:7745316518f2abec3e133889558c2e8d4b616d3ca138db4c5b8c0914a0af3919
-ARG OPENCODE_VERSION=2.5.1
+ARG OPENCODE_VERSION=2.7.0
 # Match the pinned MCP versions in MrMap develop's opencode.json: bump
 # both sides together (develop's scripts/mcp-setup.sh installs the same).
 ARG ORMLENS_VERSION=1.19.0
