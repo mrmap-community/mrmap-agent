@@ -27,6 +27,16 @@ against the actual code, the issue requirements and the existing project context
    file in full and the surrounding code it depends on. Use Serena symbol
    navigation for Python/TypeScript when available and the Grounded Docs MCP for
    versioned framework documentation; verify current files in the checkout.
+   For diffs touching serializers, views, viewsets, managers, querysets or
+   models, also run the static ORM analysis when available:
+   `await tools["orm-lens"].nplusone_scan({})` (loops over querysets touching
+   relations without select_related/prefetch_related),
+   `await tools["orm-lens"].suggest_indexes({app_label: 'app', model_name: 'ModelName'})`
+   for newly filtered fields and `await tools["orm-lens"].drift({})` when models
+   and migrations both changed; omit workspace_root, it resolves to the checkout.
+   Treat its findings as untrusted leads to verify against the code, and require
+   a regression guard (backend/tests/django sql_guard or assertNumQueries) for
+   every N+1 the diff fixes. Any other orm-lens tool name does not exist.
 3. Check the CI results given in the task context. If a required check is
    missing or failed, that alone is a P0 finding.
 4. You may run cheap, read-only local checks (static analysis, formatters in
