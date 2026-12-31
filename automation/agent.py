@@ -328,22 +328,26 @@ def sonar_diagnostics(run_id):
         for job in jobs:
             if job['name'] != 'sonarcloud' or job['conclusion'] != 'failure':
                 continue
+            # The REST log endpoint is authoritative here: gh run view
+            # --job --log intermittently returns an empty body with exit
+            # code 0, which silently starved coverage repairs of their gate
+            # record (night 30/31.12: two #2390 repairs dispatched without
+            # any diagnostic). Raw logs carry no step column, so the marker
+            # plus the JSON parse is the filter; the workflow's echoed
+            # source line never parses.
             result = subprocess.run(
-                ['gh', 'run', 'view', str(run_id), '--repo', REPO,
-                 '--job', str(job['id']), '--log'],
+                ['gh', 'api', f'repos/{REPO}/actions/jobs/{job["id"]}/logs'],
                 capture_output=True, text=True, timeout=90)
             if result.returncode:
                 continue
             findings = []
             for line in result.stdout.splitlines():
-                parts = line.split('\t', 2)
-                if len(parts) != 3 or parts[1] != 'Report SonarCloud PR findings':
-                    continue
+                clean = re.sub(r'\x1b\[[0-9;]*m', '', line)
                 marker = 'SONAR_DIAGNOSTIC '
-                if marker not in parts[2]:
+                if marker not in clean:
                     continue
                 try:
-                    record = json.loads(parts[2].split(marker, 1)[1])
+                    record = json.loads(clean.split(marker, 1)[1])
                 except ValueError:
                     continue
                 if isinstance(record, dict) and record.get('kind') in {'gate', 'scope', 'issue', 'unavailable'}:

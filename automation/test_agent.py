@@ -6,17 +6,29 @@ import review
 
 
 class SonarDiagnostics(unittest.TestCase):
-    def test_reads_diagnostic_step_not_shell_source(self):
+    def test_reads_diagnostic_records_from_raw_rest_log(self):
         from types import SimpleNamespace
+        # Raw Actions log format (gh api .../jobs/<id>/logs): one timestamped
+        # line per entry, no step column, UTF-8 BOM and ANSI colours present.
+        # The echoed workflow source line contains the marker but never
+        # parses as JSON, so it must be skipped, not crash.
         log = (
-            'sonarcloud\tReport SonarCloud PR findings\t2026-12-09T12:00:00Z print(\'SONAR_DIAGNOSTIC \' + data)\n'
-            'sonarcloud\tOther step\t2026-12-09T12:00:00Z SONAR_DIAGNOSTIC {"kind":"issue","message":"ignore"}\n'
-            'sonarcloud\tReport SonarCloud PR findings\t2026-12-09T12:00:00Z SONAR_DIAGNOSTIC {"kind":"issue","message":"Use Set"}\n'
+            '\ufeff2026-12-09T12:00:00Z ##[group]Run python3 - <<\'PYTHON\'\n'
+            '2026-12-09T12:00:00Z     print(\'SONAR_DIAGNOSTIC \' + json.dumps({\'kind\': kind, **data}))\u001b[0m\n'
+            '2026-12-09T12:00:00Z SONAR_DIAGNOSTIC {"kind":"issue","message":"Use Set"}\u001b[0m\n'
         )
         with patch.object(agent, 'api', return_value={'jobs': [{'name': 'sonarcloud', 'conclusion': 'failure', 'id': 42}]}), patch.object(agent.subprocess, 'run', return_value=SimpleNamespace(returncode=0, stdout=log)) as run:
             self.assertEqual(agent.sonar_diagnostics(1), '{"kind": "issue", "message": "Use Set"}')
-            self.assertIn('--log', run.call_args.args[0])
-            self.assertNotIn('--log-failed', run.call_args.args[0])
+            self.assertIn('repos/mrmap-community/mrmap/actions/jobs/42/logs', run.call_args.args[0])
+            self.assertNotIn('view', run.call_args.args[0])
+
+    def test_empty_log_body_is_not_a_silent_success(self):
+        # gh run view --job --log returned exit 0 with an empty body in
+        # production; the REST path must behave the same way without ever
+        # claiming a diagnostic that is not in the bytes.
+        from types import SimpleNamespace
+        with patch.object(agent, 'api', return_value={'jobs': [{'name': 'sonarcloud', 'conclusion': 'failure', 'id': 42}]}), patch.object(agent.subprocess, 'run', return_value=SimpleNamespace(returncode=0, stdout='')):
+            self.assertEqual(agent.sonar_diagnostics(1), '')
 
     def test_unavailable_job_api_preserves_repair(self):
         with patch.object(agent, 'api', side_effect=RuntimeError('GitHub API 403')):
