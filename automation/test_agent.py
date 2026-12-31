@@ -410,6 +410,19 @@ class RestartSelection(unittest.TestCase):
         self.assertIn('Rejected PR(s): #99', prompt)
         self.assertIn('Do not reopen, cherry-pick or continue', prompt)
 
+    def test_prompt_names_grounded_docs_and_orm_lens_tools_exactly(self):
+        # Adoption lesson: MCP tools are only used when the prompt names them
+        # with their real names and signatures (serena pattern); a hallucinated
+        # name (get_page, orm-lens__read_file) costs the session its fallback.
+        task, prompt = self.candidate(context=True)
+        self.assertIn('before websearch, webfetch, pip download', prompt)
+        self.assertIn('tools.grounded_docs.list_pages', prompt)
+        self.assertNotIn('get_page', prompt)
+        self.assertIn('tools["orm-lens"].nplusone_scan({})', prompt)
+        self.assertIn("find_relations({model: 'app_label.ModelName'})", prompt)
+        self.assertIn('sql_guard or assertNumQueries', prompt)
+        self.assertIn('Any other orm-lens name does not exist', prompt)
+
     def test_missing_or_additional_legacy_history_denied(self):
         for history in ([], [self.old, {**self.old, 'number': 100}]):
             self.history = history
