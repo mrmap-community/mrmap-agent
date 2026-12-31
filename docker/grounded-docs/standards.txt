@@ -21,3 +21,7 @@ ogc-ows-context|1.0|https://docs.ogc.org/is/12-080r2/12-080r2.pdf|OWS Context of
 dcat-ap|3.0.0|https://semiceu.github.io/DCAT-AP/releases/3.0.0/|Dataset distribution|Distribution
 xml-schema|1.1|https://www.w3.org/TR/xmlschema11-1/|complex type definition|complex type
 xml-namespaces|1.0|https://www.w3.org/TR/2009/REC-xml-names-20091208/|namespace prefix declaration|prefix
+dcat-ap-de|3.0|https://www.dcat-ap.de/def/dcatde/3.0/spec/index.html|dataset distribution|dcat:Distribution
+geodcat-ap|3.1.0|https://raw.githubusercontent.com/SEMICeu/GeoDCAT-AP/master/releases/3.1.0/index.html|geographic bounding box extent|bounding
+iso-19139-citation|2007|https://schemas.opengis.net/iso/19139/20070417/gmd/citation.xsd|CI_Citation title|CI\\*_Citation
+iso-19139-identification|2007|https://schemas.opengis.net/iso/19139/20070417/gmd/identification.xsd|MD_Identification extent|MD\\*_Identification

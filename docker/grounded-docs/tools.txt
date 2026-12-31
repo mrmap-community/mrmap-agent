@@ -2,3 +2,8 @@ k6|grafana/k6-docs|main|3e30f2cb9d6808539d2ab165dc1a30622b513cb8|2.4.0|docs/sour
 playwright-bdd|vitalets/playwright-bdd|v9.2.1|f3debf5894085d82c9bdec60ff051c9fd8220d8a|9.2.1|docs|bdd feature file step definitions|Given
 pygeoapi|geopython/pygeoapi|0.25.0|fac6d72cf736e2ad909f48652ec55fbbf085fbf8|0.25.0|docs|ogc api features collections items|collections
 drf-spectacular|tfranzel/drf-spectacular|0.30.0|1a5c44a15b2d06744f49285f1f58992f938a05fa|0.30.0|docs|OpenAPI schema generation|OpenAPI
+restic|restic/restic|v0.19.0|12875cc48ed34111f71fe94a24a47ad11660f3a4|0.19.0|doc|backup restore snapshot prune|backup
+resticprofile|creativeprojects/resticprofile|v0.35.0|bd76ee376a908b55a36ba288aeb7504b9ec66860|0.35.0|docs/content|profile backup schedule retention|profile
+axe-core|dequelabs/axe-core|v4.12.0|e260c7e484da8584f807091cd304bbe725348c1c|4.12.0|doc|run rules context include exclude|runRules|include
+axe-core-npm|dequelabs/axe-core-npm|v4.14.1|722c21c130c574ad0aa52b27dc8eef12f03c89cd|4.14.1|packages/playwright|AxeBuilder analyze|AxeBuilder
+pyshacl|RDFLib/pySHACL|v0.30.0|ed3667a15ccc3e51bf128bb378f0d7937bed2efd|0.30.0|pyshacl|shacl validation shape validate|Shape|validate
