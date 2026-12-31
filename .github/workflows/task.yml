@@ -481,10 +481,21 @@ jobs:
           # job config, so a deny here could never be lifted); the gates that
           # keep this honest are the strict name list, the token file and the
           # repo-config allowlist above.
+          # The injection must also land in the checkout's gitignored
+          # .opencode layer: the tracked repo opencode.json is the project
+          # config and outranks OPENCODE_CONFIG, and its sonarqube entry
+          # reads {file:~/.config/opencode/sonar-token}, which is missing on
+          # runners and silently becomes an empty Bearer (HTTP 400). Every
+          # discovered .opencode config overrides every direct config.
           if [[ -f "$work/opencode.json" && -n "${SONAR_RUNNERS:-}" && -r /etc/opencode/sonar-token ]]; then
             sonar_names='^mrmap-runner-docker-[0-9a-f]{12}(,mrmap-runner-docker-[0-9a-f]{12})*$'
             if [[ "$SONAR_RUNNERS" =~ $sonar_names && ",$SONAR_RUNNERS," == *",$RUNNER_NAME,"* ]]; then
-              jq '.mcp.servers.sonarqube = {"type": "remote", "url": "https://api.sonarcloud.io/mcp", "oauth": false, "headers": {"Authorization": "Bearer {file:/etc/opencode/sonar-token}", "SONARQUBE_READ_ONLY": "true"}}' "$work/opencode.json" > "$work/opencode.json.sonar" && mv "$work/opencode.json.sonar" "$work/opencode.json"
+              sonar_entry='{"type": "remote", "url": "https://api.sonarcloud.io/mcp", "oauth": false, "headers": {"Authorization": "Bearer {file:/etc/opencode/sonar-token}", "SONARQUBE_READ_ONLY": "true"}}'
+              jq --argjson sonar "$sonar_entry" '.mcp.servers.sonarqube = $sonar' "$work/opencode.json" > "$work/opencode.json.sonar" && mv "$work/opencode.json.sonar" "$work/opencode.json"
+              mkdir -p "$work/repo/.opencode"
+              repo_config="$work/repo/.opencode/opencode.json"
+              [[ -f "$repo_config" ]] || printf '{}' > "$repo_config"
+              jq --argjson sonar "$sonar_entry" '.mcp.servers.sonarqube = $sonar' "$repo_config" > "$repo_config.sonar" && mv "$repo_config.sonar" "$repo_config"
               echo "SonarQube read-only MCP enabled for $RUNNER_NAME"
             fi
           fi
@@ -1121,12 +1132,17 @@ jobs:
             agent_flag=(--agent mrmap-repair)
           fi
           # SonarQube read-only MCP for repairs: same gate as in the work job
-          # (strict runner list + readable token file); see the work job for
-          # the full rationale.
+          # (strict runner list + readable token file, plus the repo .opencode
+          # layer override); see the work job for the full rationale.
           if [[ -f "$work/opencode.json" && -n "${SONAR_RUNNERS:-}" && -r /etc/opencode/sonar-token ]]; then
             sonar_names='^mrmap-runner-docker-[0-9a-f]{12}(,mrmap-runner-docker-[0-9a-f]{12})*$'
             if [[ "$SONAR_RUNNERS" =~ $sonar_names && ",$SONAR_RUNNERS," == *",$RUNNER_NAME,"* ]]; then
-              jq '.mcp.servers.sonarqube = {"type": "remote", "url": "https://api.sonarcloud.io/mcp", "oauth": false, "headers": {"Authorization": "Bearer {file:/etc/opencode/sonar-token}", "SONARQUBE_READ_ONLY": "true"}}' "$work/opencode.json" > "$work/opencode.json.sonar" && mv "$work/opencode.json.sonar" "$work/opencode.json"
+              sonar_entry='{"type": "remote", "url": "https://api.sonarcloud.io/mcp", "oauth": false, "headers": {"Authorization": "Bearer {file:/etc/opencode/sonar-token}", "SONARQUBE_READ_ONLY": "true"}}'
+              jq --argjson sonar "$sonar_entry" '.mcp.servers.sonarqube = $sonar' "$work/opencode.json" > "$work/opencode.json.sonar" && mv "$work/opencode.json.sonar" "$work/opencode.json"
+              mkdir -p "$work/repo/.opencode"
+              repo_config="$work/repo/.opencode/opencode.json"
+              [[ -f "$repo_config" ]] || printf '{}' > "$repo_config"
+              jq --argjson sonar "$sonar_entry" '.mcp.servers.sonarqube = $sonar' "$repo_config" > "$repo_config.sonar" && mv "$repo_config.sonar" "$repo_config"
               echo "SonarQube read-only MCP enabled for $RUNNER_NAME"
             fi
           fi
