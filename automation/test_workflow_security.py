@@ -97,6 +97,39 @@ class WorkflowSecurity(unittest.TestCase):
                   if rule['action'] == 'mcp.use' and rule['effect'] == 'deny'}
         self.assertTrue({'context7', 'mui-mcp', 'github', 'postgres'} <= denied)
 
+    def test_sonar_mcp_overrides_the_repo_project_layer_entry(self):
+        # The mrmap checkout tracks an opencode.json whose sonarqube entry
+        # reads {file:~/.config/opencode/sonar-token}. On runners that file
+        # does not exist and OpenCode substitutes an empty string, so the
+        # project layer (which outranks OPENCODE_CONFIG) sent an empty
+        # Bearer and the server died with HTTP 400 while the gated job-layer
+        # injection was silently shadowed (coverage-gate repairs, 31.12.).
+        # The gate must therefore also write the gitignored repo .opencode
+        # layer, which overrides every discovered direct config.
+        text = (ROOT / '.github/workflows/task.yml').read_text()
+        entry_lines = [line for line in text.splitlines()
+                       if line.strip().startswith("sonar_entry='")]
+        self.assertEqual(len(entry_lines), 2)  # work job and repair job
+        entry = entry_lines[0].split("='", 1)[1].rsplit("'", 1)[0]
+        self.assertIn('/etc/opencode/sonar-token', entry)
+        self.assertIn('"SONARQUBE_READ_ONLY": "true"', entry)
+        self.assertNotIn('~/.config', entry)
+        self.assertEqual(text.count('mkdir -p "$work/repo/.opencode"'), 2)
+        self.assertEqual(text.count('.mcp.servers.sonarqube = $sonar'), 4)
+        fixture = {'mcp': {'servers': {
+            'sonarqube': {'type': 'remote', 'url': 'https://api.sonarcloud.io/mcp',
+                          'headers': {'Authorization':
+                                      'Bearer {file:~/.config/opencode/sonar-token}'}},
+            'github': {'type': 'local'}, 'postgres': {'type': 'local'}}}}
+        result = subprocess.run(['jq', '--argjson', 'sonar', entry,
+                                 '.mcp.servers.sonarqube = $sonar'],
+                                input=json.dumps(fixture), text=True,
+                                capture_output=True, check=True)
+        effective = json.loads(result.stdout)['mcp']['servers']['sonarqube']
+        self.assertEqual(effective['headers']['Authorization'],
+                         'Bearer {file:/etc/opencode/sonar-token}')
+        self.assertEqual(effective['headers']['SONARQUBE_READ_ONLY'], 'true')
+
     def test_delegated_jobs_have_no_app_environment_or_token_and_no_plain_prompt(self):
         text = (ROOT / '.github/workflows/task.yml').read_text()
         self.assertNotIn('PROMPT_JSON', text)
