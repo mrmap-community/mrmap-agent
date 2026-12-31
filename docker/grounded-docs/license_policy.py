@@ -47,6 +47,10 @@ POLICY = {
     "ogc-filter-schema": {"kind": "signatures", "publisher": "Open Geospatial Consortium", "license": "OGC document license"},
     "ogc-gml-schema": {"kind": "signatures", "publisher": "Open Geospatial Consortium", "license": "OGC document license"},
     "ogc-ows-schema": {"kind": "signatures", "publisher": "Open Geospatial Consortium", "license": "OGC document license"},
+    "dcat-ap-de": {"kind": "attribution", "publisher": "Informationstechnikzentrum Bund (BIS)", "license": "CC-BY-4.0"},
+    "geodcat-ap": {"kind": "attribution", "publisher": "European Commission (SEMICeu)", "license": "CC-BY-4.0"},
+    "iso-19139-citation": {"kind": "signatures", "publisher": "Open Geospatial Consortium", "license": "OGC document license"},
+    "iso-19139-identification": {"kind": "signatures", "publisher": "Open Geospatial Consortium", "license": "OGC document license"},
 }
 
 
