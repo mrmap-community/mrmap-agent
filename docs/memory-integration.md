@@ -118,6 +118,40 @@ Kuratur-Job (Reifegrad 3, separate Identität, Server-Limit 60 Schreibvorgänge
 pro Minute). Auf dem Runner liegt **nur** der Read-only-Schlüssel
 (`runtime/provider-a/opencode/gedaechtnis-token`, `0440 root:1001`).
 
+### Einzelnes Gedächtnis je Dienstkonto (Betreiber-Hinweis 01.01.2027)
+
+Betreiber-Anfrage und eigene Nachprüfung: **Ein Dienstkonto hat genau ein
+Gedächtnis; der Bucket-Name (`ota_sitzung`) wird serverseitig ignoriert.**
+Verifikation mit dem Fabrik-Schlüssel: in Bucket A gespeicherte Notiz war
+mit Bucket B **und** mit leerer `ota_sitzung` identisch sichtbar
+(Testnotiz danach folgenlos entfernt). Die in Phase 1 dokumentierte
+„Bucket-Trennung bei gleichem Token“ galt daher nur für das persönliche
+Testkonto — für das Dienstkonto existiert diese Trennstufe **nicht**.
+
+Konsequenzen für das Design:
+
+* Kein Rollen-/Repo-Schnitt über Bucket-Namen möglich; die feste
+  Plugin-Identität `mrmap-fabrik` ist nur Konvention (Layout-Stabilität,
+  keine Sicherheitsgrenze).
+* **Kuratur ist die einzige Isolationsstufe**: Trennung von Rollen-/Repo-
+  Wissen muss der Kuratur-Job über Notiz-Inhalt und Tags leisten
+  (`memory_recall` ist semantisch, Mischtreffer möglich).
+* **Entscheidung Pilot:** ein gemeinsames Konto. Begründung: Runner sind
+  read-only, alle Schreibpfade laufen über den menschenüberwachten
+  Kuratur-Job, und Phase-1-Kandidaten stammen ausschließlich aus dem
+  MrMap-Kontext. **Auslöser für ein zweites Konto** (Betreiber hätte
+  dafür weitere Dienstkonten in Aussicht gestellt): (a) dieselben Runner
+  bedienen ein zweites, inhaltlich getrenntes Projekt, oder (b) im Pilot
+  werden cross-Kontaminationen (Regel aus falschem Repo/Kontext wird
+  abgerufen und befolgt) beobachtet. Da das Fabrik-Gedächtnis beim
+  Start leer ist, wäre ein Wechsel vor dem ersten Kuraturlauf kostenlos.
+
+Die gemeinsame Dokumentenbibliothek wird über die Oberfläche
+(opencode-erinnerungen → Dokumente → mrmap-fabrik → „Pflegen“) befüllt;
+das Dienstkonto liest sie automatisch mit. Solange sie leer ist, meldet
+`document_list` „No documents are shared with this session“ — das ist der
+erwartete Anfangszustand, kein Fehler.
+
 ## Operator-Voraussetzungen (bewusst nicht Teil dieses PRs)
 
 > Stand 01.01.2027: Punkte 1–5 sind **erledigt**: 1 und 2 siehe oberen
@@ -140,7 +174,9 @@ pro Minute). Auf dem Runner liegt **nur** der Read-only-Schlüssel
    Rollout muss die Datei dann nachziehen (z. B. Root-Arbeitsplatz-Skript).
    Der OTA-Memory-MCP autorisiert **pro Token** (verifiziert: tools/call mit
    fehlendem/ungültigem Token ⇒ serverseitige Ablehnung; leere `ota_sitzung`
-   ⇒ Ablehnung). Ein geteiltes Token mit dem menschlichen Gedächtnis wäre
+   ⇒ Ablehnung beim persönlichen Testkonto — beim Dienstkonto wird
+   `ota_sitzung` ignoriert, siehe „Einzelnes Gedächtnis“). Ein geteiltes
+   Token mit dem menschlichen Gedächtnis wäre
    **keine** technische Isolation — deshalb ist das dedizierte Token Pflicht
    vor jeder Aktivierung.
 2. Token-Datei auslegen: `runtime/provider-a/opencode/gedaechtnis-token`
@@ -205,7 +241,7 @@ pro Minute). Auf dem Runner liegt **nur** der Read-only-Schlüssel
 | Schicht | Wirkung | Nachweis |
 |---|---|---|
 | Token-Pflicht serverseitig | ohne/falsches Token kein Datenzugriff | Live-Probe (Stufe 0): `invalid or revoked token` bei tools/call |
-| Identität nur per Plugin | ohne `ota_sitzung` lehnt der Server jede Notiz-Aktion ab | Live-Probe: „Memory not set up …“ |
+| Identität nur per Plugin | Konvention: das Plugin setzt fest `ota_sitzung=mrmap-fabrik`; **der Server erzwingt sie beim Dienstkonto nicht** — Buckets werden dort ignoriert (siehe „Einzelnes Gedächtnis“ unten), echte Grenze ist das Token pro Konto | Live-Probe 01.01.2027: Notiz in Bucket A ⇒ mit Bucket B und leerer `ota_sitzung` gleichfalls sichtbar; Konto-Trennung (RLS) bleibt bestehen |
 | Fabrik-Token dediziert | Kapselung gegen menschliches Gedächtnis/andere Betreiber | **verifiziert 01.01.2027:** persönlicher Schlüssel sieht Fabrik-Buckets nicht und umgekehrt (RLS je Konto) |
 | **Read-only serverseitig erzwungen** | selbst ein vom Runner gestohlener Runner-Schlüssel kann nicht schreiben | **verifiziert 01.01.2027:** `memory_save` mit Read-only-Schlüssel ⇒ „This key is read-only. …“ |
 | System-Policy-Deny | Schreib-/Dokument-Werkzeuge für Agenten nicht aufrufbar | root-owned, ro-Mount, Modell kann nicht editieren; Gate-Assertion |
@@ -218,10 +254,12 @@ verpflichtende Blocker „serverseitig schreibgeschütztes Fabrik-Token“ ist
 **erfüllt** — der auf dem Runner liegende Schlüssel ist read-only, ein
 Token-Lese-/curl-Bypass kann das Fabrik-Gedächtnis nicht mehr verändern
 (Verifikation siehe Status-Abschnitt oben). Verbleibend, aber bewusst
-akzeptiert: (1) Ein Angreifer mit Shell auf einem aktiven Canary-Runner kann
-mit dem Read-only-Schlüssel beliebige `ota_sitzung`-Werte **lesen** (kein
-Schreibpfad, kein Zugang zu anderen Konten); der Runner hält zudem nur
-Fabrik-Wissen ohne Verschlusssachen. (2) Das Lösch-/Änderungsrisiko liegt
+akzeptiert: (1) Der Read-only-Schlüssel offenbart **das gesamte Fabrik-
+Gedächtnis** — das Dienstkonto unterhält genau ein Gedächtnis, `ota_sitzung`
+wird serverseitig ignoriert (Verifikation unten); ein Angreifer mit Shell auf
+einem aktiven Canary-Runner liest also alles, was die Kuratur je eingetragen
+hat (kein Schreibpfad, kein Zugang zu anderen Konten); der Runner hält zudem
+nur Fabrik-Wissen ohne Verschlusssachen. (2) Das Lösch-/Änderungsrisiko liegt
 allein beim Kuratur-Schlüssel — er liegt außerhalb aller Runner-Mounts
 (`~/geheim/fabrik-schreiben`, 0600) und wird erst mit dem Kuratur-Job
 scharf. Deshalb bleibt `MEMORY_RUNNERS` bis Merge + Image-Rollout +
@@ -271,13 +309,16 @@ Kuratur-Job (Reifegrad 3) oder zunächst manuell; dieser PR importiert nichts.
   Authentifizierung ✓ (ohne/falsches Token abgelehnt), Persistenz über
   getrennte Aufruf-Sessions ✓, Tag-/Relevanzsuche ✓, leere `ota_sitzung`
   abgelehnt ✓, Recall-Latenz Median ~33 ms.
-* **Isolation gegenüber anderen OTA-Wissensbeständen** (gleiches Betreiber-
-  Token, getrennte Bucket-Identitäten): Notiz in Identität A bei identischem
-  Query in Identität B **nicht** sichtbar; B bleibt leer; Testnotizen
-  gelöscht und Leerstand verifiziert. Innerhalb eines Tokens trennt also
-  die Identität (Plugin-Konstante), nicht aber gegen Token-Diebstahl —
-  deshalb dediziertes Fabrik-Token + Read-only-Token als Aktivierungs-
-  blocker (siehe Sicherheitskonzept).
+* **Isolation gegenüber anderen OTA-Wissensbeständen** (Phase-1-Stand,
+  **persönliches Betreiber-Token**, getrennte Bucket-Identitäten): Notiz in
+  Identität A bei identischem Query in Identität B **nicht** sichtbar; B
+  bleibt leer; Testnotizen gelöscht und Leerstand verifiziert. **Für das
+  Dienstkonto 01.01.2027 widerlegt** — dort ignoriert der Server den
+  Bucket-Namen (siehe „Einzelnes Gedächtnis je Dienstkonto“); innerhalb des
+  Fabrik-Kontos trennt also **nichts** außer der Kuraturdisziplin, gegen
+  Token-Diebstahl helfen Konto-RLS + Read-only-Schlüssel — deshalb
+  dediziertes Fabrik-Token + Read-only-Token als Aktivierungs-blocker
+  (siehe Sicherheitskonzept).
 * **Runner-Erreichbarkeit** aus `mrmap-provider-a-org-runner-6`: HTTP 200 in
   5,7 ms über IP+Host-Header.
 * **Gate-Laufzeittest im Runner-Container** (simulierte Provisionierung,
@@ -301,7 +342,7 @@ Zehn Feststellungen der Durchsicht wurden vor dem Merge behoben:
 | 3 | Regressionstests für Variablenweitergabe und Teil-/Fehlinjektionen | `test_memory_governance.py` (Weitergabe je Gate-Job, PyYAML-freier Fallback) + neue Gate-Tests: ungültige Repo-Config ⇒ **kein** Write; Write-Failure ⇒ Restore + keine Temp-Datei; Nicht-Git-Verzeichnis ⇒ Injektion ohne Exclude |
 | 4 | Checkout-Ebene konnte in Publish-Patches gelangen | Gate schreibt die Zeile `/.opencode/opencode.json` in `info/exclude` der **Git-Common-Dir** (dasselbe Muster wie `serena_pilot.exclude_from_publish`, funktioniert auch in verlinkten Worktrees); Regressionstest: `git add -A` staged die Datei nicht, Exclude idempotent. Wirkt in Build, Repair, Review und Preflight (gleicher Gate-Aufruf mit `--repo`). Zusätzliche Absicherung: `mrmap`-`.gitignore` ignoriert `/.opencode/*` ohnehin (nur Skills ausgenommen) |
 | 5 | Client-Policies sind keine Sicherheitsgrenze; serverseitiges Read-only-Token klären | Betreiber-Anfrage dokumentiert; serverseitig derzeit **nicht nachweisbar verfügbar** (keine Admin-/Health-Endpunkte, keine geteilte Doku) ⇒ als **verpflichtender Aktivierungsblocker** formuliert; kein Ersatzdienst gebaut |
-| 6 | Isolation gegen andere OTA-Wissensbestände prüfen | Live-Probe: invalidiertes/fehlendes Token ⇒ serverseitige Ablehnung aller `tools/call`; leere `ota_sitzung` ⇒ Ablehnung; **Bucket-Trennung bei gleichem Token nachgewiesen** (Notiz in A aus B unsichtbar, Testnotizen folgenlos entfernt). Verbleibende Lücke (Token-Lesebarkeit im Runner) ist als Blocker #5 zugeordnet |
+| 6 | Isolation gegen andere OTA-Wissensbestände prüfen | Live-Probe: invalidiertes/fehlendes Token ⇒ serverseitige Ablehnung aller `tools/call` (gilt auch fürs Dienstkonto). Die Phase-1-Behauptung „Bucket-Trennung bei gleichem Token“ galt nur für das **persönliche Testkonto** und ist fürs Dienstkonto widerlegt: `ota_sitzung` wird ignoriert, das Dienstkonto hat genau **ein** Gedächtnis (Nachweis + Konsequenzen im Abschnitt „Einzelnes Gedächtnis je Dienstkonto“). Verbleibende Lücke (Token-Lesebarkeit im Runner) ist als Blocker #5 zugeordnet |
 | 7 | CODEOWNERS-Enforcement für `memory/` sichern | **Erledigt 01.01.2027:** `require_code_owner_reviews` auf `main` per `gh api -X PUT` auf `true` gesetzt (Einzel-Feld-Diff gegen Vorher-Zustand, Bypass für `@jokiefer` erhalten — Vorgehen und PUT-Falle im Abschnitt Operator-Voraussetzungen, Punkt 5); zusätzliche Bremse: kein automatischer Import-Mechanismus, alles startet als `status: kandidat` |
 | 8 | Alle relevanten Tests erneut ausführen | 40/40 `docker/runner` grün; `automation`-Suite 488 Tests (ein Test braucht `node` auf dem Host — CI-Umgebung bringt es mit, Datei unverändert); YAML/JSON aller geänderten Dateien valide |
 | 9 | Nur bestehenden PR aktualisieren | Diese Commits gehen auf denselben Branch `feat/ota-memory-integration` (PR #143), kein zweiter PR |
