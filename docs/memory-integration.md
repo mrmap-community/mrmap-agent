@@ -120,10 +120,13 @@ pro Minute). Auf dem Runner liegt **nur** der Read-only-Schlüssel
 
 ## Operator-Voraussetzungen (bewusst nicht Teil dieses PRs)
 
-> Stand 01.01.2027: Punkte 1 und 2 sind **erledigt** (siehe oberen Status-
-> Abschnitt). Offens sind noch: 3 (System-Policy, vor Aktivierung vom
-> Betreiber/root anzuwenden), 4 (Image-Rollout + `MEMORY_RUNNERS`, erst nach
-> Merge) und 5 (GitHub-Admin).
+> Stand 01.01.2027: Punkte 1–5 sind **erledigt**: 1 und 2 siehe oberen
+> Status-Abschnitt; 3 (System-Policy-Denys) als root/ro auf dem Provider-Host
+> installiert; 4 (Image-Rollout + Canary-`MEMORY_RUNNERS`) via CI-Publish auf
+> den `main`-Digest, Fleet recreiert, Variable auf zwei Canary-Runner gesetzt;
+> 5 (`require_code_owner_reviews`) per `gh api` auf `true` gesetzt (Verifikations-
+> diff: dieses eine Feld geändert, übrige Regeln inkl. Bypass bitgleich).
+> Verbleibend beim Betreiber: Fabrik-Dokumente fürs Dienstkonto freigeben.
 
 1. **Dediziertes Fabrik-Token beschaffen** (OTA-Plattform, nicht selbst
    erzeugbar): Das Gedächtnis ist eine OTA-Erweiterung (Handbuch Kap. 39,
@@ -167,30 +170,32 @@ pro Minute). Auf dem Runner liegt **nur** der Read-only-Schlüssel
 4. Runner-Image neu bauen/rollieren (`runner-image.yml`), dann
    `MEMORY_RUNNERS` auf Canary-Runner setzen.
 5. Branch-Protection `require_code_owner_reviews` aktivieren, damit die
-   CODEOWNERS-Regel für `memory/` **erzwingend** wird. Geprüft: auf `main`
-   ist die Regel vorgesehen (`/memory/ @jokiefer`), der Schutzschalter aber
-   aktuell `false` (`gh api .../branches/main/protection` →
-   `require_code_owner_reviews: false`) — ein PR, der nur `memory/`-Records
-   ändert, könnte ohne Freigabe des Hauptentwicklers gemergt werden.
-   Erforderliche Admin-Änderung (Betreiber/Hauptentwickler, nicht Teil
-   dieses PRs):
+   CODEOWNERS-Regel für `memory/` **erzwingend** wird. **Erledigt 01.01.2027:**
+   per `gh api -X PUT .../branches/main/protection` auf `true` gesetzt;
+   Gegengeprüft mit Diff gegen die Vorher-Konfiguration — einziges geändertes
+   Feld, alle übrigen (Status-Checks, `enforce_admins`,
+   `bypass_pull_request_allowances` für `@jokiefer`, Beschränkungen) bitgleich
+   erhalten. **Falle:** Das `PUT` ersetzt die gesamte Regel — ein Payload ohne
+   `bypass_pull_request_allowances` löscht den Bypass stillschweigend; bei
+   `enforce_admins: true` wäre der Hauptentwickler danach nicht mehr in der
+   Lage, eigene `memory/`-PRs zu mergen (Selbst-Freigabe verbietet GitHub).
+   Deshalb immer zuerst `gh api .../branches/main/protection` lesen und den
+   Payload **aus diesem IST-Zustand** ableiten, nicht aus diesem Beispiel:
 
    ```bash
-   # vorher: gh api /repos/mrmap-community/mrmap-agent/branches/main/protection
-   # Payload exakt an die bestehende Schutzkonfiguration anpassen, dann:
-   gh api -X PATCH /repos/mrmap-community/mrmap-agent/branches/main/protection \
-     --input - <<'JSON'
-   { "required_status_checks": { "strict": true,
-       "contexts": ["unittest", "dispatch-input-contract / task / input_contract",
-                    "workflow-security"] },
-     "required_pull_request_reviews": { "required_approving_review_count": 1,
-       "require_code_owner_reviews": true },
-     "enforce_admins": false, "restrictions": null }
-   JSON
+   # 1) IST-Zustand holen, 2) nur require_code_owner_reviews auf true setzen
+   #    (alle anderen Felder unverändert übernehmen, inkl. Bypass-Listen),
+   #    3) PUT, 4) Diff gegen den gespeicherten Vorher-Stand pruefen.
+   gh api /repos/mrmap-community/mrmap-agent/branches/main/protection > vor.json
+   # ... payload.json aus vor.json ableiten, dann:
+   gh api -X PUT /repos/mrmap-community/mrmap-agent/branches/main/protection \
+     --input payload.json
    ```
 
-   Bis dahin ist die CODEOWNERS-Freigabe eine **Prozessregel ohne technischen
-   Zwang**; die eigentliche technische Bremse in Phase 1 bleibt, dass dieser
+   Damit ist die CODEOWNERS-Freigabe technischer Zwang: jede PR, die `memory/`
+   (Records, `index.json`) oder `.github/CODEOWNERS` selbst ändert, braucht die
+   Freigabe von `@jokiefer` — sofern nicht ausdrücklich als Bypass hinterlegt.
+   Die eigentliche technische Bremse in Phase 1 bleibt zusätzlich, dass dieser
    PR **keinen** automatischen Import-Mechanismus enthält: Records starten bei
    `status: kandidat`, und ohne Merge durch `@jokiefer` (und ohne späteren
    Kuratur-Job) gelangt kein Eintrag in ein produktives Gedächtnis.
@@ -297,7 +302,7 @@ Zehn Feststellungen der Durchsicht wurden vor dem Merge behoben:
 | 4 | Checkout-Ebene konnte in Publish-Patches gelangen | Gate schreibt die Zeile `/.opencode/opencode.json` in `info/exclude` der **Git-Common-Dir** (dasselbe Muster wie `serena_pilot.exclude_from_publish`, funktioniert auch in verlinkten Worktrees); Regressionstest: `git add -A` staged die Datei nicht, Exclude idempotent. Wirkt in Build, Repair, Review und Preflight (gleicher Gate-Aufruf mit `--repo`). Zusätzliche Absicherung: `mrmap`-`.gitignore` ignoriert `/.opencode/*` ohnehin (nur Skills ausgenommen) |
 | 5 | Client-Policies sind keine Sicherheitsgrenze; serverseitiges Read-only-Token klären | Betreiber-Anfrage dokumentiert; serverseitig derzeit **nicht nachweisbar verfügbar** (keine Admin-/Health-Endpunkte, keine geteilte Doku) ⇒ als **verpflichtender Aktivierungsblocker** formuliert; kein Ersatzdienst gebaut |
 | 6 | Isolation gegen andere OTA-Wissensbestände prüfen | Live-Probe: invalidiertes/fehlendes Token ⇒ serverseitige Ablehnung aller `tools/call`; leere `ota_sitzung` ⇒ Ablehnung; **Bucket-Trennung bei gleichem Token nachgewiesen** (Notiz in A aus B unsichtbar, Testnotizen folgenlos entfernt). Verbleibende Lücke (Token-Lesebarkeit im Runner) ist als Blocker #5 zugeordnet |
-| 7 | CODEOWNERS-Enforcement für `memory/` sichern | Geprüft: `require_code_owner_reviews` auf `main` ist `false` ⇒ dokumentierte Admin-Änderung inkl. `gh api -X PATCH …/branches/main/protection` (Payload im Abschnitt Operator-Voraussetzungen); technische Bremse bis dahin: kein automatischer Import-Mechanismus, alles startet als `status: kandidat` |
+| 7 | CODEOWNERS-Enforcement für `memory/` sichern | **Erledigt 01.01.2027:** `require_code_owner_reviews` auf `main` per `gh api -X PUT` auf `true` gesetzt (Einzel-Feld-Diff gegen Vorher-Zustand, Bypass für `@jokiefer` erhalten — Vorgehen und PUT-Falle im Abschnitt Operator-Voraussetzungen, Punkt 5); zusätzliche Bremse: kein automatischer Import-Mechanismus, alles startet als `status: kandidat` |
 | 8 | Alle relevanten Tests erneut ausführen | 40/40 `docker/runner` grün; `automation`-Suite 488 Tests (ein Test braucht `node` auf dem Host — CI-Umgebung bringt es mit, Datei unverändert); YAML/JSON aller geänderten Dateien valide |
 | 9 | Nur bestehenden PR aktualisieren | Diese Commits gehen auf denselben Branch `feat/ota-memory-integration` (PR #143), kein zweiter PR |
 | 10 | Dokumentieren | Dieser Abschnitt + aktualisierte Test-/Sicherheits-/Operator-Abschnitte |
@@ -313,19 +318,17 @@ Zehn Feststellungen der Durchsicht wurden vor dem Merge behoben:
 
 ## Nächste Schritte
 
-1. **Vor Aktivierung (Betreiber/root):** 7 `tool.use`-Denys in
-   `runtime/provider-a/opencode/opencode.json` ergänzen und die Datei
-   root-owned/ro auslegen (Snippet oben, Punkt 3); GitHub:
-   `require_code_owner_reviews` aktivieren (Befehl oben, Punkt 5).
-   (Fabrik-Konto, Read-only-Schlüssel und Token-Datei sind seit 01.01.2027
-   erledigt.)
-2. PR #143 mergen, Runner-Image neu bauen/rollieren (`runner-image.yml`),
-   dann Canary: `MEMORY_RUNNERS` auf 1–2 Runner, Beobachtung Latenz
-   (~30 ms verifiziert)/Fehlverhalten.
-3. Kuratur-Konzept: memory-curate.yml mit dem Lese-/Schreib-Schlüssel
+1. **Aktivierung abgeschlossen (01.01.2027):** System-Policy-Denys sind
+   root-owned/ro installiert (Punkt 3), PR #143 ist gemergt, das Runner-Image
+   ist auf den `main`-Digest gerollt und `MEMORY_RUNNERS` läuft als Canary auf
+   zwei Runnern (Beobachtung: Gate-Logzeile, Latenz ~30 ms, Fehlverhalten).
+   **Achtung:** Runner-Namen ändern sich bei jeder Container-Recreation —
+   `MEMORY_RUNNERS` nach jedem Rollout auf die neuen Namen nachziehen, sonst
+   bleibt die Injektion harmlos deaktiviert.
+2. Kuratur-Konzept: memory-curate.yml mit dem Lese-/Schreib-Schlüssel
    (Reifegrad 3) — inkl. erster Befüllung des Fabrik-Gedächtnisses aus den
    auf `status: aktiv` gehobenen Records und Freigabe der Fabrik-Dokumente
    für `document_search` (bisher keine Dokumente freigegeben).
-4. Präregistrierte Pilot-Stufen 1–3 (`learning-design/pilot-experiment-design.md`);
+3. Präregistrierte Pilot-Stufen 1–3 (`learning-design/pilot-experiment-design.md`);
    getrennte, nicht vermischte PRs für die Prompt-/Skill-/Regelmaßnahmen aus
    dem Kandidatenkatalog (Edit-Disziplin MC014 zuerst).
