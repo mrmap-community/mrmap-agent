@@ -24,7 +24,7 @@ concurrency:
 jobs:
   curate:
     if: github.repository == 'mrmap-community/mrmap-agent' && github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, grounded-maintenance]
+    runs-on: [grounded-maintenance]
     timeout-minutes: 10
     env:
       OTA_FABRIK_WRITE_TOKEN: ${{ secrets.OTA_FABRIK_WRITE_TOKEN }}
