@@ -203,6 +203,72 @@ class GateTestCase(unittest.TestCase):
         out = self.run_gate()
         self.assertNotIn(TOKEN_VALUE, out)
 
+    # --- checkout layer can never become part of a published patch ---------
+
+    def make_git_repo(self):
+        import subprocess
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "config", "user.email", "t@example.invalid"], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "config", "user.name", "t"], check=True)
+        (self.repo / "tracked.txt").write_text("x\n")
+        subprocess.run(["git", "-C", str(self.repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "commit", "-qm", "base"], check=True)
+
+    def test_checkout_layer_is_excluded_from_git_add(self):
+        self.make_git_repo()
+        self.run_gate()
+        import subprocess
+        exclude = subprocess.run(
+            ["git", "-C", str(self.repo), "rev-parse", "--git-common-dir"],
+            capture_output=True, text=True, check=True).stdout.strip()
+        exclude_dir = Path(exclude)
+        if not exclude_dir.is_absolute():
+            exclude_dir = self.repo / exclude_dir
+        text = (exclude_dir / "info" / "exclude").read_text()
+        self.assertIn("/.opencode/opencode.json", text)
+        subprocess.run(["git", "-C", str(self.repo), "add", "-A"], check=True)
+        staged = subprocess.run(["git", "-C", str(self.repo), "diff", "--cached", "--name-only"],
+                                capture_output=True, text=True, check=True).stdout
+        self.assertNotIn(".opencode", staged)
+        # idempotent: no duplicated exclude lines on a second run
+        self.run_gate()
+        text2 = (exclude_dir / "info" / "exclude").read_text()
+        self.assertEqual(text2.count("/.opencode/opencode.json"), 1)
+
+    # --- all-or-nothing injection ------------------------------------------
+
+    def test_invalid_repo_config_prevents_any_write(self):
+        (self.repo / ".opencode").mkdir()
+        (self.repo / ".opencode" / "opencode.json").write_text("{broken")
+        out = self.run_gate()
+        self.assertIn("repo .opencode config is not valid JSON", out)
+        # The work layer must not have been touched (no partial activation).
+        self.assertFalse((self.work / "opencode.json").exists())
+
+    def test_write_phase_failure_restores_everything(self):
+        # A read-only .git/info makes the last write (info/exclude) fail after
+        # the config layers were written: all of them must be rolled back.
+        self.make_git_repo()
+        original = {"sentinel": "original"}
+        (self.work / "opencode.json").write_text(json.dumps(original))
+        info_dir = self.repo / ".git" / "info"
+        self.assertTrue(info_dir.is_dir())  # git init ships info/exclude
+        os.chmod(info_dir, 0o500)
+        try:
+            out = self.run_gate()
+        finally:
+            os.chmod(info_dir, 0o755)
+        self.assertIn("injection aborted, state restored", out)
+        self.assertEqual(json.loads((self.work / "opencode.json").read_text()), original)
+        self.assertFalse((self.repo / ".opencode" / "opencode.json").exists())
+        self.assertFalse((self.work / "opencode.json.memory-gate.tmp").exists())
+
+    def test_non_git_repo_dir_still_injects_without_exclude(self):
+        # Plain directories cannot produce a publish diff; injection works.
+        self.run_gate()
+        self.assertIn("gedaechtnis", self.configs()["work"]["mcp"]["servers"])
+        self.assertIn("gedaechtnis", self.configs()["repo"]["mcp"]["servers"])
+
 
 if __name__ == "__main__":
     unittest.main()

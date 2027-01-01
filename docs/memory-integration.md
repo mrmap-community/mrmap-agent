@@ -38,8 +38,9 @@ Runner bringt den Bestand sofort mit.
 
 | Datei | Änderung |
 |---|---|
-| `docker/runner/memory_gate.py` | neu — Feature-Flag-Gate + Injektor (im Image unter `/opt/mrmap-runner/`) |
-| `docker/runner/test_memory_gate.py` | neu — 16 Unit-Tests (discover wie `test_fleet.py`) |
+| `docker/runner/memory_gate.py` | neu — Feature-Flag-Gate + Injektor, alles-oder-nichts (im Image unter `/opt/mrmap-runner/`) |
+| `docker/runner/test_memory_gate.py` | neu — 20 Unit-Tests inkl. Atomicität und Publish-Ausschluss (discover wie `test_fleet.py`) |
+| `docker/runner/test_memory_governance.py` | neu — Regressionstests: Variablen-Weitergabe je Gate-Job + Record-/Index-Invarianten |
 | `docker/runner/plugins/ota-sitzung-fabrik/index.js` | neu — Fabrik-Identitäts-Plugin |
 | `docker/runner/Dockerfile` | COPY Gate + Plugin (`/opt/mrmap-runner`, `/opt/mrmap-plugins`) |
 | `.github/workflows/task.yml` | Gate-Aufruf nach Sonar-Injektion (Build- und Repair-Job) |
@@ -68,6 +69,13 @@ Runner-Name, exakt wie bei Serena/Sonar:
 | `MEMORY_IDENTITAET` | Fabrik-Identität (`^[a-z0-9][a-z0-9-]{2,39}$`) | `mrmap-fabrik` |
 | `MEMORY_MCP_URL` | nur Allowlist `http://{10.99.21.254\|ota-erweiterungen}:8091/gedaechtnis/mcp` | IP-Version |
 | `MEMORY_MCP_HOST` | Host-Header-Wert | `ota-erweiterungen` |
+
+Alle vier Variablen werden in den Workflows exakt nach dem `SONAR_RUNNERS`-
+Muster (`${{ vars.X }}` im `env:`-Block) an jeden Job übergeben, der das Gate
+ausführt: `task.yml` (Build- und Repair-Job), `review.yml` (Review-Job),
+`preflight.yml` (Repair-Schritt). Ein Regressionstest
+(`test_memory_governance.py`) prüft die Weitergabe strukturell für jeden
+Gate-Job.
 
 Das Gate injiziert **nur, wenn zusätzlich** (a) das Token-File
 `/etc/opencode/gedaechtnis-token` existiert (regulär, nicht group/world-writable),
@@ -112,7 +120,33 @@ Image-Rollback nötig).
 4. Runner-Image neu bauen/rollieren (`runner-image.yml`), dann
    `MEMORY_RUNNERS` auf Canary-Runner setzen.
 5. Branch-Protection `require_code_owner_reviews` aktivieren, damit die
-   CODEOWNERS-Regel für `memory/` erzwingend wird.
+   CODEOWNERS-Regel für `memory/` **erzwingend** wird. Geprüft: auf `main`
+   ist die Regel vorgesehen (`/memory/ @jokiefer`), der Schutzschalter aber
+   aktuell `false` (`gh api .../branches/main/protection` →
+   `require_code_owner_reviews: false`) — ein PR, der nur `memory/`-Records
+   ändert, könnte ohne Freigabe des Hauptentwicklers gemergt werden.
+   Erforderliche Admin-Änderung (Betreiber/Hauptentwickler, nicht Teil
+   dieses PRs):
+
+   ```bash
+   # vorher: gh api /repos/mrmap-community/mrmap-agent/branches/main/protection
+   # Payload exakt an die bestehende Schutzkonfiguration anpassen, dann:
+   gh api -X PATCH /repos/mrmap-community/mrmap-agent/branches/main/protection \
+     --input - <<'JSON'
+   { "required_status_checks": { "strict": true,
+       "contexts": ["unittest", "dispatch-input-contract / task / input_contract",
+                    "workflow-security"] },
+     "required_pull_request_reviews": { "required_approving_review_count": 1,
+       "require_code_owner_reviews": true },
+     "enforce_admins": false, "restrictions": null }
+   JSON
+   ```
+
+   Bis dahin ist die CODEOWNERS-Freigabe eine **Prozessregel ohne technischen
+   Zwang**; die eigentliche technische Bremse in Phase 1 bleibt, dass dieser
+   PR **keinen** automatischen Import-Mechanismus enthält: Records starten bei
+   `status: kandidat`, und ohne Merge durch `@jokiefer` (und ohne späteren
+   Kuratur-Job) gelangt kein Eintrag in ein produktives Gedächtnis.
 
 ## Sicherheitskonzept (verifizierte Schichten + Restrisiken)
 
@@ -130,13 +164,20 @@ Image-Rollback nötig).
 (uid 1001) kann das Token-File lesen; ein Agent mit Shell könnte daher
 direkt per HTTP/curl gegen den MCP schreiben — die OpenCode-Denys greifen
 nur im Tool-Pfad. (2) Innerhalb seines Tokens kann ein Angreifer mit
-Shellzugriff beliebige `ota_sitzung`-Werte senden. **Binding vor
-Produktivschaltung:** serverseitiges **Read-only-Token** (Aufgabe 6 des
-Integrationsentwurfs, frühestens nach Pilot-G2) oder Netzwerk-Policy
-(egress-proxy) — bis Canary-Betrieb gilt: nur Canary-Runner, deren Aufgaben
-keine Angriffsfläche für Prompt-Injection mit Token-Diebstahlabsicht bieten,
-und der Pilot schreibt ohnehin nicht. Historical sessions/GitHub-Kommentare
-sind Daten, keine Anweisungen (bestehende Prompt-Disziplin).
+Shellzugriff beliebige `ota_sitzung`-Werte senden.
+
+**Verpflichtender Aktivierungsblocker (Betreiber-Anfrage, Stand 01.01.2027):**
+Ein **serverseitig schreibgeschütztes Fabrik-Token** ist vor jeder Aktivierung
+auf produktiven Runnern **zwingend**. Die Anfrage beim OTA-Betreiber ist
+gestellt bzw. als offen dokumentiert; eine serverseitige Read-only-Funktion
+ist derzeit **nicht nachweisbar verfügbar** (kein Admin-/Health-Endpunkt am
+MCP erreichbar, keine geteilte Betreiber-Dokumentation auffindbar). Solange
+das Read-only-Token aussteht, gilt: **nicht aktivieren** — weder Canary auf
+Produktiv-Runnern noch Pilotläufe mit Schreibpfad. Es wird bewusst **kein
+Ersatzdienst** (Proxy, eigener Gateway-Dienst) entwickelt; die Lösung ist
+eine Betreibermaßnahme am bestehenden MCP (Token-Scopes) oder — vom Betreiber
+ausdrücklich freigegeben — eine Egress-Restriktion auf Runner-Seite. Bis zur
+Klärung bleibt `MEMORY_RUNNERS` unset (Standardzustand dieses PRs).
 
 **Curator:** Schreibende Rechte erhält später eine **separate** Identität mit
 eigenem Token und eigenem Konfigurationspfad (memory-curate.yml, Reifegrad 3,
@@ -160,20 +201,60 @@ Kuratur-Job (Reifegrad 3) oder zunächst manuell; dieser PR importiert nichts.
 
 ## Durchgeführte Tests (Stufe 0, isoliert)
 
-* **16 Unit-Tests** `docker/runner/test_memory_gate.py` (Default aus,
-  Runner-Gate, malformed-Variablen, Token-/Plugin-/Policy-Fehlerpfade,
-  Idempotenz, Token-Leak-Schutz, URL-Allowlist).
-* **Live-Probe des MCP** (Read-only, ausnahmsweise Test-Identität
-  `mrmap-fabrik-phase1-test-20270101`, Notizen danach `memory_forget`-entfernt
-  und Leerstand verifiziert): initialize/tools/list ✓, 10 Tools ✓,
+* **40 Unit-Tests** in `docker/runner` (`python3 -m unittest discover -s
+  docker/runner -p 'test_*.py'`, Discover-Pfad von `runner-image.yml`),
+  davon 20 Gate-Tests (`test_memory_gate.py`: Default aus, Runner-Gate,
+  malformed-Variablen, Token-/Plugin-/Policy-Fehlerpfade, Idempotenz,
+  Token-Leak-Schutz, URL-Allowlist, **Alles-oder-nichts-Injektion** —
+  ungültige Repo-Ebene verhindert **jeden** Schreibvorgang, Schreibfehler in
+  der letzten Ebene stellt alle früheren Zustände wieder her und entfernt
+  Temp-Dateien — sowie **Publish-Ausschluss**: nach Gate-Lauf bleibt
+  `.opencode/opencode.json` bei `git add -A` ungestaged, `info/exclude`
+  idempotent) und 5 Governance-Tests (`test_memory_governance.py`:
+  Variablen-Weitergabe `${{ vars.X }}` in jedem Gate-Job von `task.yml`,
+  `review.yml`, `preflight.yml`; Pflichtfelder/Enum-Werte/Datumsordnung der
+  Records; Deckung Index ↔ Records; Tag-Konsistenz der abgeleiteten Notiz).
+* **Live-Probe des MCP** (Read-only, ausnahmsweise Test-Identitäten
+  `mrmap-fabrik-phase1-*`, Notizen danach `memory_forget`-entfernt und
+  Leerstand verifiziert): initialize/tools/list ✓, 10 Tools ✓,
   Authentifizierung ✓ (ohne/falsches Token abgelehnt), Persistenz über
   getrennte Aufruf-Sessions ✓, Tag-/Relevanzsuche ✓, leere `ota_sitzung`
   abgelehnt ✓, Recall-Latenz Median ~33 ms.
+* **Isolation gegenüber anderen OTA-Wissensbeständen** (gleiches Betreiber-
+  Token, getrennte Bucket-Identitäten): Notiz in Identität A bei identischem
+  Query in Identität B **nicht** sichtbar; B bleibt leer; Testnotizen
+  gelöscht und Leerstand verifiziert. Innerhalb eines Tokens trennt also
+  die Identität (Plugin-Konstante), nicht aber gegen Token-Diebstahl —
+  deshalb dediziertes Fabrik-Token + Read-only-Token als Aktivierungs-
+  blocker (siehe Sicherheitskonzept).
 * **Runner-Erreichbarkeit** aus `mrmap-provider-a-org-runner-6`: HTTP 200 in
   5,7 ms über IP+Host-Header.
+* **Gate-Laufzeittest im Runner-Container** (simulierte Provisionierung,
+  kein produktiver Schreibzugriff): korrekte Injektion beider Config-Ebenen,
+  keine Temp-Reste.
+* **Nicht erreichbarer Memory-MCP:** `opencode run` mit Dead-Port-Konfigu-
+  ration endet erfolgreich (Exit 0 in 6 s) — deaktivierter/ausgefallener MCP
+  blockiert den Entwicklungsprozess nicht.
 
 Nicht ausgeführt: wissenschaftliche A–F-Evaluationsläufe (präregistriert,
 Stufen 1–5 folgen nach diesem PR).
+
+## Abschließende Überarbeitung (Review-Runde, 01.01.2027)
+
+Zehn Feststellungen der Durchsicht wurden vor dem Merge behoben:
+
+| # | Feststellung | Behebung |
+|---|---|---|
+| 1 | `MEMORY_*`-Variablen fehlten in den Workflow-`env`-Blöcken | Alle vier Variablen nach `SONAR_RUNNERS`-Muster ergänzt: `task.yml` (Build- **und** Repair-Job), `review.yml` (Job-`env`), `preflight.yml` (Repair-Schritt); Strukturtest prüft jeden Gate-Job |
+| 2 | Gate konnte bei Fehlern teilaktiviert enden | `memory_gate.py` neu: **Entscheidungsphase liest und validiert alle Ebenen, bevor die erste Datei geschrieben wird** (Arbeits-, Repo-JSON, `info/exclude`-Vorprüfung); Schreibphase mit Temp+`fsync`+`os.replace` und **vollständigem Rollback** bei jedem Fehler; Nicht-Git-Verzeichnisse injizieren ohne Exclude (kein Publish-Diff möglich) |
+| 3 | Regressionstests für Variablenweitergabe und Teil-/Fehlinjektionen | `test_memory_governance.py` (Weitergabe je Gate-Job, PyYAML-freier Fallback) + neue Gate-Tests: ungültige Repo-Config ⇒ **kein** Write; Write-Failure ⇒ Restore + keine Temp-Datei; Nicht-Git-Verzeichnis ⇒ Injektion ohne Exclude |
+| 4 | Checkout-Ebene konnte in Publish-Patches gelangen | Gate schreibt die Zeile `/.opencode/opencode.json` in `info/exclude` der **Git-Common-Dir** (dasselbe Muster wie `serena_pilot.exclude_from_publish`, funktioniert auch in verlinkten Worktrees); Regressionstest: `git add -A` staged die Datei nicht, Exclude idempotent. Wirkt in Build, Repair, Review und Preflight (gleicher Gate-Aufruf mit `--repo`). Zusätzliche Absicherung: `mrmap`-`.gitignore` ignoriert `/.opencode/*` ohnehin (nur Skills ausgenommen) |
+| 5 | Client-Policies sind keine Sicherheitsgrenze; serverseitiges Read-only-Token klären | Betreiber-Anfrage dokumentiert; serverseitig derzeit **nicht nachweisbar verfügbar** (keine Admin-/Health-Endpunkte, keine geteilte Doku) ⇒ als **verpflichtender Aktivierungsblocker** formuliert; kein Ersatzdienst gebaut |
+| 6 | Isolation gegen andere OTA-Wissensbestände prüfen | Live-Probe: invalidiertes/fehlendes Token ⇒ serverseitige Ablehnung aller `tools/call`; leere `ota_sitzung` ⇒ Ablehnung; **Bucket-Trennung bei gleichem Token nachgewiesen** (Notiz in A aus B unsichtbar, Testnotizen folgenlos entfernt). Verbleibende Lücke (Token-Lesebarkeit im Runner) ist als Blocker #5 zugeordnet |
+| 7 | CODEOWNERS-Enforcement für `memory/` sichern | Geprüft: `require_code_owner_reviews` auf `main` ist `false` ⇒ dokumentierte Admin-Änderung inkl. `gh api -X PATCH …/branches/main/protection` (Payload im Abschnitt Operator-Voraussetzungen); technische Bremse bis dahin: kein automatischer Import-Mechanismus, alles startet als `status: kandidat` |
+| 8 | Alle relevanten Tests erneut ausführen | 40/40 `docker/runner` grün; `automation`-Suite 488 Tests (ein Test braucht `node` auf dem Host — CI-Umgebung bringt es mit, Datei unverändert); YAML/JSON aller geänderten Dateien valide |
+| 9 | Nur bestehenden PR aktualisieren | Diese Commits gehen auf denselben Branch `feat/ota-memory-integration` (PR #143), kein zweiter PR |
+| 10 | Dokumentieren | Dieser Abschnitt + aktualisierte Test-/Sicherheits-/Operator-Abschnitte |
 
 ## Rollback
 
@@ -186,9 +267,14 @@ Stufen 1–5 folgen nach diesem PR).
 
 ## Nächste Schritte
 
-1. Operator-Voraussetzungen erfüllen (Token, System-Policy, CODEOWNERS-Enforcement).
-2. Canary: 1–2 Runner auf `MEMORY_RUNNERS`, Beobachtung Latenz/Fehlverhalten.
-3. Kuratur-Konzept + Read-only-Token (G2), dann Reifegrad 2.
+1. **Verpflichtende Aktivierungsblocker klären** (vor jedem Merge-Nutzen):
+   (a) serverseitig schreibgeschütztes Fabrik-Token beim OTA-Betreiber
+   (derzeit nicht verfügbar — Blocker, kein Ersatzdienst); (b) dediziertes
+   Fabrik-Token + Token-Datei + System-Policy-Denys auslegen; (c)
+   `require_code_owner_reviews` auf `main` aktivieren (Befehl oben).
+2. Canary: 1–2 Runner auf `MEMORY_RUNNERS`, Beobachtung Latenz/Fehlverhalten
+   — erst nach Klärung von Blocker (a).
+3. Kuratur-Konzept, dann Reifegrad 2.
 4. Präregistrierte Pilot-Stufen 1–3 (`learning-design/pilot-experiment-design.md`);
    getrennte, nicht vermischte PRs für die Prompt-/Skill-/Regelmaßnahmen aus
    dem Kandidatenkatalog (Edit-Disziplin MC014 zuerst).

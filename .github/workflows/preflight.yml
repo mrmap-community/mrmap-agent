@@ -270,6 +270,10 @@ jobs:
           INPUT_DIR: ${{ runner.temp }}/repair-input-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-${{ inputs.round }}
           PATCH: ${{ runner.temp }}/repair-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.issue }}-${{ inputs.round }}.patch
           AGENT_MODEL: ${{ vars.AGENT_MODEL }}
+          MEMORY_RUNNERS: ${{ vars.MEMORY_RUNNERS }}
+          MEMORY_IDENTITAET: ${{ vars.MEMORY_IDENTITAET }}
+          MEMORY_MCP_URL: ${{ vars.MEMORY_MCP_URL }}
+          MEMORY_MCP_HOST: ${{ vars.MEMORY_MCP_HOST }}
           OPENCODE_DISABLE_FREE_MODELS: '1'
           GIT_LFS_SKIP_SMUDGE: '1'
           GIT_TERMINAL_PROMPT: '0'

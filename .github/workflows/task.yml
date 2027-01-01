@@ -226,6 +226,10 @@ jobs:
           SERENA_CHECKOUT_RUNNERS: ${{ vars.SERENA_CHECKOUT_RUNNERS }}
           SERENA_EDIT_RUNNERS: ${{ vars.SERENA_EDIT_RUNNERS }}
           SONAR_RUNNERS: ${{ vars.SONAR_RUNNERS }}
+          MEMORY_RUNNERS: ${{ vars.MEMORY_RUNNERS }}
+          MEMORY_IDENTITAET: ${{ vars.MEMORY_IDENTITAET }}
+          MEMORY_MCP_URL: ${{ vars.MEMORY_MCP_URL }}
+          MEMORY_MCP_HOST: ${{ vars.MEMORY_MCP_HOST }}
           GH_READ_TOKEN_RUNNERS: ${{ vars.GH_READ_TOKEN_RUNNERS }}
           READ_TOKEN_DIGEST: ${{ needs.prepare.outputs.read_token_digest }}
           AGENT_CANARY_RUNNERS: ${{ vars.AGENT_CANARY_RUNNERS }}
@@ -936,6 +940,10 @@ jobs:
           SERENA_CHECKOUT_RUNNERS: ${{ vars.SERENA_CHECKOUT_RUNNERS }}
           SERENA_EDIT_RUNNERS: ${{ vars.SERENA_EDIT_RUNNERS }}
           SONAR_RUNNERS: ${{ vars.SONAR_RUNNERS }}
+          MEMORY_RUNNERS: ${{ vars.MEMORY_RUNNERS }}
+          MEMORY_IDENTITAET: ${{ vars.MEMORY_IDENTITAET }}
+          MEMORY_MCP_URL: ${{ vars.MEMORY_MCP_URL }}
+          MEMORY_MCP_HOST: ${{ vars.MEMORY_MCP_HOST }}
           GH_READ_TOKEN_RUNNERS: ${{ vars.GH_READ_TOKEN_RUNNERS }}
           READ_TOKEN_DIGEST: ${{ needs.prepare.outputs.read_token_digest }}
           AGENT_CANARY_RUNNERS: ${{ vars.AGENT_CANARY_RUNNERS }}
