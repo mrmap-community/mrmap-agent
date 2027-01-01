@@ -375,12 +375,18 @@ Zehn Feststellungen der Durchsicht wurden vor dem Merge behoben:
    **Achtung:** Runner-Namen ändern sich bei jeder Container-Recreation —
    `MEMORY_RUNNERS` nach jedem Rollout auf die neuen Namen nachziehen, sonst
    bleibt die Injektion harmlos deaktiviert.
-2. **Kuratur gebaut (01.01.2027):** `memory-curate.yml` + `curate_memory.py`
-   sind gemergt, Secret `OTA_FABRIK_WRITE_TOKEN` gesetzt; die sechs
-   Phase-1-Records sind per Freigabe-PR auf `aktiv` gehoben und werden beim
-   Merge ins Fabrik-Gedächtnis kuratiert. Offen bleibt das Befüllen der
-   Dokumentenbibliothek über die Pflege-Oberfläche (Kandidaten liegen unter
-   `~/fabrik-dokumente/` bereit).
+2. **Kuratur scharf (01.01.2027):** Die sechs Phase-1-Records sind per
+   Freigabe-PR auf `aktiv` gehoben und kuratiert (manueller Erstanlauf vom
+   Host; Runner-Sicht und Idempotenz verifiziert: 6 Marker, Zweitanlauf
+   `unveraendert=6`). **Bekannte Störung:** Der Wartungs-Runner
+   `grounded-maintenance-host` nimmt keine Jobs mehr an
+   (Broker-Session-Konflikt nach Listener-Absturz; Neustart und
+   Disable/Enable halfen nicht, Neuregistrierung liegt beim Maintainer).
+   Bis zur Reparatur läuft die Kuratur nach Merges manuell
+   (`automation/curate_memory.py --apply` mit dem Secret-Schlüssel) —
+   der Workflow selbst ist einsatzbereit und idempotent. Offen bleibt das
+   Befüllen der Dokumentenbibliothek über die Pflege-Oberfläche
+   (Kandidaten liegen unter `~/fabrik-dokumente/` bereit).
 3. Präregistrierte Pilot-Stufen 1–3 (`learning-design/pilot-experiment-design.md`);
    getrennte, nicht vermischte PRs für die Prompt-/Skill-/Regelmaßnahmen aus
    dem Kandidatenkatalog (Edit-Disziplin MC014 zuerst).
