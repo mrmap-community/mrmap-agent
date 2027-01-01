@@ -53,14 +53,16 @@
   "applicable_versions": [
     "mrmap develop/main per last_observed_at"
   ],
-  "status": "kandidat",
+  "status": "aktiv",
   "superseded_by": null,
   "retrieval_count": 0,
   "validated_use_count": 0,
   "freigabe": {
     "regeln": "Aktivierung nur durch Merge eines Status-Wechsels kandidat->aktiv durch @jokiefer (CODEOWNERS memory/). Agenten duerfen diesen Record nur als Kandidat lesen und nie selbst aktivieren.",
     "widerruf": "Revert des Status-Commits plus memory_forget der abgeleiteten MCP-Notiz (memory_id) durch die Kuratur.",
-    "wiederherstellbarkeit": "Kanonische Quelle ist dieser versionierte Record; die MCP-Notiz ist eine derivierte, loeschbare Kopie."
+    "wiederherstellbarkeit": "Kanonische Quelle ist dieser versionierte Record; die MCP-Notiz ist eine derivierte, loeschbare Kopie.",
+    "aktiviert_am": "2027-01-01",
+    "aktiviert_durch": "@jokiefer (Ausdruecklicher Auftrag 'mach alles selbststaendig', 01.01.2027)"
   },
   "gedaechnis_notiz": {
     "content": "Retention/Selection-Fehlermuster: Bei Retention-/Selection-Aufgaben im Registry-Modul zuerst die bestehenden Retention-Tests und das assertNumQueries(4)+LIMIT-Muster aus PR #2363 lesen; Feld-/Mapping-Definitionen der Selection vor der Implementierung pruefen.\nWann abrufen: Aenderung an Retention-Logik oder Selection-Mappings; CI-Fehlschlaege mit Query-Count-/Mapping-Fehlerbild.\nGilt nicht, wenn: Retention-Modul strukturell refactoriert wurde — dann aktuelle Tests und PR #2363 diff erneut pruefen.\nQuelle: issue #1505, PR #2363; Evidenz: B; Faelle: 21.\nStatus: kandidat",
@@ -71,7 +73,7 @@
       "scope:repository",
       "typ:episodisch",
       "evidenz:B",
-      "status:kandidat",
+      "status:aktiv",
       "rolle:build",
       "rolle:mrmap-repair",
       "rolle:mrmap-review",

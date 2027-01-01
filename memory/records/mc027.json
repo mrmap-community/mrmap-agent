@@ -62,14 +62,16 @@
   "applicable_versions": [
     "mrmap develop/main per last_observed_at"
   ],
-  "status": "kandidat",
+  "status": "aktiv",
   "superseded_by": null,
   "retrieval_count": 0,
   "validated_use_count": 0,
   "freigabe": {
     "regeln": "Aktivierung nur durch Merge eines Status-Wechsels kandidat->aktiv durch @jokiefer (CODEOWNERS memory/). Agenten duerfen diesen Record nur als Kandidat lesen und nie selbst aktivieren.",
     "widerruf": "Revert des Status-Commits plus memory_forget der abgeleiteten MCP-Notiz (memory_id) durch die Kuratur.",
-    "wiederherstellbarkeit": "Kanonische Quelle ist dieser versionierte Record; die MCP-Notiz ist eine derivierte, loeschbare Kopie."
+    "wiederherstellbarkeit": "Kanonische Quelle ist dieser versionierte Record; die MCP-Notiz ist eine derivierte, loeschbare Kopie.",
+    "aktiviert_am": "2027-01-01",
+    "aktiviert_durch": "@jokiefer (Ausdruecklicher Auftrag 'mach alles selbststaendig', 01.01.2027)"
   },
   "gedaechnis_notiz": {
     "content": "Komponenten-Wiederverwendung zuerst: Vor jeder neuen React-Komponente, jedem Hook, jeder Utility und jedem Serializer vorhandene Loesungen suchen (Serena/glob) und in der PR-Beschreibung nennen; Neuschaffung nur mit Begruendung. Beispiele bereits bestehender Loesungen: JobParametersDialog, useDjangoPermissions, BaseFieldsModelSerializer.\nWann abrufen: bevor neue Komponenten/Hooks/Utilities/Serializer oder eine zweite Implementierung bestehender Logik geplant wird.\nGilt nicht, wenn: die vorhandene Loesung fachlich nachweislich nicht passt — dann Begruendungspflicht; Ziel ist Wartbarkeit, nicht maximale Abstraktion.\nQuelle: PR #2009 #2292 #2017 #2000 #1916 #1867 #1876 #1777 #1937; Evidenz: A; Faelle: 20.\nStatus: kandidat",
@@ -80,7 +82,7 @@
       "scope:project",
       "typ:transaktiv",
       "evidenz:A",
-      "status:kandidat",
+      "status:aktiv",
       "rolle:build",
       "rolle:mrmap-build",
       "rolle:explore",

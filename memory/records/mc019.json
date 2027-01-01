@@ -48,14 +48,16 @@
   "applicable_versions": [
     "mrmap develop/main per last_observed_at"
   ],
-  "status": "kandidat",
+  "status": "aktiv",
   "superseded_by": null,
   "retrieval_count": 0,
   "validated_use_count": 0,
   "freigabe": {
     "regeln": "Aktivierung nur durch Merge eines Status-Wechsels kandidat->aktiv durch @jokiefer (CODEOWNERS memory/). Agenten duerfen diesen Record nur als Kandidat lesen und nie selbst aktivieren.",
     "widerruf": "Revert des Status-Commits plus memory_forget der abgeleiteten MCP-Notiz (memory_id) durch die Kuratur.",
-    "wiederherstellbarkeit": "Kanonische Quelle ist dieser versionierte Record; die MCP-Notiz ist eine derivierte, loeschbare Kopie."
+    "wiederherstellbarkeit": "Kanonische Quelle ist dieser versionierte Record; die MCP-Notiz ist eine derivierte, loeschbare Kopie.",
+    "aktiviert_am": "2027-01-01",
+    "aktiviert_durch": "@jokiefer (Ausdruecklicher Auftrag 'mach alles selbststaendig', 01.01.2027)"
   },
   "gedaechnis_notiz": {
     "content": "Recherche-Disziplin: Vor jeder Aussenrecherche zuerst das Gedaechtnis abfragen; gefundene Fakten nur nach Aktualitaetspruefung verwenden; neue Ergebnisse immer mit URL und Datum notieren, Widersprueche dokumentieren.\nWann abrufen: bei Beginn externer Recherche zu Doku, APIs oder Projektpraedenzfaellen.\nGilt nicht, wenn: objektive Tests/CI die Antwort direkt liefern — diese haben Vorrang.\nQuelle: issue #2298, P3-Analyse (44 Doppelrecherchen); Evidenz: B.\nStatus: kandidat",
@@ -66,7 +68,7 @@
       "scope:project",
       "typ:prozedural",
       "evidenz:B",
-      "status:kandidat",
+      "status:aktiv",
       "rolle:build",
       "rolle:explore",
       "rolle:mrmap-repair",
