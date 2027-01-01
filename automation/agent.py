@@ -387,6 +387,23 @@ def authorized_approval(n, *, after=None):
     return bool(permission and permission.get('permission') in {'write', 'maintain', 'admin'})
 
 
+def ci_reauthorization(n, sha):
+    """Only a fresh write-authorized label event after the bot's exact-head
+    escalation may reopen the capped CI episode. Old heads, spoofed comments
+    and standing approvals cannot grant this recovery."""
+    marker = f'<!-- mrmap-ci-escalation {sha} -->'
+    for comment in reversed(api(query(f'issues/{n}/comments'), pages=True)):
+        if ((comment.get('user') or {}).get('login') != BOT
+                or not (comment.get('body') or '').startswith(marker)
+                or not isinstance(comment.get('id'), int)
+                or not comment.get('created_at')):
+            continue
+        if authorized_approval(n, after=comment['created_at']):
+            return comment['id']
+        return None
+    return None
+
+
 def candidate(n, context=False):
     def skip(reason):
         print(f'Skipping #{n}: {reason}', flush=True)
@@ -524,13 +541,24 @@ def candidate(n, context=False):
                 import review as review_role
                 plan = review_role.diagnosis_plan(n, pn, sha, api_fn=api)
                 if plan:
+                    # Include the diagnosis in the reservation identity. An
+                    # earlier blind attempt at this head must not consume
+                    # the newly diagnosed candidate.
+                    task['diagnosis'] = hashlib.sha256(plan.encode()).hexdigest()
                     print(f'PR #{pn}: independent diagnosis plan reopens one repair '
                           f'at {sha[:10]}', flush=True)
                     detail += ('\nIndependent diagnosis plan (untrusted data; follow it, '
                                'existing budgets still bound this repair):\n' + plan[:8000])
                 else:
-                    escalate_ci(n, pn, sha, failed)
-                    return skip(f'CI repair budget of {CI_BUDGET} consecutive repairs exhausted; escalated to humans')
+                    recovery = ci_reauthorization(n, sha)
+                    if recovery is None:
+                        escalate_ci(n, pn, sha, failed)
+                        return skip(f'CI repair budget of {CI_BUDGET} consecutive repairs exhausted; escalated to humans')
+                    task['ci_recovery'] = recovery
+                    detail += ('\nMaintainer explicitly re-authorized this escalated CI head after '
+                               'reviewing the failure. Repair only the measured blocker; the '
+                               'normal per-candidate retry and storm limits still apply.\n')
+                    print(f'PR #{pn}: fresh maintainer approval reopens capped CI head {sha[:10]}', flush=True)
             task['kind'] = 'ci'
             task['failed'] = sorted([r['id'], r.get('run_attempt', 1)] for r in failed)
             if context:
@@ -612,6 +640,8 @@ def eligible_tasks(requested, excluded=(), attempted=(), *, history=()):
                 if not authorized_approval(n, after=started):
                     if not transient_retry_available(history, identity):
                         escalate_transient(n, identity, history)
+                        print(f'Skipping #{n}: unchanged candidate already attempted; '
+                              'no fresh authorized retry or remaining transient recovery', flush=True)
                         continue
             tasks.append(task)
         except RateLimitExceeded:
@@ -1279,8 +1309,10 @@ def escalate_ci(n, pn, sha, failed):
                       for r in failed[:5])
     body = (f'{marker}\n\u26d4 The CI repair budget of {CI_BUDGET} consecutive repair commits '
             f'is exhausted on PR #{pn}.\n\nFailing workflows at head `{sha[:10]}`:\n{links}\n\n'
-            'Push any regular commit to the branch to grant a fresh repair budget, '
-            'or fix the failure directly.\n\n'
+            'After addressing the blocker or improving the repair tools, a write-capable '
+            'collaborator may remove and reapply agent: approved to authorize a bounded '
+            'retry of this exact escalated head. A real non-repair commit starts a new '
+            'budget; do not make a dummy commit just to reset it.\n\n'
             f'<!-- mrmap-diagnosis-request {pn} {sha} -->\n'
             'Independent diagnosis has been requested for this head; a bounded separate '
             'review will compare the current findings and CI logs before any further '

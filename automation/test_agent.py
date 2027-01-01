@@ -274,8 +274,39 @@ class TaskSelection(unittest.TestCase):
                 patch.object(review, 'diagnosis_plan', return_value=plan) as granted:
             task = self.candidate(ci=True)
         self.assertEqual(task['kind'], 'ci')
+        self.assertEqual(task['diagnosis'], agent.hashlib.sha256(plan.encode()).hexdigest())
+        self.assertNotEqual(agent.candidate_key(task),
+                            agent.candidate_key({k: v for k, v in task.items() if k != 'diagnosis'}))
         self.assertEqual(self.comments, [])
         granted.assert_called_once()
+
+    def test_ci_cap_reopens_after_exact_escalation_and_fresh_approval(self):
+        self.ci_failure()
+        self.repair_commits(3)
+        self.comments = [{'id': 42, 'user': {'login': agent.BOT},
+                          'body': f'<!-- mrmap-ci-escalation {self.sha} -->\nblocked',
+                          'created_at': '2026-12-01T10:00:00Z'}]
+        with patch.object(agent, 'CI_BUDGET', 3), \
+                patch.object(agent, 'authorized_approval', return_value=True) as approval:
+            task = self.candidate(ci=True)
+        self.assertEqual(task['kind'], 'ci')
+        self.assertEqual(task['ci_recovery'], 42)
+        approval.assert_any_call(7, after='2026-12-01T10:00:00Z')
+
+    def test_ci_cap_denies_standing_approval_and_spoofed_or_stale_escalation(self):
+        self.ci_failure()
+        self.repair_commits(3)
+        marker = f'<!-- mrmap-ci-escalation {self.sha} -->'
+        for author, body, fresh in [
+                (agent.BOT, marker, False),
+                ('stranger', marker, True),
+                (agent.BOT, '<!-- mrmap-ci-escalation ' + 'b' * 40 + ' -->', True)]:
+            self.comments = [{'id': 42, 'user': {'login': author}, 'body': body,
+                              'created_at': '2026-12-01T10:00:00Z'}]
+            with patch.object(agent, 'CI_BUDGET', 3), \
+                    patch.object(agent, 'authorized_approval',
+                                 side_effect=lambda n, after=None: after is None or fresh):
+                self.assertIsNone(self.candidate(ci=True))
 
     def test_pause_leaves_a_visible_marker_comment_on_the_issue(self):
         # Production case #1692: the bot paused with `agent: paused` and zero
