@@ -1,0 +1,46 @@
+name: Curate factory memory
+# Reifegrad 3: traegt geprüfte Records (status: aktiv) aus memory/ in das
+# Fabrik-Gedächtnis ein. Laeuft nur auf dem dedizierten Wartungs-Runner, NIE
+# auf den Agent-Runnern; der Lese-/Schreib-Schluessel liegt ausschliesslich
+# hier als Repo-Secret. Schreibpfad ist idempotent und fail-closed.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Nur Plan anzeigen (keine Schreibungen)
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - 'memory/**'
+      - 'automation/curate_memory.py'
+      - '.github/workflows/memory-curate.yml'
+permissions:
+  contents: read
+concurrency:
+  group: memory-curate
+  cancel-in-progress: false
+jobs:
+  curate:
+    if: github.repository == 'mrmap-community/mrmap-agent' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, grounded-maintenance]
+    timeout-minutes: 10
+    env:
+      OTA_FABRIK_WRITE_TOKEN: ${{ secrets.OTA_FABRIK_WRITE_TOKEN }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Kuratur ausführen
+        env:
+          MEMORY_MCP_URL: http://10.99.21.254:8091/gedaechtnis/mcp
+          MEMORY_MCP_HOST: ota-erweiterungen
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            python3 -I automation/curate_memory.py \
+              --records-dir memory/records --index memory/index.json --dry-run
+          else
+            python3 -I automation/curate_memory.py \
+              --records-dir memory/records --index memory/index.json --apply
+          fi
