@@ -1,0 +1,77 @@
+{
+  "schema": "mrmap-memory-record/1",
+  "id": "MC002",
+  "title": "Monitoring-Probe-Builder-Architektur ist bekannt (Issue #742)",
+  "project": "mrmap",
+  "repository": "mrmap",
+  "scope": "repository",
+  "roles": [
+    "build",
+    "mrmap-review",
+    "explore"
+  ],
+  "domains": [
+    "backend",
+    "monitoring"
+  ],
+  "memory_type": "semantisch",
+  "trigger_conditions": [
+    "Arbeit an Monitoring-/Probe-Request-Modulen",
+    "Onboarding in unbekannte Probe-Request-Klassen"
+  ],
+  "lesson": "Die Klassenarchitektur der Monitoring-Probe-Builder (Issue #742) ist seit Dezember stabil dokumentiert; wiederholtes vollstaendiges Erlesen (34 Build-Sessions) kann durch gezielten Abruf und Serena-Verifikation am aktuellen Code ersetzt werden.",
+  "procedure": [],
+  "counterexamples": [],
+  "applicability_constraints": [
+    "nur solange die Klassenstruktur besteht",
+    "loest bei Nutzung zwingend eine Code-Verifikation (Serena) aus",
+    "kein Ersatz fuer das Lesen des konkreten Dateibezugs"
+  ],
+  "evidence": [
+    "issue #742"
+  ],
+  "supporting_cases": [
+    "34 Build-Sessions 14.-25.12.2026"
+  ],
+  "contradicting_cases": [],
+  "source_agent_roles": [
+    "build"
+  ],
+  "confidence": "medium",
+  "evidence_quality": "B",
+  "first_observed_at": "2026-12-14",
+  "last_observed_at": "2026-12-25",
+  "available_at": "2026-12-25",
+  "applicable_versions": [
+    "mrmap develop/main per last_observed_at"
+  ],
+  "status": "kandidat",
+  "superseded_by": null,
+  "retrieval_count": 0,
+  "validated_use_count": 0,
+  "freigabe": {
+    "regeln": "Aktivierung nur durch Merge eines Status-Wechsels kandidat->aktiv durch @jokiefer (CODEOWNERS memory/). Agenten duerfen diesen Record nur als Kandidat lesen und nie selbst aktivieren.",
+    "widerruf": "Revert des Status-Commits plus memory_forget der abgeleiteten MCP-Notiz (memory_id) durch die Kuratur.",
+    "wiederherstellbarkeit": "Kanonische Quelle ist dieser versionierte Record; die MCP-Notiz ist eine derivierte, loeschbare Kopie."
+  },
+  "gedaechnis_notiz": {
+    "content": "Monitoring-Probe-Builder-Architektur: Die Struktur der Probe-Builder (Issue #742) ist bekannt; bei Arbeit an Monitoring-/Probe-Request-Modulen zuerst diese Referenz nutzen und dann am aktuellen Code (Serena) verifizieren.\nWann abrufen: Arbeit an Monitoring- oder Probe-Request-Modulen.\nGilt nicht, wenn: Klassenstruktur sich geaendert hat — dann Code als Wahrheit.\nQuelle: issue #742; Evidenz: B; Faelle: 34.\nStatus: kandidat",
+    "kind": "fakt",
+    "tags": [
+      "mrmap",
+      "repo:mrmap",
+      "scope:repository",
+      "typ:semantisch",
+      "evidenz:B",
+      "status:kandidat",
+      "rolle:build",
+      "rolle:mrmap-review",
+      "rolle:explore",
+      "dom:backend",
+      "dom:monitoring",
+      "herkunft:build"
+    ],
+    "memory_id": null
+  },
+  "source": "MC002 | extrahiert und bewertet in learning-design (validated-memory-candidates.json)"
+}

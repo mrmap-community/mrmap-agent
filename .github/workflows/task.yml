@@ -226,6 +226,10 @@ jobs:
           SERENA_CHECKOUT_RUNNERS: ${{ vars.SERENA_CHECKOUT_RUNNERS }}
           SERENA_EDIT_RUNNERS: ${{ vars.SERENA_EDIT_RUNNERS }}
           SONAR_RUNNERS: ${{ vars.SONAR_RUNNERS }}
+          MEMORY_RUNNERS: ${{ vars.MEMORY_RUNNERS }}
+          MEMORY_IDENTITAET: ${{ vars.MEMORY_IDENTITAET }}
+          MEMORY_MCP_URL: ${{ vars.MEMORY_MCP_URL }}
+          MEMORY_MCP_HOST: ${{ vars.MEMORY_MCP_HOST }}
           GH_READ_TOKEN_RUNNERS: ${{ vars.GH_READ_TOKEN_RUNNERS }}
           READ_TOKEN_DIGEST: ${{ needs.prepare.outputs.read_token_digest }}
           AGENT_CANARY_RUNNERS: ${{ vars.AGENT_CANARY_RUNNERS }}
@@ -497,6 +501,20 @@ jobs:
               [[ -f "$repo_config" ]] || printf '{}' > "$repo_config"
               jq --argjson sonar "$sonar_entry" '.mcp.servers.sonarqube = $sonar' "$repo_config" > "$repo_config.sonar" && mv "$repo_config.sonar" "$repo_config"
               echo "SonarQube read-only MCP enabled for $RUNNER_NAME"
+            fi
+          fi
+          # Opt-in OTA memory (gedaechtnis) read-only integration for agent
+          # roles (learning pilot phase 1, docs/memory-integration.md): off by
+          # default. The in-image gate enables it only for runners named in
+          # the MEMORY_RUNNERS repository variable, and only when the dedicated
+          # token file, the factory identity plugin and the system-level
+          # write-tool deny policies are all provisioned. It never fails the
+          # job; runners on old images (no gate file) stay untouched.
+          if [[ -f /opt/mrmap-runner/memory_gate.py ]]; then
+            python3 -I /opt/mrmap-runner/memory_gate.py --work "$work" --repo "$work/repo" \
+              || echo "memory_gate: skipped (integration stays disabled)"
+            if [[ -f "$work/opencode.json" ]]; then
+              export OPENCODE_CONFIG="$work/opencode.json"
             fi
           fi
           # Never publish raw model output; it may contain local credentials.
@@ -922,6 +940,10 @@ jobs:
           SERENA_CHECKOUT_RUNNERS: ${{ vars.SERENA_CHECKOUT_RUNNERS }}
           SERENA_EDIT_RUNNERS: ${{ vars.SERENA_EDIT_RUNNERS }}
           SONAR_RUNNERS: ${{ vars.SONAR_RUNNERS }}
+          MEMORY_RUNNERS: ${{ vars.MEMORY_RUNNERS }}
+          MEMORY_IDENTITAET: ${{ vars.MEMORY_IDENTITAET }}
+          MEMORY_MCP_URL: ${{ vars.MEMORY_MCP_URL }}
+          MEMORY_MCP_HOST: ${{ vars.MEMORY_MCP_HOST }}
           GH_READ_TOKEN_RUNNERS: ${{ vars.GH_READ_TOKEN_RUNNERS }}
           READ_TOKEN_DIGEST: ${{ needs.prepare.outputs.read_token_digest }}
           AGENT_CANARY_RUNNERS: ${{ vars.AGENT_CANARY_RUNNERS }}
@@ -1144,6 +1166,20 @@ jobs:
               [[ -f "$repo_config" ]] || printf '{}' > "$repo_config"
               jq --argjson sonar "$sonar_entry" '.mcp.servers.sonarqube = $sonar' "$repo_config" > "$repo_config.sonar" && mv "$repo_config.sonar" "$repo_config"
               echo "SonarQube read-only MCP enabled for $RUNNER_NAME"
+            fi
+          fi
+          # Opt-in OTA memory (gedaechtnis) read-only integration for agent
+          # roles (learning pilot phase 1, docs/memory-integration.md): off by
+          # default. The in-image gate enables it only for runners named in
+          # the MEMORY_RUNNERS repository variable, and only when the dedicated
+          # token file, the factory identity plugin and the system-level
+          # write-tool deny policies are all provisioned. It never fails the
+          # job; runners on old images (no gate file) stay untouched.
+          if [[ -f /opt/mrmap-runner/memory_gate.py ]]; then
+            python3 -I /opt/mrmap-runner/memory_gate.py --work "$work" --repo "$work/repo" \
+              || echo "memory_gate: skipped (integration stays disabled)"
+            if [[ -f "$work/opencode.json" ]]; then
+              export OPENCODE_CONFIG="$work/opencode.json"
             fi
           fi
           marker=$(cat /proc/sys/kernel/random/uuid)

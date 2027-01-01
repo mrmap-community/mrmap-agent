@@ -160,6 +160,10 @@ jobs:
       AGENT_REVIEW_CORRECTIONS: ${{ vars.AGENT_REVIEW_CORRECTIONS }}
       OPENCODE_DISABLE_FREE_MODELS: '1'
       SERENA_RUNNERS: ${{ vars.SERENA_RUNNERS }}
+      MEMORY_RUNNERS: ${{ vars.MEMORY_RUNNERS }}
+      MEMORY_IDENTITAET: ${{ vars.MEMORY_IDENTITAET }}
+      MEMORY_MCP_URL: ${{ vars.MEMORY_MCP_URL }}
+      MEMORY_MCP_HOST: ${{ vars.MEMORY_MCP_HOST }}
       GH_READ_TOKEN_RUNNERS: ${{ vars.GH_READ_TOKEN_RUNNERS }}
       READ_TOKEN_DIGEST: ${{ needs.prepare.outputs.read_token_digest }}
       AGENT_CANARY_RUNNERS: ${{ vars.AGENT_CANARY_RUNNERS }}
@@ -336,6 +340,17 @@ jobs:
               agent_flag=(--agent mrmap-diagnosis)
             else
               agent_flag=(--agent mrmap-review)
+            fi
+          fi
+          # Opt-in OTA memory (gedaechtnis) read-only integration for the
+          # review and diagnosis roles (learning pilot phase 1,
+          # docs/memory-integration.md): off by default; see the task.yml
+          # gate comment for the full condition list. Never fails the job.
+          if [[ -f /opt/mrmap-runner/memory_gate.py ]]; then
+            python3 -I /opt/mrmap-runner/memory_gate.py --work "$work" --repo "$work/repo" \
+              || echo "memory_gate: skipped (integration stays disabled)"
+            if [[ -f "$work/opencode.json" ]]; then
+              export OPENCODE_CONFIG="$work/opencode.json"
             fi
           fi
           marker=$(cat /proc/sys/kernel/random/uuid)

@@ -1,0 +1,81 @@
+{
+  "schema": "mrmap-memory-record/1",
+  "id": "MC029",
+  "title": "Kein zweites Framework/Harness/Runner und keine zweite parallele Implementierung bestehender Logik",
+  "project": "mrmap",
+  "repository": "mrmap",
+  "scope": "project",
+  "roles": [
+    "build",
+    "mrmap-build",
+    "explore"
+  ],
+  "domains": [
+    "architektur"
+  ],
+  "memory_type": "transaktiv",
+  "trigger_conditions": [
+    "Plan eines neuen Test-Harness, Frameworks, Runners, Mappers, Policy- oder Serializer-Systems"
+  ],
+  "lesson": "Der Hauptentwickler hat >=10x die Wiederverwendung bestehender Tests/Runner/CI/Komponenten und 5x den Verzicht auf Parallelbau von Mapper/Policy/Serializer-Logik gefordert (Beispiele: #1876 1863-Zln-Harness, #1867 Selector-Engine, #1777/#1844 Eigenbau-Benchmark). Bestehende Infrastruktur: Mapper-Fabrik, xml_mapper, Browser-Harness, Benchmarks.",
+  "procedure": [
+    "Vor neuem Harness/Framework die vorhandene Infrastruktur pruefen (Mapper-Fabrik, xml_mapper, Browser-Harness, Benchmarks) und den Bestand in der PR-Beschreibung nennen",
+    "Eigenbau nur mit dokumentiertem Grund und Abgrenzung"
+  ],
+  "counterexamples": [],
+  "applicability_constraints": [
+    "Bestandsverzeichnis folgt dem Code — bei Nutzung Serena-Verifikation",
+    "bewusste Abloesungen bestehender Systeme sind mit Architekturnachweis erlaubt"
+  ],
+  "evidence": [
+    "PR #1876",
+    "PR #1867",
+    "PR #1777",
+    "PR #1844",
+    "PR #2009",
+    "PR #2292"
+  ],
+  "supporting_cases": [
+    ">=10 + 5 gesicherte menschliche Review-Forderungen"
+  ],
+  "contradicting_cases": [],
+  "source_agent_roles": [
+    "mensch"
+  ],
+  "confidence": "high",
+  "evidence_quality": "A",
+  "first_observed_at": "2026-12-12",
+  "last_observed_at": "2026-12-31",
+  "available_at": "2026-12-12",
+  "applicable_versions": [
+    "mrmap develop/main per last_observed_at"
+  ],
+  "status": "kandidat",
+  "superseded_by": null,
+  "retrieval_count": 0,
+  "validated_use_count": 0,
+  "freigabe": {
+    "regeln": "Aktivierung nur durch Merge eines Status-Wechsels kandidat->aktiv durch @jokiefer (CODEOWNERS memory/). Agenten duerfen diesen Record nur als Kandidat lesen und nie selbst aktivieren.",
+    "widerruf": "Revert des Status-Commits plus memory_forget der abgeleiteten MCP-Notiz (memory_id) durch die Kuratur.",
+    "wiederherstellbarkeit": "Kanonische Quelle ist dieser versionierte Record; die MCP-Notiz ist eine derivierte, loeschbare Kopie."
+  },
+  "gedaechnis_notiz": {
+    "content": "Kein zweites Framework/Harness/Runner: Vor neuem Harness, Framework, Runner, Mapper, Policy- oder Serializer-System zuerst die vorhandene Infrastruktur pruefen (Mapper-Fabrik, xml_mapper, Browser-Harness, Benchmarks) und Bestand plus ggf. Eigenbau-Grund in der PR-Beschreibung nennen.\nWann abrufen: bei Plan eines neuen Harness/Frameworks/Runners oder zweiter Implementierung bestehender Logik.\nGilt nicht, wenn: ein Architekturnachweis die Abloesung begruendet.\nQuelle: PR #1876 #1867 #1777 #1844 #2009 #2292; Evidenz: A; Faelle: 15.\nStatus: kandidat",
+    "kind": "ablauf",
+    "tags": [
+      "mrmap",
+      "repo:mrmap",
+      "scope:project",
+      "typ:transaktiv",
+      "evidenz:A",
+      "status:kandidat",
+      "rolle:build",
+      "rolle:mrmap-build",
+      "rolle:explore",
+      "dom:architektur",
+      "herkunft:mensch"
+    ],
+    "memory_id": null
+  },
+  "source": "MC029 (menschliche Reviews) | extrahiert und bewertet in learning-design (validated-memory-candidates.json)"
+}

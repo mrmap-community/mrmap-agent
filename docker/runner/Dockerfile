@@ -101,5 +101,11 @@ RUN export HOME=/root && git init -q /opt/serena \
  && rm -rf .git /opt/serena-build /root/.cache/uv \
  && chmod -R go-w /opt/serena /opt/serena-seed
 COPY --chown=0:0 --chmod=0644 serena_pilot.py /opt/mrmap-runner/serena_pilot.py
+# Opt-in OTA memory integration (docs/memory-integration.md): read-only gate
+# and the fixed factory identity plugin. Both inert until the operator sets
+# MEMORY_RUNNERS and provisions the dedicated token file and system denies.
+COPY --chown=0:0 --chmod=0644 memory_gate.py /opt/mrmap-runner/memory_gate.py
+RUN install -d -o root -g root -m 0755 /opt/mrmap-plugins/ota-sitzung-fabrik
+COPY --chown=0:0 --chmod=0644 plugins/ota-sitzung-fabrik/index.js /opt/mrmap-plugins/ota-sitzung-fabrik/index.js
 WORKDIR /home/runner
 ENTRYPOINT ["/usr/bin/python3", "-I", "/opt/mrmap-runner/fleet.py", "runner"]
