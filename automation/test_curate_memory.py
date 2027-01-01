@@ -249,7 +249,7 @@ class WorkflowSicherheit(unittest.TestCase):
         self.assertEqual(data["permissions"], {"contents": "read"})
         self.assertIn("concurrency", data)
         job = data["jobs"]["curate"]
-        self.assertEqual(job["runs-on"], ["self-hosted", "grounded-maintenance"])
+        self.assertEqual(job["runs-on"], ["grounded-maintenance"])
         self.assertLessEqual(job["timeout-minutes"], 15)
         dumped = json.dumps(job)
         self.assertIn("secrets.OTA_FABRIK_WRITE_TOKEN", dumped)
