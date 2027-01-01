@@ -83,6 +83,13 @@ reservations across runs (including queued and hosted validation work; default
 `AGENT_CI_REPAIR_BUDGET` is the number of consecutive repair commits the agent
 may push for one CI episode before it stops and posts an escalation comment on
 the issue (default 8); any regular commit on the branch restarts the budget.
+A trusted independent diagnosis changes the exact-head candidate identity so
+an earlier blind attempt cannot consume the diagnosis. A write-capable
+collaborator can deliberately reopen an escalated head after a tool or
+strategy improvement by removing and reapplying `agent: approved` after the
+bot's exact-head escalation. This is bounded by the existing attempt and
+storm limits: neither a standing approval nor an escalation for a different
+head grants another repair. Do not push an empty commit to reset budgets.
 Explicit artifact recovery retains its separate human entry point and is
 included in capacity observations. Native self-hosted runner scheduling still
 determines actual online capacity. No new queue, PAT or runner is needed.
