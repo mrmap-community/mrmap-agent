@@ -1,0 +1,15 @@
+name: Maintenance runner diagnostic
+# Temporärer Diagnose-Workflow: prüft, ob Jobs auf frisch erstellten
+# Runner-Gruppen mit Custom-Label angenommen werden. Nach der Diagnose
+# wieder entfernen.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ping:
+    runs-on: [maint-diag]
+    timeout-minutes: 5
+    steps:
+      - name: Hallo
+        run: echo "diag job lief auf $(hostname) unter $(whoami)"
