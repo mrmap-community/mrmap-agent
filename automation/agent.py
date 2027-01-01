@@ -886,6 +886,72 @@ def transient_retry_available(history, identity, now=None):
     return (now - done).total_seconds() >= RETRY_BACKOFF_MINUTES * streak * 60
 
 
+_PHASE_LOG_RECORD = re.compile(
+    r'(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z )?'
+    r'Phase (work-1|repair-5): exit=([0-9]{1,3}) elapsed=([0-9]{1,6})s'
+)
+
+
+def parse_failed_phase(log, stage):
+    """Only capture the workflow's fixed numeric phase record, never model
+    output or a phase-report diagnostic. Ambiguous/malformed logs give no
+    evidence. This enriches operator reporting, not retry authorization."""
+    expected = {'work': 'work-1', 'repair': 'repair-5'}.get(stage)
+    if expected is None:
+        return None
+    records = [match for line in log.splitlines()
+               if (match := _PHASE_LOG_RECORD.fullmatch(line.strip()))
+               and match[1] == expected]
+    if len(records) != 1:
+        return None
+    exit_code, elapsed = map(int, records[0].groups()[1:])
+    if not 0 < exit_code <= 255 or elapsed > 172800:
+        return None
+    return expected, exit_code, elapsed
+
+
+def failed_model_phase(run):
+    """Read only failed model-stage job logs, on the one-shot escalation path.
+    Use the controller token (not the cross-repo token); retain no log bytes."""
+    token = os.getenv('CONTROLLER_TOKEN')
+    if not token:
+        return None
+    jobs = worker_jobs(run['id']) or []
+    failed = [job for job in jobs if job_stage(job) in MODEL_STAGES
+              and job.get('status') == 'completed'
+              and job.get('conclusion') == 'failure']
+    if len(failed) != 1:
+        return None
+    job = failed[0]
+    job_id = job.get('id')
+    if not isinstance(job_id, int) or job_id <= 0:
+        return None
+    try:
+        result = subprocess.run(
+            ['gh', 'api', f'repos/{CONTROLLER}/actions/jobs/{job_id}/logs'],
+            env={**os.environ, 'GH_TOKEN': token}, capture_output=True,
+            text=True, errors='replace', timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode or len(result.stdout) > 2_000_000:
+        return None
+    return parse_failed_phase(result.stdout, job_stage(job))
+
+
+def transient_failure_description(run):
+    kind = failure_class(run) or 'unknown'
+    phase = failed_model_phase(run) if kind == 'model' else None
+    if phase is None:
+        return f'{run.get("conclusion")}, class {kind}'
+    name, exit_code, elapsed = phase
+    # GNU timeout reports 124; the failed step itself may be reported by
+    # Actions as "failure" rather than "timed_out". Both are already bounded
+    # transient failures, so only the diagnostic classification is refined.
+    if exit_code == 124:
+        kind = 'timeout'
+    return f'{run.get("conclusion")}, class {kind}; phase {name}, exit {exit_code}, elapsed {elapsed}s'
+
+
 def escalate_transient(n, identity, history):
     """A capped transient streak ends with visible evidence, not silence."""
     streak, _ = transient_state(history, identity)
@@ -896,7 +962,7 @@ def escalate_transient(n, identity, history):
         return
     runs = [run for run in history if (worker_identity(run) or ())[:2] == identity]
     links = '\n'.join(f'- run {run["run_number"]}: {run["html_url"]} '
-                      f'({run.get("conclusion")}, class {failure_class(run) or "unknown"})'
+                      f'({transient_failure_description(run)})'
                       for run in runs[-streak:][-3:])
     body = (f'{marker}\n\u26d4 Automatic recovery stopped after {streak} consecutive '
             f'infrastructure, API or model failures of this candidate '
