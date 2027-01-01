@@ -87,12 +87,21 @@ Image-Rollback nötig).
 
 ## Operator-Voraussetzungen (bewusst nicht Teil dieses PRs)
 
-1. **Dediziertes Fabrik-Token anfordern** (OTA-Betreiber): eigener
-   Betreiber-Token nur für `mrmap-fabrik`. Der OTA-Memory-MCP autorisiert
-   **pro Betreiber-Token** (verifiziert: tools/call mit fehlendem/ungültigem
-   Token ⇒ serverseitige Ablehnung; leere `ota_sitzung` ⇒ Ablehnung). Ein
-   geteiltes Token mit dem menschlichen Gedächtnis wäre **keine** technische
-   Isolation — deshalb ist das dedizierte Token Pflicht vor jeder Aktivierung.
+1. **Dediziertes Fabrik-Token beschaffen** (OTA-Plattform, nicht selbst
+   erzeugbar): Das Gedächtnis ist eine OTA-Erweiterung (Handbuch Kap. 39,
+   `bmetallica/plugin_ota-opencode`); Tokens werden **von OTA signiert und
+   je Arbeitsplatz vergeben** (`zugang.py` prüft OTAs Signaturen) — es gibt
+   keinen selbst ausstellbaren Service-Token. Praktischer Weg: dediziertes
+   OTA-Konto „mrmap-fabrik“ anlegen, die Gedächtnis-Erweiterung für seine
+   Gruppe einschalten (Einstellungen → Erweiterungen) und das diesem
+   Arbeitsplatz ausgehändigte Token als Fabrik-Token auslegen. Achtung
+   Lebenszyklus: „Anhalten widerruft, Fortsetzen gibt neues Token“ — der
+   Rollout muss die Datei dann nachziehen (z. B. Root-Arbeitsplatz-Skript).
+   Der OTA-Memory-MCP autorisiert **pro Token** (verifiziert: tools/call mit
+   fehlendem/ungültigem Token ⇒ serverseitige Ablehnung; leere `ota_sitzung`
+   ⇒ Ablehnung). Ein geteiltes Token mit dem menschlichen Gedächtnis wäre
+   **keine** technische Isolation — deshalb ist das dedizierte Token Pflicht
+   vor jeder Aktivierung.
 2. Token-Datei auslegen: `runtime/provider-a/opencode/gedaechtnis-token`
    (= `/etc/opencode/gedaechtnis-token` im Runner, ro-Mount), Modus `0440`,
    Eigentümer `root:1001` — identisch zum Muster `sonar-token`.
@@ -174,10 +183,14 @@ ist derzeit **nicht nachweisbar verfügbar** (kein Admin-/Health-Endpunkt am
 MCP erreichbar, keine geteilte Betreiber-Dokumentation auffindbar). Solange
 das Read-only-Token aussteht, gilt: **nicht aktivieren** — weder Canary auf
 Produktiv-Runnern noch Pilotläufe mit Schreibpfad. Es wird bewusst **kein
-Ersatzdienst** (Proxy, eigener Gateway-Dienst) entwickelt; die Lösung ist
-eine Betreibermaßnahme am bestehenden MCP (Token-Scopes) oder — vom Betreiber
-ausdrücklich freigegeben — eine Egress-Restriktion auf Runner-Seite. Bis zur
-Klärung bleibt `MEMORY_RUNNERS` unset (Standardzustand dieses PRs).
+Ersatzdienst** (Proxy, eigener Gateway-Dienst) entwickelt. Der richtige Ort
+für die Funktion ist die Erweiterung selbst
+(`bmetallica/plugin_ota-opencode`, Apache-2.0, `zugang.py` + `schema.sql`):
+tokenbezogene Scopes bzw. ein read-only-Service-Token — als Feature-Anfrage
+beim Erweiterungsprojekt oder als örtliche Änderung auf dem OTA-Host, der
+die Erweiterung selbst betreibt. Alternative vom Betreiber ausdrücklich
+freigegeben: eine Egress-Restriktion auf Runner-Seite. Bis zur Klärung
+bleibt `MEMORY_RUNNERS` unset (Standardzustand dieses PRs).
 
 **Curator:** Schreibende Rechte erhält später eine **separate** Identität mit
 eigenem Token und eigenem Konfigurationspfad (memory-curate.yml, Reifegrad 3,
