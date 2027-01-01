@@ -155,12 +155,11 @@ class FabrikMCP:
         except Exception as exc:
             raise CuratorError(f"{name}: Transportfehler ({type(exc).__name__})") from None
         match = re.search(r"data: (.*)", raw)
-        payload = raw
-        if match:
-            try:
-                payload = json.loads(match.group(1))
-            except ValueError:
-                raise CuratorError(f"{name}: Antwort unlesbar") from None
+        candidate = match.group(1) if match else raw
+        try:
+            payload = json.loads(candidate)
+        except ValueError:
+            raise CuratorError(f"{name}: Antwort unlesbar") from None
         if not isinstance(payload, dict) or "result" not in payload:
             raise CuratorError(f"{name}: Serverfehler ({_brief(payload, self._token)})")
         result = payload["result"]
