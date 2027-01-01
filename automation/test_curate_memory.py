@@ -85,6 +85,20 @@ class Allowlist(unittest.TestCase):
         self.assertTrue(arguments["ota_titel"])
         self.assertTrue(arguments["ota_verzeichnis"])
 
+    def test_plain_json_antwort_ohne_sse_umbruch(self):
+        # Der Server antwortet je nach Pfad ohne "data:"-Zeile.
+        plain = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {
+            "content": [{"type": "text", "text": "Memory of this session is empty."}],
+            "isError": False}}).encode()
+
+        def responder(request, timeout=None):
+            return FakeResponse(plain)
+
+        text = cm.FabrikMCP("http://10.99.21.254:8091/gedaechtnis/mcp",
+                            "ota-erweiterungen", TOKEN, opener=responder).call(
+            "memory_recall", {"query": "x"})
+        self.assertIn("empty", text)
+
 
 class Secrets(unittest.TestCase):
     def test_token_niemals_im_klartext_der_eigenen_ausgaben(self):
