@@ -45,14 +45,16 @@
   "applicable_versions": [
     "mrmap develop/main per last_observed_at"
   ],
-  "status": "kandidat",
+  "status": "aktiv",
   "superseded_by": null,
   "retrieval_count": 0,
   "validated_use_count": 0,
   "freigabe": {
     "regeln": "Aktivierung nur durch Merge eines Status-Wechsels kandidat->aktiv durch @jokiefer (CODEOWNERS memory/). Agenten duerfen diesen Record nur als Kandidat lesen und nie selbst aktivieren.",
     "widerruf": "Revert des Status-Commits plus memory_forget der abgeleiteten MCP-Notiz (memory_id) durch die Kuratur.",
-    "wiederherstellbarkeit": "Kanonische Quelle ist dieser versionierte Record; die MCP-Notiz ist eine derivierte, loeschbare Kopie."
+    "wiederherstellbarkeit": "Kanonische Quelle ist dieser versionierte Record; die MCP-Notiz ist eine derivierte, loeschbare Kopie.",
+    "aktiviert_am": "2027-01-01",
+    "aktiviert_durch": "@jokiefer (Ausdruecklicher Auftrag 'mach alles selbststaendig', 01.01.2027)"
   },
   "gedaechnis_notiz": {
     "content": "Monitoring-Probe-Builder-Architektur: Die Struktur der Probe-Builder (Issue #742) ist bekannt; bei Arbeit an Monitoring-/Probe-Request-Modulen zuerst diese Referenz nutzen und dann am aktuellen Code (Serena) verifizieren.\nWann abrufen: Arbeit an Monitoring- oder Probe-Request-Modulen.\nGilt nicht, wenn: Klassenstruktur sich geaendert hat — dann Code als Wahrheit.\nQuelle: issue #742; Evidenz: B; Faelle: 34.\nStatus: kandidat",
@@ -63,7 +65,7 @@
       "scope:repository",
       "typ:semantisch",
       "evidenz:B",
-      "status:kandidat",
+      "status:aktiv",
       "rolle:build",
       "rolle:mrmap-review",
       "rolle:explore",

@@ -5,7 +5,7 @@
     {
       "id": "MC001",
       "datei": "records/mc001.json",
-      "status": "kandidat",
+      "status": "aktiv",
       "evidenz": "B",
       "typ": "episodisch",
       "roles": [
@@ -18,7 +18,7 @@
     {
       "id": "MC002",
       "datei": "records/mc002.json",
-      "status": "kandidat",
+      "status": "aktiv",
       "evidenz": "B",
       "typ": "semantisch",
       "roles": [
@@ -31,7 +31,7 @@
     {
       "id": "MC003",
       "datei": "records/mc003.json",
-      "status": "kandidat",
+      "status": "aktiv",
       "evidenz": "B",
       "typ": "episodisch",
       "roles": [
@@ -43,7 +43,7 @@
     {
       "id": "MC019",
       "datei": "records/mc019.json",
-      "status": "kandidat",
+      "status": "aktiv",
       "evidenz": "B",
       "typ": "prozedural",
       "roles": [
@@ -56,7 +56,7 @@
     {
       "id": "MC027",
       "datei": "records/mc027.json",
-      "status": "kandidat",
+      "status": "aktiv",
       "evidenz": "A",
       "typ": "transaktiv",
       "roles": [
@@ -70,7 +70,7 @@
     {
       "id": "MC029",
       "datei": "records/mc029.json",
-      "status": "kandidat",
+      "status": "aktiv",
       "evidenz": "A",
       "typ": "transaktiv",
       "roles": [
