@@ -326,6 +326,17 @@ jobs:
             jq '.mcp.servers = ((.mcp.servers // {}) | with_entries(select(.key == "orm-lens" or .key == "playwright")))' opencode.json > "$work/opencode.json"
             export OPENCODE_CONFIG="$work/opencode.json"
           fi
+          # Opt-in OTA memory (gedaechtnis) read-only integration for the
+          # preflight repair role (learning pilot phase 1,
+          # docs/memory-integration.md): off by default; see the task.yml
+          # gate comment for the full condition list. Never fails the job.
+          if [[ -f /opt/mrmap-runner/memory_gate.py ]]; then
+            python3 -I /opt/mrmap-runner/memory_gate.py --work "$work" --repo "$work/repo" \
+              || echo "memory_gate: skipped (integration stays disabled)"
+            if [[ -f "$work/opencode.json" ]]; then
+              export OPENCODE_CONFIG="$work/opencode.json"
+            fi
+          fi
           AGENT_MODEL="${MRMAP_RUNNER_REPAIR_MODEL:-${MRMAP_RUNNER_MODEL:-${AGENT_MODEL:-}}}"
           : "${AGENT_MODEL:?Configure a runner profile model or AGENT_MODEL repository variable}"
           echo 'Runner model configured.'

@@ -1,0 +1,84 @@
+{
+  "schema": "mrmap-memory-index/1",
+  "beschreibung": "Kanonischer, versionierter Erfahrungsbestand der MrMap-Softwarefabrik. MCP-Notizen (gedaechtnis) sind derivierte Kopien; status-Aenderungen nur per PR-Merge durch @jokiefer. Pilot-Future-Data-Guard: available_at je Record beachten.",
+  "records": [
+    {
+      "id": "MC001",
+      "datei": "records/mc001.json",
+      "status": "kandidat",
+      "evidenz": "B",
+      "typ": "episodisch",
+      "roles": [
+        "build",
+        "mrmap-repair",
+        "mrmap-review"
+      ],
+      "available_at": "2026-12-27"
+    },
+    {
+      "id": "MC002",
+      "datei": "records/mc002.json",
+      "status": "kandidat",
+      "evidenz": "B",
+      "typ": "semantisch",
+      "roles": [
+        "build",
+        "mrmap-review",
+        "explore"
+      ],
+      "available_at": "2026-12-25"
+    },
+    {
+      "id": "MC003",
+      "datei": "records/mc003.json",
+      "status": "kandidat",
+      "evidenz": "B",
+      "typ": "episodisch",
+      "roles": [
+        "build",
+        "mrmap-repair"
+      ],
+      "available_at": "2026-12-24"
+    },
+    {
+      "id": "MC019",
+      "datei": "records/mc019.json",
+      "status": "kandidat",
+      "evidenz": "B",
+      "typ": "prozedural",
+      "roles": [
+        "build",
+        "explore",
+        "mrmap-repair"
+      ],
+      "available_at": "2026-12-12"
+    },
+    {
+      "id": "MC027",
+      "datei": "records/mc027.json",
+      "status": "kandidat",
+      "evidenz": "A",
+      "typ": "transaktiv",
+      "roles": [
+        "build",
+        "mrmap-build",
+        "explore",
+        "mrmap-review"
+      ],
+      "available_at": "2026-12-12"
+    },
+    {
+      "id": "MC029",
+      "datei": "records/mc029.json",
+      "status": "kandidat",
+      "evidenz": "A",
+      "typ": "transaktiv",
+      "roles": [
+        "build",
+        "mrmap-build",
+        "explore"
+      ],
+      "available_at": "2026-12-12"
+    }
+  ]
+}

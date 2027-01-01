@@ -1,0 +1,87 @@
+{
+  "schema": "mrmap-memory-record/1",
+  "id": "MC001",
+  "title": "Retention/Selection-Fehlermuster: Query-Count- und Mapping-Fehler bei Retention-Folgeaufgaben",
+  "project": "mrmap",
+  "repository": "mrmap",
+  "scope": "repository",
+  "roles": [
+    "build",
+    "mrmap-repair",
+    "mrmap-review"
+  ],
+  "domains": [
+    "backend",
+    "registry",
+    "retention"
+  ],
+  "memory_type": "episodisch",
+  "trigger_conditions": [
+    "Aenderung an Retention-Logik oder Selection-Mappings im Registry-Modul",
+    "wiederholte CI-Fehlschlaege mit Query-Count- oder Mapping-Fehlerbild in Retention-Tests"
+  ],
+  "lesson": "Retention-/Selection-Aufgaben schlagen in dieser Codebasis typischerweise an denselben Stellen fehl: assertNumQueries-Erwartungen und Feld-/Mapping-Definitionen der Selection. Vor der Implementierung die bestehenden Retention-Tests und das assertNumQueries(4)+LIMIT-Muster aus PR #2363 lesen und die Mappings gegenpruefen, statt den Fehlerzyklus erneut durchzulaufen.",
+  "procedure": [
+    "Betroffene Retention-/Selection-Tests identifizieren (assertNumQueries, LIMIT-Muster)",
+    "PR #2363 Diff als Referenzmuster heranziehen",
+    "Feld-/Mapping-Definitionen der Selection pruefen",
+    "Tests lokal mit gleicher Query-Erwartung ausfuehren, bevor gepusht wird"
+  ],
+  "counterexamples": [],
+  "applicability_constraints": [
+    "Modul-spezifisch: registry/retention",
+    "entfaellt bei strukturellem Refactoring des Retention-Moduls",
+    "ersetzt keine aktuelle Code-/Testpruefung"
+  ],
+  "evidence": [
+    "issue #1505",
+    "PR #2363 (assertNumQueries(4)+LIMIT-Muster)"
+  ],
+  "supporting_cases": [
+    "21 Repair-/Build-Sessions 27.-31.12.2026"
+  ],
+  "contradicting_cases": [],
+  "source_agent_roles": [
+    "build",
+    "mrmap-repair"
+  ],
+  "confidence": "medium",
+  "evidence_quality": "B",
+  "first_observed_at": "2026-12-27",
+  "last_observed_at": "2026-12-31",
+  "available_at": "2026-12-27",
+  "applicable_versions": [
+    "mrmap develop/main per last_observed_at"
+  ],
+  "status": "kandidat",
+  "superseded_by": null,
+  "retrieval_count": 0,
+  "validated_use_count": 0,
+  "freigabe": {
+    "regeln": "Aktivierung nur durch Merge eines Status-Wechsels kandidat->aktiv durch @jokiefer (CODEOWNERS memory/). Agenten duerfen diesen Record nur als Kandidat lesen und nie selbst aktivieren.",
+    "widerruf": "Revert des Status-Commits plus memory_forget der abgeleiteten MCP-Notiz (memory_id) durch die Kuratur.",
+    "wiederherstellbarkeit": "Kanonische Quelle ist dieser versionierte Record; die MCP-Notiz ist eine derivierte, loeschbare Kopie."
+  },
+  "gedaechnis_notiz": {
+    "content": "Retention/Selection-Fehlermuster: Bei Retention-/Selection-Aufgaben im Registry-Modul zuerst die bestehenden Retention-Tests und das assertNumQueries(4)+LIMIT-Muster aus PR #2363 lesen; Feld-/Mapping-Definitionen der Selection vor der Implementierung pruefen.\nWann abrufen: Aenderung an Retention-Logik oder Selection-Mappings; CI-Fehlschlaege mit Query-Count-/Mapping-Fehlerbild.\nGilt nicht, wenn: Retention-Modul strukturell refactoriert wurde — dann aktuelle Tests und PR #2363 diff erneut pruefen.\nQuelle: issue #1505, PR #2363; Evidenz: B; Faelle: 21.\nStatus: kandidat",
+    "kind": "notiz",
+    "tags": [
+      "mrmap",
+      "repo:mrmap",
+      "scope:repository",
+      "typ:episodisch",
+      "evidenz:B",
+      "status:kandidat",
+      "rolle:build",
+      "rolle:mrmap-repair",
+      "rolle:mrmap-review",
+      "dom:backend",
+      "dom:registry",
+      "dom:retention",
+      "herkunft:build",
+      "herkunft:mrmap-repair"
+    ],
+    "memory_id": null
+  },
+  "source": "MC001 | extrahiert und bewertet in learning-design (validated-memory-candidates.json)"
+}

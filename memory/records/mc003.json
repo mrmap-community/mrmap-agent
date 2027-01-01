@@ -1,0 +1,74 @@
+{
+  "schema": "mrmap-memory-record/1",
+  "id": "MC003",
+  "title": "test_third_party_image_triage.py ist ein bekanntes Minenfeld",
+  "project": "mrmap",
+  "repository": "mrmap",
+  "scope": "repository",
+  "roles": [
+    "build",
+    "mrmap-repair"
+  ],
+  "domains": [
+    "ci"
+  ],
+  "memory_type": "episodisch",
+  "trigger_conditions": [
+    "Aenderung an oder CI-Fehlschlag in test_third_party_image_triage.py"
+  ],
+  "lesson": "Das Harness test_third_party_image_triage.py hat wiederholt (15 Sessions ueber 11 Tage) zu Reparurschleifen gefuehrt. Vor einer Aenderung die Harness-Erwartungen (Mock-/Fixture-Annahmen) rekapitulieren und die Fehlerhistorie in #1981/#2001 lesen.",
+  "procedure": [],
+  "counterexamples": [],
+  "applicability_constraints": [
+    "script-spezifisch",
+    "bei Loeschung des Scripts retiren"
+  ],
+  "evidence": [
+    "issue #1981",
+    "issue #2001"
+  ],
+  "supporting_cases": [
+    "15 Sessions ueber 11 Tage"
+  ],
+  "contradicting_cases": [],
+  "source_agent_roles": [
+    "build",
+    "mrmap-repair"
+  ],
+  "confidence": "medium",
+  "evidence_quality": "B",
+  "first_observed_at": "2026-12-14",
+  "last_observed_at": "2026-12-24",
+  "available_at": "2026-12-24",
+  "applicable_versions": [
+    "mrmap develop/main per last_observed_at"
+  ],
+  "status": "kandidat",
+  "superseded_by": null,
+  "retrieval_count": 0,
+  "validated_use_count": 0,
+  "freigabe": {
+    "regeln": "Aktivierung nur durch Merge eines Status-Wechsels kandidat->aktiv durch @jokiefer (CODEOWNERS memory/). Agenten duerfen diesen Record nur als Kandidat lesen und nie selbst aktivieren.",
+    "widerruf": "Revert des Status-Commits plus memory_forget der abgeleiteten MCP-Notiz (memory_id) durch die Kuratur.",
+    "wiederherstellbarkeit": "Kanonische Quelle ist dieser versionierte Record; die MCP-Notiz ist eine derivierte, loeschbare Kopie."
+  },
+  "gedaechnis_notiz": {
+    "content": "test_third_party_image_triage.py Minenfeld: Vor Aenderungen an diesem Test die Harness-Erwartungen rekapitulieren und die Fehlerhistorie #1981/#2001 lesen; wiederkehrende Reparurschleifen sind belegt.\nWann abrufen: Aenderung an oder CI-Fehlschlag in test_third_party_image_triage.py.\nGilt nicht, wenn: das Script entfernt oder grundlegend umgebaut wurde.\nQuelle: issues #1981 #2001; Evidenz: B; Faelle: 15.\nStatus: kandidat",
+    "kind": "notiz",
+    "tags": [
+      "mrmap",
+      "repo:mrmap",
+      "scope:repository",
+      "typ:episodisch",
+      "evidenz:B",
+      "status:kandidat",
+      "rolle:build",
+      "rolle:mrmap-repair",
+      "dom:ci",
+      "herkunft:build",
+      "herkunft:mrmap-repair"
+    ],
+    "memory_id": null
+  },
+  "source": "MC003 | extrahiert und bewertet in learning-design (validated-memory-candidates.json)"
+}

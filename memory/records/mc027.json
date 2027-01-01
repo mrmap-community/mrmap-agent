@@ -1,0 +1,97 @@
+{
+  "schema": "mrmap-memory-record/1",
+  "id": "MC027",
+  "title": "Komponenten-Wiederverwendung zuerst: vorhandene React-Komponenten, Hooks, Utilities und Serializer-Basisklassen suchen",
+  "project": "mrmap",
+  "repository": "mrmap",
+  "scope": "project",
+  "roles": [
+    "build",
+    "mrmap-build",
+    "explore",
+    "mrmap-review"
+  ],
+  "domains": [
+    "frontend",
+    "backend",
+    "architektur"
+  ],
+  "memory_type": "transaktiv",
+  "trigger_conditions": [
+    "Neue UI-Komponente, Hook, Utility oder Serializer/Filter/Engine geplant",
+    "Review einer Implementierung mit neu erstellter Infrastruktur"
+  ],
+  "lesson": "Der Hauptentwickler fordert in >=10 menschlichen Reviews (u. a. PR #2009 Solo-Intervention, #2292, #2017, #2000, #1916, #1867, #1876) konsequent: vorhandene React-Komponenten, Hooks und Utilities sowie Serializer-Basisklassen wiederverwenden statt neu bauen; keine zweite parallele Implementierung. Beispiele der Schmerzstellen: JobParametersDialog, useDjangoPermissions, BaseFieldsModelSerializer.",
+  "procedure": [
+    "Vor Neuschaffung mit Serena/glob nach vorhandenen Komponenten/Hooks/Utilities/Basisklassen suchen",
+    "Treffer in der PR-Beschreibung nennen",
+    "Bei bewusster Neuschaffung Grund und Abgrenzung angeben (Begruendungspflicht)"
+  ],
+  "counterexamples": [
+    "bewusste Duplikations-Duldung MapContainer bis zur Datenlage (21.12.) — Anti-ueber-Abstraktion"
+  ],
+  "applicability_constraints": [
+    "'existiert' ist nicht 'muss verwenden': bestehende Schichten koennen bewusst abgelehnt sein (D-8/D-9-Fundament); Ziel ist nachhaltige Wartbarkeit, nicht maximale Abstraktion",
+    "Index-/Notizstand ist vor Nutzung am aktuellen Code zu verifizieren"
+  ],
+  "evidence": [
+    "PR #2009",
+    "PR #2292",
+    "PR #2017",
+    "PR #2000",
+    "PR #1916",
+    "PR #1867",
+    "PR #1876",
+    "PR #1777",
+    "PR #1937",
+    "menschliche Review-Forderungen >=10x 'Bestehendes wiederverwenden', 5x 'keine zweite parallele Implementierung'"
+  ],
+  "supporting_cases": [
+    "20 gesicherte Mensch-Review-Faelle; KI-Review-Kategorie wiederverwendung 23"
+  ],
+  "contradicting_cases": [],
+  "source_agent_roles": [
+    "mrmap-review",
+    "mensch"
+  ],
+  "confidence": "high",
+  "evidence_quality": "A",
+  "first_observed_at": "2026-12-12",
+  "last_observed_at": "2026-12-31",
+  "available_at": "2026-12-12",
+  "applicable_versions": [
+    "mrmap develop/main per last_observed_at"
+  ],
+  "status": "kandidat",
+  "superseded_by": null,
+  "retrieval_count": 0,
+  "validated_use_count": 0,
+  "freigabe": {
+    "regeln": "Aktivierung nur durch Merge eines Status-Wechsels kandidat->aktiv durch @jokiefer (CODEOWNERS memory/). Agenten duerfen diesen Record nur als Kandidat lesen und nie selbst aktivieren.",
+    "widerruf": "Revert des Status-Commits plus memory_forget der abgeleiteten MCP-Notiz (memory_id) durch die Kuratur.",
+    "wiederherstellbarkeit": "Kanonische Quelle ist dieser versionierte Record; die MCP-Notiz ist eine derivierte, loeschbare Kopie."
+  },
+  "gedaechnis_notiz": {
+    "content": "Komponenten-Wiederverwendung zuerst: Vor jeder neuen React-Komponente, jedem Hook, jeder Utility und jedem Serializer vorhandene Loesungen suchen (Serena/glob) und in der PR-Beschreibung nennen; Neuschaffung nur mit Begruendung. Beispiele bereits bestehender Loesungen: JobParametersDialog, useDjangoPermissions, BaseFieldsModelSerializer.\nWann abrufen: bevor neue Komponenten/Hooks/Utilities/Serializer oder eine zweite Implementierung bestehender Logik geplant wird.\nGilt nicht, wenn: die vorhandene Loesung fachlich nachweislich nicht passt — dann Begruendungspflicht; Ziel ist Wartbarkeit, nicht maximale Abstraktion.\nQuelle: PR #2009 #2292 #2017 #2000 #1916 #1867 #1876 #1777 #1937; Evidenz: A; Faelle: 20.\nStatus: kandidat",
+    "kind": "fakt",
+    "tags": [
+      "mrmap",
+      "repo:mrmap",
+      "scope:project",
+      "typ:transaktiv",
+      "evidenz:A",
+      "status:kandidat",
+      "rolle:build",
+      "rolle:mrmap-build",
+      "rolle:explore",
+      "rolle:mrmap-review",
+      "dom:frontend",
+      "dom:backend",
+      "dom:architektur",
+      "herkunft:mrmap-review",
+      "herkunft:mensch"
+    ],
+    "memory_id": null
+  },
+  "source": "MC027 (Mensch-Review jokiefer, gesichert) | extrahiert und bewertet in learning-design (validated-memory-candidates.json)"
+}
