@@ -85,7 +85,45 @@ System-Policy stehen. Jeder Ast endet in „disabled“ — niemals im Jobabbruc
 setzen; Rollback: Variable löschen (wirkungslos ab nächstem Job, kein
 Image-Rollback nötig).
 
+## Status nach Betreiberlieferung (01.01.2027)
+
+Der OTA-Betreiber hat das Fabrik-Dienstkonto bereitgestellt: eigenes
+Gedächtnis + eigene Dokumentenbibliothek, getrennt vom persönlichen
+Gedächtnis (serverseitig durch Row Level Security je Konto), und **zwei
+Schlüssel**: einen **serverseitig schreibgeschützten** Runner-Schlüssel und
+einen Lese-/Schreib-Schlüssel ausschließlich für den späteren Kuratur-Job.
+Verifiziert am 01.01.2027 (Test-Identitäten, folgenlos gelöscht):
+
+- Schreibversuch mit dem Read-only-Schlüssel ⇒ serverseitig abgelehnt
+  („This key is read-only. Saving, changing and deleting notes is not
+  allowed.“) — **der zuvor verpflichtende Aktivierungsblocker
+  (serverseitiger Schreibschutz) ist damit erfüllt**; der Token-Lese-/curl-
+  Bypass läuft ins Leere.
+- Konto-Trennung: persönlicher Schlüssel sieht das Fabrik-Bucket nicht,
+  Fabrik-Schlüssel sieht frühere persönliche Probe-Buckets nicht.
+- Beide Schlüssel teilen dasselbe Fabrik-Konto (Notiz mit Schreib-Schlüssel
+  ⇒ mit Lese-Schlüssel sichtbar) — Kuratur schreibt, Runner lesen.
+- Runner (uid 1001) liest `/etc/opencode/gedaechtnis-token` (50 Bytes) und
+  erreicht den MCP (HTTP 200); Recall-Latenz ~28–37 ms.
+- Schlüssel sind stabil über Anhalten/Fortsetzen des Arbeitsplatzes (Zusage
+  Betreiber) — das Rotationsproblem aus dem Entwurf entfällt.
+- **Offen beim Betreiber:** für das Dienstkonto ist noch kein Dokument
+  freigegeben („No documents are shared with this session.“) — nötig erst,
+  wenn `document_search` für die Rollen scharf geschaltet wird.
+
+Der **Lese-/Schreib-Schlüssel liegt bewusst nicht auf dem Runner-Host in
+einem Runner-pfad** (nur `~/geheim/fabrik-schreiben`, 0600, Besitzer ota —
+außerhalb aller Runner-Mounts); er gehört ausschließlich in den späteren
+Kuratur-Job (Reifegrad 3, separate Identität, Server-Limit 60 Schreibvorgänge
+pro Minute). Auf dem Runner liegt **nur** der Read-only-Schlüssel
+(`runtime/provider-a/opencode/gedaechtnis-token`, `0440 root:1001`).
+
 ## Operator-Voraussetzungen (bewusst nicht Teil dieses PRs)
+
+> Stand 01.01.2027: Punkte 1 und 2 sind **erledigt** (siehe oberen Status-
+> Abschnitt). Offens sind noch: 3 (System-Policy, vor Aktivierung vom
+> Betreiber/root anzuwenden), 4 (Image-Rollout + `MEMORY_RUNNERS`, erst nach
+> Merge) und 5 (GitHub-Admin).
 
 1. **Dediziertes Fabrik-Token beschaffen** (OTA-Plattform, nicht selbst
    erzeugbar): Das Gedächtnis ist eine OTA-Erweiterung (Handbuch Kap. 39,
@@ -163,38 +201,33 @@ Image-Rollback nötig).
 |---|---|---|
 | Token-Pflicht serverseitig | ohne/falsches Token kein Datenzugriff | Live-Probe (Stufe 0): `invalid or revoked token` bei tools/call |
 | Identität nur per Plugin | ohne `ota_sitzung` lehnt der Server jede Notiz-Aktion ab | Live-Probe: „Memory not set up …“ |
-| Fabrik-Token dediziert | Kapselung gegen menschliches Gedächtnis/andere Betreiber | Betreiber-Zusage + Konvention; vor Aktivierung prüfen |
+| Fabrik-Token dediziert | Kapselung gegen menschliches Gedächtnis/andere Betreiber | **verifiziert 01.01.2027:** persönlicher Schlüssel sieht Fabrik-Buckets nicht und umgekehrt (RLS je Konto) |
+| **Read-only serverseitig erzwungen** | selbst ein vom Runner gestohlener Runner-Schlüssel kann nicht schreiben | **verifiziert 01.01.2027:** `memory_save` mit Read-only-Schlüssel ⇒ „This key is read-only. …“ |
 | System-Policy-Deny | Schreib-/Dokument-Werkzeuge für Agenten nicht aufrufbar | root-owned, ro-Mount, Modell kann nicht editieren; Gate-Assertion |
 | Kein Secret im Repo/Log | nur `{file:/etc/opencode/gedaechtnis-token}`-Referenz | Unit-Test: Tokenwert taucht in keiner Config/Log-Zeile auf |
 | URL-Allowlist | kein Umleiten des Tokens auf fremde Hosts | Unit-Test |
 | Token-Dateihygiene | group/world-writable ⇒ Gate aus | Unit-Test |
 
-**Bekannte Umgehungen (dokumentiert, nicht gebannt):** (1) Der Runner-Prozess
-(uid 1001) kann das Token-File lesen; ein Agent mit Shell könnte daher
-direkt per HTTP/curl gegen den MCP schreiben — die OpenCode-Denys greifen
-nur im Tool-Pfad. (2) Innerhalb seines Tokens kann ein Angreifer mit
-Shellzugriff beliebige `ota_sitzung`-Werte senden.
+**Restrisiken nach Betreiberlieferung (01.01.2027):** Der früher
+verpflichtende Blocker „serverseitig schreibgeschütztes Fabrik-Token“ ist
+**erfüllt** — der auf dem Runner liegende Schlüssel ist read-only, ein
+Token-Lese-/curl-Bypass kann das Fabrik-Gedächtnis nicht mehr verändern
+(Verifikation siehe Status-Abschnitt oben). Verbleibend, aber bewusst
+akzeptiert: (1) Ein Angreifer mit Shell auf einem aktiven Canary-Runner kann
+mit dem Read-only-Schlüssel beliebige `ota_sitzung`-Werte **lesen** (kein
+Schreibpfad, kein Zugang zu anderen Konten); der Runner hält zudem nur
+Fabrik-Wissen ohne Verschlusssachen. (2) Das Lösch-/Änderungsrisiko liegt
+allein beim Kuratur-Schlüssel — er liegt außerhalb aller Runner-Mounts
+(`~/geheim/fabrik-schreiben`, 0600) und wird erst mit dem Kuratur-Job
+scharf. Deshalb bleibt `MEMORY_RUNNERS` bis Merge + Image-Rollout +
+System-Policy unset (Standardzustand dieses PRs); Canary nur auf 1–2
+Runner.
 
-**Verpflichtender Aktivierungsblocker (Betreiber-Anfrage, Stand 01.01.2027):**
-Ein **serverseitig schreibgeschütztes Fabrik-Token** ist vor jeder Aktivierung
-auf produktiven Runnern **zwingend**. Die Anfrage beim OTA-Betreiber ist
-gestellt bzw. als offen dokumentiert; eine serverseitige Read-only-Funktion
-ist derzeit **nicht nachweisbar verfügbar** (kein Admin-/Health-Endpunkt am
-MCP erreichbar, keine geteilte Betreiber-Dokumentation auffindbar). Solange
-das Read-only-Token aussteht, gilt: **nicht aktivieren** — weder Canary auf
-Produktiv-Runnern noch Pilotläufe mit Schreibpfad. Es wird bewusst **kein
-Ersatzdienst** (Proxy, eigener Gateway-Dienst) entwickelt. Der richtige Ort
-für die Funktion ist die Erweiterung selbst
-(`bmetallica/plugin_ota-opencode`, Apache-2.0, `zugang.py` + `schema.sql`):
-tokenbezogene Scopes bzw. ein read-only-Service-Token — als Feature-Anfrage
-beim Erweiterungsprojekt oder als örtliche Änderung auf dem OTA-Host, der
-die Erweiterung selbst betreibt. Alternative vom Betreiber ausdrücklich
-freigegeben: eine Egress-Restriktion auf Runner-Seite. Bis zur Klärung
-bleibt `MEMORY_RUNNERS` unset (Standardzustand dieses PRs).
-
-**Curator:** Schreibende Rechte erhält später eine **separate** Identität mit
-eigenem Token und eigenem Konfigurationspfad (memory-curate.yml, Reifegrad 3,
-nach Pilot). Dieser PR enthält bewusst **keinen** automatischen Schreibzugriff.
+**Curator:** Schreibende Rechte erhält später der **Kuratur-Job** mit dem
+separaten Lese-/Schreib-Schlüssel des Dienstkontos (memory-curate.yml,
+Reifegrad 3, nach Pilot; Server-Limit 60 Schreibvorgänge/Minute). Dieser
+Schlüssel liegt auf keinem Runner und in keinem Repository. Dieser PR enthält
+bewusst **keinen** automatischen Schreibzugriff.
 
 ## Initialer Wissensbestand und Audit-Konzept
 
@@ -280,14 +313,19 @@ Zehn Feststellungen der Durchsicht wurden vor dem Merge behoben:
 
 ## Nächste Schritte
 
-1. **Verpflichtende Aktivierungsblocker klären** (vor jedem Merge-Nutzen):
-   (a) serverseitig schreibgeschütztes Fabrik-Token beim OTA-Betreiber
-   (derzeit nicht verfügbar — Blocker, kein Ersatzdienst); (b) dediziertes
-   Fabrik-Token + Token-Datei + System-Policy-Denys auslegen; (c)
-   `require_code_owner_reviews` auf `main` aktivieren (Befehl oben).
-2. Canary: 1–2 Runner auf `MEMORY_RUNNERS`, Beobachtung Latenz/Fehlverhalten
-   — erst nach Klärung von Blocker (a).
-3. Kuratur-Konzept, dann Reifegrad 2.
+1. **Vor Aktivierung (Betreiber/root):** 7 `tool.use`-Denys in
+   `runtime/provider-a/opencode/opencode.json` ergänzen und die Datei
+   root-owned/ro auslegen (Snippet oben, Punkt 3); GitHub:
+   `require_code_owner_reviews` aktivieren (Befehl oben, Punkt 5).
+   (Fabrik-Konto, Read-only-Schlüssel und Token-Datei sind seit 01.01.2027
+   erledigt.)
+2. PR #143 mergen, Runner-Image neu bauen/rollieren (`runner-image.yml`),
+   dann Canary: `MEMORY_RUNNERS` auf 1–2 Runner, Beobachtung Latenz
+   (~30 ms verifiziert)/Fehlverhalten.
+3. Kuratur-Konzept: memory-curate.yml mit dem Lese-/Schreib-Schlüssel
+   (Reifegrad 3) — inkl. erster Befüllung des Fabrik-Gedächtnisses aus den
+   auf `status: aktiv` gehobenen Records und Freigabe der Fabrik-Dokumente
+   für `document_search` (bisher keine Dokumente freigegeben).
 4. Präregistrierte Pilot-Stufen 1–3 (`learning-design/pilot-experiment-design.md`);
    getrennte, nicht vermischte PRs für die Prompt-/Skill-/Regelmaßnahmen aus
    dem Kandidatenkatalog (Edit-Disziplin MC014 zuerst).
