@@ -113,8 +113,8 @@ Verifiziert am 01.01.2027 (Test-Identitäten, folgenlos gelöscht):
 
 Der **Lese-/Schreib-Schlüssel liegt bewusst nicht auf dem Runner-Host in
 einem Runner-pfad** (nur `~/geheim/fabrik-schreiben`, 0600, Besitzer ota —
-außerhalb aller Runner-Mounts); er gehört ausschließlich in den späteren
-Kuratur-Job (Reifegrad 3, separate Identität, Server-Limit 60 Schreibvorgänge
+außerhalb aller Runner-Mounts); er gehört ausschließlich in den
+Kuratur-Job (Reifegrad 3, Workflow `memory-curate.yml`, Server-Limit 60 Schreibvorgänge
 pro Minute). Auf dem Runner liegt **nur** der Read-only-Schlüssel
 (`runtime/provider-a/opencode/gedaechtnis-token`, `0440 root:1001`).
 
@@ -266,11 +266,20 @@ scharf. Deshalb bleibt `MEMORY_RUNNERS` bis Merge + Image-Rollout +
 System-Policy unset (Standardzustand dieses PRs); Canary nur auf 1–2
 Runner.
 
-**Curator:** Schreibende Rechte erhält später der **Kuratur-Job** mit dem
-separaten Lese-/Schreib-Schlüssel des Dienstkontos (memory-curate.yml,
-Reifegrad 3, nach Pilot; Server-Limit 60 Schreibvorgänge/Minute). Dieser
-Schlüssel liegt auf keinem Runner und in keinem Repository. Dieser PR enthält
-bewusst **keinen** automatischen Schreibzugriff.
+**Curator (Reifegrad 3, gebaut 01.01.2027):** Der Schreibpfad ist der
+Workflow `memory-curate.yml` mit `automation/curate_memory.py`: Er läuft
+ausschließlich auf dem dedizierten Wartungs-Runner (`grounded-maintenance`),
+hält den Lese-/Schreib-Schlüssel als Repo-Secret `OTA_FABRIK_WRITE_TOKEN`
+(erreicht nie einen Agent-Runner und kein Repository) und übernimmt nur
+Records mit `status: aktiv` und abgelaufener `available_at`
+(Future-Data-Guard). Notizen tragen den Marker `MC### sync <hash8>` für
+idempotenten Upsert; retired-Records entfernen ihre Notiz; das Serverlimit
+(60 Schreibvorgänge/Minute) wird mit Mindestabstand eingehalten; jeder
+Fehler bricht fail-closed ab, ohne das Gedächtnis zu verändern.
+Ausgelöst durch Push auf `main` bei `memory/**` (Kuratur nach Merge) oder
+manuell mit `dry_run`. Die Freigabe eines Records bleibt beim Menschen:
+`kandidat → aktiv` ist nur per PR-Merge durch `@jokiefer` wirksam
+(CODEOWNERS `memory/`, jetzt technisch erzwungen).
 
 ## Initialer Wissensbestand und Audit-Konzept
 
@@ -366,10 +375,12 @@ Zehn Feststellungen der Durchsicht wurden vor dem Merge behoben:
    **Achtung:** Runner-Namen ändern sich bei jeder Container-Recreation —
    `MEMORY_RUNNERS` nach jedem Rollout auf die neuen Namen nachziehen, sonst
    bleibt die Injektion harmlos deaktiviert.
-2. Kuratur-Konzept: memory-curate.yml mit dem Lese-/Schreib-Schlüssel
-   (Reifegrad 3) — inkl. erster Befüllung des Fabrik-Gedächtnisses aus den
-   auf `status: aktiv` gehobenen Records und Freigabe der Fabrik-Dokumente
-   für `document_search` (bisher keine Dokumente freigegeben).
+2. **Kuratur gebaut (01.01.2027):** `memory-curate.yml` + `curate_memory.py`
+   sind gemergt, Secret `OTA_FABRIK_WRITE_TOKEN` gesetzt; die sechs
+   Phase-1-Records sind per Freigabe-PR auf `aktiv` gehoben und werden beim
+   Merge ins Fabrik-Gedächtnis kuratiert. Offen bleibt das Befüllen der
+   Dokumentenbibliothek über die Pflege-Oberfläche (Kandidaten liegen unter
+   `~/fabrik-dokumente/` bereit).
 3. Präregistrierte Pilot-Stufen 1–3 (`learning-design/pilot-experiment-design.md`);
    getrennte, nicht vermischte PRs für die Prompt-/Skill-/Regelmaßnahmen aus
    dem Kandidatenkatalog (Edit-Disziplin MC014 zuerst).
