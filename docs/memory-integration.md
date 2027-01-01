@@ -378,13 +378,15 @@ Zehn Feststellungen der Durchsicht wurden vor dem Merge behoben:
 2. **Kuratur scharf (01.01.2027):** Die sechs Phase-1-Records sind per
    Freigabe-PR auf `aktiv` gehoben und kuratiert (manueller Erstanlauf vom
    Host; Runner-Sicht und Idempotenz verifiziert: 6 Marker, Zweitanlauf
-   `unveraendert=6`). **Bekannte Störung:** Der Wartungs-Runner
-   `grounded-maintenance-host` nimmt keine Jobs mehr an
-   (Broker-Session-Konflikt nach Listener-Absturz; Neustart und
-   Disable/Enable halfen nicht, Neuregistrierung liegt beim Maintainer).
-   Bis zur Reparatur läuft die Kuratur nach Merges manuell
-   (`automation/curate_memory.py --apply` mit dem Secret-Schlüssel) —
-   der Workflow selbst ist einsatzbereit und idempotent. Offen bleibt das
+   `unveraendert=6`). **Störung behoben (01.01.2027):** Der Wartungs-Runner
+   `grounded-maintenance-host` nahm keine Jobs mehr an; die Ursache war die
+   **org-weite Registrierung** — org-Runner empfingen in dieser Umgebung
+   keine Broker-Nachrichten mehr (Fleet-Runner sind repo-weit registriert
+   und waren nie betroffen). Reparatur: Container und Volume frisch
+   aufgesetzt und Runner **repo-weit** (für `mrmap-agent`) neu registriert;
+   der Kuratur-Job läuft seitdem wieder automatisch (verifiziert:
+   `unveraendert=6`). Fällt die Jobsannahme jemals wieder aus, zuerst die
+   Registrierung prüfen, nicht den Listener. Offen bleibt das
    Befüllen der Dokumentenbibliothek über die Pflege-Oberfläche
    (Kandidaten liegen unter `~/fabrik-dokumente/` bereit).
 3. Präregistrierte Pilot-Stufen 1–3 (`learning-design/pilot-experiment-design.md`);
