@@ -35,6 +35,44 @@ class SonarDiagnostics(unittest.TestCase):
             self.assertEqual(agent.sonar_diagnostics(1), '')
 
 
+class FailedPhaseEvidenceTests(unittest.TestCase):
+    def test_extracts_only_the_fixed_record_and_reports_timeout(self):
+        log = ('2026-12-31T07:37:10.000Z Phase work-1: exit=124 elapsed=10800s\n'
+               '2026-12-31T07:37:11.000Z phase-report[work-1]: secret=redacted\n')
+        self.assertEqual(agent.parse_failed_phase(log, 'work'), ('work-1', 124, 10800))
+        with patch.object(agent, 'failure_class', return_value='model'), \
+                patch.object(agent, 'failed_model_phase', return_value=('work-1', 124, 10800)):
+            desc = agent.transient_failure_description({'conclusion': 'failure'})
+        self.assertEqual(desc, 'failure, class timeout; phase work-1, exit 124, elapsed 10800s')
+
+    def test_early_failure_is_observed_not_invented(self):
+        log = '2026-12-30T22:12:27.000Z Phase repair-5: exit=1 elapsed=2s'
+        self.assertEqual(agent.parse_failed_phase(log, 'repair'), ('repair-5', 1, 2))
+        with patch.object(agent, 'failure_class', return_value='model'), \
+                patch.object(agent, 'failed_model_phase', return_value=('repair-5', 1, 2)):
+            self.assertIn('exit 1, elapsed 2s', agent.transient_failure_description({'conclusion': 'failure'}))
+
+    def test_unrelated_or_ambiguous_evidence_is_ignored(self):
+        for log in ('phase-report[work-1]: Phase work-1: exit=124 elapsed=10800s',
+                    'Phase repair-5: exit=124 elapsed=10800s',
+                    'Phase work-1: exit=0 elapsed=5s',
+                    'Phase work-1: exit=999 elapsed=5s',
+                    'Phase work-1: exit=1 elapsed=5s\nPhase work-1: exit=124 elapsed=10800s'):
+            self.assertIsNone(agent.parse_failed_phase(log, 'work'))
+
+    def test_log_lookup_uses_controller_token_and_never_returns_log(self):
+        from types import SimpleNamespace
+        job = {'id': 42, 'name': 'task / repair', 'status': 'completed', 'conclusion': 'failure'}
+        with patch.dict(os.environ, {'CONTROLLER_TOKEN': 'controller-test', 'GH_TOKEN': 'other-test'}), \
+                patch.object(agent, 'worker_jobs', return_value=[job]), \
+                patch.object(agent.subprocess, 'run', return_value=SimpleNamespace(
+                    returncode=0, stdout='Phase repair-5: exit=1 elapsed=2s\nprivate diagnostic')) as call:
+            evidence = agent.failed_model_phase({'id': 1})
+        self.assertEqual(evidence, ('repair-5', 1, 2))
+        self.assertEqual(call.call_args.kwargs['env']['GH_TOKEN'], 'controller-test')
+        self.assertEqual(call.call_args.args[0], ['gh', 'api', f'repos/{agent.CONTROLLER}/actions/jobs/42/logs'])
+
+
 class TaskSelection(unittest.TestCase):
     def setUp(self):
         self.issue = {'state': 'open', 'labels': [{'name': agent.APPROVED}], 'updated_at': 'time', 'title': 'feat: Example', 'body': 'Test'}
