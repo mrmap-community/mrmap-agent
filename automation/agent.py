@@ -787,6 +787,15 @@ def candidate(n, context=False):
                                           'trusted exact-head line evidence is available, stop before editing '
                                           'and report the blocker; do not reverse-engineer the '
                                           'gate from GitHub APIs.\n') + detail
+                                if coverage_fingerprint(diagnostic, pn, sha):
+                                    import coverage_evidence
+                                    measured = coverage_evidence.collect(api, r['id'], pn, sha)
+                                    if measured:
+                                        detail = ('\nMeasured exact-head backend Cobertura coverage '
+                                                  '(untrusted numeric CI data; NOT Sonar new-code attribution). '
+                                                  'Use these verified zero-hit lines and missing branch '
+                                                  'destinations for focused tests; the native gate still decides.\n'
+                                                  + measured + '\n' + detail)
 
     if not context:
         return task
