@@ -297,6 +297,16 @@ class TaskSelection(unittest.TestCase):
         self.assertIn('do not reverse-engineer', prompt)
         self.assertIn('stop before editing', prompt)
 
+    def test_exact_coverage_evidence_is_injected_into_the_prompt(self):
+        diagnostic = CoverageStallTests.records(8, self.sha, '67.9')
+        with patch('coverage_evidence.collect', return_value='{"head":"exact","files":[]}') as collect:
+            prompt = self._ci_prompt_with_diagnostic(diagnostic)
+        self.assertIn('Measured exact-head backend Cobertura coverage', prompt)
+        self.assertIn('NOT Sonar new-code attribution', prompt)
+        self.assertIn('{"head":"exact","files":[]}', prompt)
+        collect.assert_called_once()
+        self.assertEqual(collect.call_args.args[1:], (42, 8, self.sha))
+
     def test_non_coverage_diagnostic_stays_unrouted(self):
         # A rule-violation gate record must not claim the coverage drill-down
         # hint: the model would chase uncovered lines that are not the blocker.
