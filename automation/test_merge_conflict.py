@@ -194,15 +194,105 @@ class GettextMergeTests(unittest.TestCase):
         self.po.write_bytes(self.source('resolved'))
         self.git('add', m.GETTEXT_PO)
 
-    def test_explicit_opt_in_and_matching_source_required(self):
+    def test_explicit_opt_in_required(self):
         with self.assertRaisesRegex(ValueError, 'Binary conflict'):
             m.merge_tree(self.repo, {k: v for k, v in self.task.items() if k != 'gettext_merge'})
-        # The target no longer changes the source, but still has a binary conflict.
-        self.po.write_bytes(self.source('ancestor'))
-        self.git('commit', '-qam', 'no source conflict')
-        altered = {**self.task, 'base_sha': self.git('rev-parse', 'HEAD')}
-        with self.assertRaisesRegex(ValueError, 'Binary conflict'):
-            m.merge_tree(self.repo, altered)
+
+
+    def clean_source_conflict(self, *, source_kind='regular', with_text=True):
+        # Reconstruct the native #2342 shape: both MO stages conflict, while
+        # the canonical PO cleanly merges from the head. Other actual text
+        # conflicts remain model-editable; the clean PO must not be.
+        ancestor = self.git('merge-base', self.task['sha'], self.task['base_sha'])
+        self.git('checkout', '-q', '--detach', ancestor)
+        text = self.repo / 'conflict.txt'
+        if with_text:
+            text.write_text('ancestor\n')
+        if source_kind == 'missing':
+            self.po.unlink()
+        elif source_kind == 'executable':
+            self.po.chmod(0o755)
+        self.git('add', '.')
+        if with_text or source_kind != 'regular':
+            self.git('commit', '-qm', 'clean-source ancestor')
+        self.git('branch', 'clean-source-base')
+        for side in ('head', 'target'):
+            if side == 'target':
+                self.git('checkout', '-q', 'clean-source-base')
+            value = self.source(side)
+            self.mo.write_bytes(self.fake_compile(value))
+            if side == 'head' and source_kind != 'missing':
+                self.po.write_bytes(value)
+            if with_text:
+                text.write_text(side + '\n')
+            self.git('commit', '-qam', side)
+            if side == 'head':
+                head = self.git('rev-parse', 'HEAD')
+        self.task = {'sha': head, 'base_sha': self.git('rev-parse', 'HEAD'),
+                     'gettext_merge': True}
+        return text
+
+    def clean_source_baseline(self):
+        text = self.clean_source_conflict()
+        tree, paths = m.merge_tree(self.repo, self.task)
+        self.assertEqual(paths, {'conflict.txt': '100644', m.GETTEXT_MO: '100644'})
+        commit = self.git('commit-tree', tree, '-p', self.task['sha'],
+                          '-p', self.task['base_sha'], '-m', 'baseline')
+        self.git('checkout', '-q', '--detach', commit)
+        text.write_text('resolved\n')
+        self.git('add', 'conflict.txt')
+
+    def test_clean_canonical_source_admitted_but_never_editable(self):
+        with patch.object(m, 'compiled_gettext', side_effect=self.fake_compile):
+            self.clean_source_baseline()
+            source = self.po.read_bytes()
+            self.assertEqual(source, self.source('head'))
+            expected = m.regenerate(self.repo, self.task)
+            self.assertEqual(m.validate(self.repo, self.task), expected)
+            self.assertEqual(self.mo.read_bytes(), self.fake_compile(source))
+            self.po.write_bytes(self.source('unauthorized edit'))
+            self.git('add', m.GETTEXT_PO)
+            with self.assertRaisesRegex(ValueError, 'all and only'):
+                m.regenerate(self.repo, self.task)
+
+    def test_missing_clean_source_rejected(self):
+        self.clean_source_conflict(source_kind='missing')
+        with self.assertRaisesRegex(ValueError, 'Missing or non-regular'):
+            m.merge_tree(self.repo, self.task)
+
+    def test_nonregular_clean_source_rejected(self):
+        self.clean_source_conflict(source_kind='executable')
+        with self.assertRaisesRegex(ValueError, 'Missing or non-regular'):
+            m.merge_tree(self.repo, self.task)
+
+    def test_uncompilable_clean_source_and_generated_only_route_rejected(self):
+        self.clean_source_conflict(with_text=False)
+        with patch.object(m, 'compiled_gettext', side_effect=ValueError('Invalid gettext source')):
+            with self.assertRaisesRegex(ValueError, 'Invalid gettext source'):
+                m.merge_tree(self.repo, self.task)
+        with patch.object(m, 'compiled_gettext', side_effect=self.fake_compile):
+            with self.assertRaisesRegex(ValueError, 'deterministic-only task'):
+                m.merge_tree(self.repo, self.task)
+
+    @unittest.skipUnless(Path('/usr/bin/msgfmt').is_file(), 'installed msgfmt unavailable')
+    def test_clean_source_real_compiler_roundtrip(self):
+        self.clean_source_baseline()
+        expected = m.regenerate(self.repo, self.task)
+        self.assertEqual(m.validate(self.repo, self.task), expected)
+        self.assertEqual(self.mo.read_bytes(), m.compiled_gettext(self.po.read_bytes()))
+        proposed = subprocess.check_output(
+            ['git', 'diff', '--cached', '--binary', '--full-index', 'HEAD'], cwd=self.repo)
+        target = Path(self.temp.name) / 'clean-source-reconstructed'
+        native_git = m.git
+        def local_origin(repo, *args, **kwargs):
+            if args[:3] == ('remote', 'add', 'origin'):
+                args = (*args[:3], str(self.repo))
+            return native_git(repo, *args, **kwargs)
+        with patch.object(m, 'git', side_effect=local_origin):
+            self.assertEqual(m.checkout(target, self.task), ['conflict.txt'])
+            subprocess.run(['git', 'apply', '--index', '--binary'], cwd=target,
+                           input=proposed, check=True)
+            self.assertEqual(m.validate(target, self.task), expected)
 
     def test_invalid_binary_and_unrelated_binary_conflicts_rejected(self):
         # Even the precise path does not admit a malformed MO stage.
