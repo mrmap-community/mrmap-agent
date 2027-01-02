@@ -171,14 +171,20 @@ def diagnosis_state(n, pn, sha, api_fn=None):
     return pending, len(plans_here), len(plans_total)
 
 
-def diagnosis_plan(n, pn, sha, api_fn=None):
-    """Published diagnosis plan by the independent reviewer, for this head."""
+def diagnosis_plan_comment(n, pn, sha, api_fn=None):
+    """Native comment containing the exact-head independent diagnosis."""
     for comment in issue_comments(n, api_fn):
         body = comment.get('body') or ''
         match = DIAGNOSIS_PLAN.search(body)
         if comment_author(comment) == review_bot() and match and int(match[1]) == pn and match[2] == sha:
-            return body
+            return comment
     return None
+
+
+def diagnosis_plan(n, pn, sha, api_fn=None):
+    """Published diagnosis plan by the independent reviewer, for this head."""
+    comment = diagnosis_plan_comment(n, pn, sha, api_fn)
+    return comment['body'] if comment else None
 
 
 def automated_pause(n, pn, sha, api_fn=None):
