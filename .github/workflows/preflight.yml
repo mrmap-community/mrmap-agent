@@ -92,6 +92,11 @@ jobs:
           (
           set -e
           set -euo pipefail
+          # This legacy reusable path checks out the original head, not a native merge.
+          if jq -e '.gettext_merge == true' <<< "$TASK" >/dev/null; then
+            echo "Gettext conflict requires the native task workflow." >&2
+            exit 1
+          fi
           sha=$(jq -er '.sha' <<< "$TASK")
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           test -s "$PATCH"
@@ -288,6 +293,11 @@ jobs:
           set -euo pipefail
           work=$(mktemp -d "$RUNNER_TEMP/mrmap-repair.XXXXXXXX")
           trap 'rm -rf -- "$work"' EXIT
+          # This legacy reusable path checks out the original head, not a native merge.
+          if jq -e '.gettext_merge == true' <<< "$TASK" >/dev/null; then
+            echo "Gettext conflict requires the native task workflow." >&2
+            exit 1
+          fi
           sha=$(jq -er '.sha' <<< "$TASK")
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           test -s "$INPUT_DIR/candidate.patch"
