@@ -15,6 +15,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Ensure trusted gettext compiler for merge regression tests
+        run: |
+          set -euo pipefail
+          if [[ ! -x /usr/bin/msgfmt ]]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends gettext
+          fi
+          test -x /usr/bin/msgfmt
       - name: Install pinned secret scanner for integration tests
         run: python3 -I docker/runner/publication.py install --binary "$RUNNER_TEMP/gitleaks"
       - run: python3 -m unittest discover -s automation -p 'test_*.py'

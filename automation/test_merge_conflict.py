@@ -133,3 +133,164 @@ class NativeMergeTests(unittest.TestCase):
         self.git('rm', '-q', 'conflict.txt')
         with self.assertRaises((ValueError, subprocess.CalledProcessError)):
             m.validate(self.repo, self.task)
+
+class GettextMergeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.repo = Path(self.temp.name) / 'repo'
+        self.repo.mkdir()
+        self.git('init', '-q')
+        self.git('config', 'user.name', 'test')
+        self.git('config', 'user.email', 'test@example.com')
+        self.po, self.mo = self.repo / m.GETTEXT_PO, self.repo / m.GETTEXT_MO
+        self.po.parent.mkdir(parents=True)
+        self.write_pair('ancestor')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'ancestor')
+        self.git('branch', 'base')
+        self.write_pair('head')
+        self.git('commit', '-qam', 'head')
+        head = self.git('rev-parse', 'HEAD')
+        self.git('checkout', '-q', 'base')
+        self.write_pair('target')
+        self.git('commit', '-qam', 'target')
+        self.task = {'sha': head, 'base_sha': self.git('rev-parse', 'HEAD'),
+                     'gettext_merge': True}
+
+    def git(self, *args):
+        return subprocess.check_output(['git', *args], cwd=self.repo).decode().strip()
+
+    @staticmethod
+    def source(value):
+        return ('msgid ""\nmsgstr ""\n'
+                '"Content-Type: text/plain; charset=UTF-8\\n"\n\n'
+                'msgid "test"\nmsgstr "' + value + '"\n').encode()
+
+    @staticmethod
+    def fake_compile(source):
+        # Distinct bounded binary stage fixtures to test Git policy without
+        # pretending to run the real compiler on a host without gettext.
+        import hashlib
+        import struct
+        # Valid little-endian MO with one translation and a stable synthetic
+        # value, sufficient for exercising native binary merge behaviour.
+        original = b'test'
+        translated = hashlib.sha256(source).hexdigest().encode()
+        return (struct.pack('<7I', 0x950412de, 0, 1, 28, 36, 0, 0)
+                + struct.pack('<4I', len(original), 44, len(translated), 49)
+                + original + b'\0' + translated + b'\0')
+
+    def write_pair(self, value):
+        self.po.write_bytes(self.source(value))
+        self.mo.write_bytes(self.fake_compile(self.po.read_bytes()))
+
+    def baseline(self):
+        tree, paths = m.merge_tree(self.repo, self.task)
+        self.assertEqual(paths, {m.GETTEXT_PO: '100644', m.GETTEXT_MO: '100644'})
+        commit = self.git('commit-tree', tree, '-p', self.task['sha'],
+                          '-p', self.task['base_sha'], '-m', 'baseline')
+        self.git('checkout', '-q', '--detach', commit)
+        self.po.write_bytes(self.source('resolved'))
+        self.git('add', m.GETTEXT_PO)
+
+    def test_explicit_opt_in_and_matching_source_required(self):
+        with self.assertRaisesRegex(ValueError, 'Binary conflict'):
+            m.merge_tree(self.repo, {k: v for k, v in self.task.items() if k != 'gettext_merge'})
+        # The target no longer changes the source, but still has a binary conflict.
+        self.po.write_bytes(self.source('ancestor'))
+        self.git('commit', '-qam', 'no source conflict')
+        altered = {**self.task, 'base_sha': self.git('rev-parse', 'HEAD')}
+        with self.assertRaisesRegex(ValueError, 'Binary conflict'):
+            m.merge_tree(self.repo, altered)
+
+    def test_invalid_binary_and_unrelated_binary_conflicts_rejected(self):
+        # Even the precise path does not admit a malformed MO stage.
+        self.mo.write_bytes(b'\xde\x12\x04\x95' + b'\xff' * 40)
+        self.git('commit', '-qam', 'invalid catalogue')
+        altered = {**self.task, 'base_sha': self.git('rev-parse', 'HEAD')}
+        with self.assertRaisesRegex(ValueError, 'Invalid native gettext binary stage'):
+            m.merge_tree(self.repo, altered)
+        # A separate native binary conflict with the same extension is not allowed.
+        ancestor = self.git('merge-base', self.task['sha'], self.task['base_sha'])
+        self.git('checkout', '-q', '--detach', ancestor)
+        other = self.repo / 'other.mo'
+        other.write_bytes(self.fake_compile(b'ancestor'))
+        self.git('add', '.')
+        self.git('commit', '-qm', 'other ancestor')
+        self.git('branch', 'other-base')
+        self.write_pair('head')
+        other.write_bytes(self.fake_compile(b'head'))
+        self.git('commit', '-qam', 'other head')
+        head = self.git('rev-parse', 'HEAD')
+        self.git('checkout', '-q', 'other-base')
+        self.write_pair('target')
+        other.write_bytes(self.fake_compile(b'target'))
+        self.git('commit', '-qam', 'other target')
+        with self.assertRaisesRegex(ValueError, 'Binary conflict: .*other.mo'):
+            m.merge_tree(self.repo, {'sha': head, 'base_sha': self.git('rev-parse', 'HEAD'),
+                                     'gettext_merge': True})
+
+    def test_regeneration_and_independent_validation(self):
+        self.baseline()
+        with patch.object(m, 'compiled_gettext', side_effect=self.fake_compile):
+            expected = m.regenerate(self.repo, self.task)
+            self.assertEqual(self.mo.read_bytes(), self.fake_compile(self.po.read_bytes()))
+            self.assertEqual(m.validate(self.repo, self.task), expected)
+            self.mo.write_bytes(self.fake_compile(b'tampered'))
+            self.git('add', m.GETTEXT_MO)
+            with self.assertRaisesRegex(ValueError, 'differs'):
+                m.validate(self.repo, self.task)
+
+    def test_unchanged_generated_binary_can_be_verified(self):
+        self.baseline()
+        # A valid resolution may equal the head translation and therefore
+        # need no binary patch; the staged artifact is still checked.
+        self.po.write_bytes(self.source('head'))
+        self.git('add', m.GETTEXT_PO)
+        with patch.object(m, 'compiled_gettext', side_effect=self.fake_compile):
+            m.regenerate(self.repo, self.task)
+            self.assertEqual(self.git('diff', '--cached', '--name-only'), m.GETTEXT_PO)
+            m.validate(self.repo, self.task)
+
+    def test_unrelated_change_and_wrong_mode_rejected(self):
+        self.baseline()
+        extra = self.repo / 'unexpected.bin'
+        extra.write_bytes(b'\0unrelated')
+        self.git('add', '.')
+        with self.assertRaisesRegex(ValueError, 'all and only'):
+            m.regenerate(self.repo, self.task)
+        extra.unlink()
+        self.git('add', '.')
+        self.git('update-index', '--chmod=+x', m.GETTEXT_MO)
+        with self.assertRaisesRegex(ValueError, 'file type or removed'):
+            m.regenerate(self.repo, self.task)
+
+    def test_compiler_failure_is_not_accepted(self):
+        with patch.object(m.subprocess, 'run', side_effect=OSError('untrusted path')):
+            with self.assertRaisesRegex(ValueError, '^Trusted gettext compilation failed$'):
+                m.compiled_gettext(self.source('valid'))
+
+    @unittest.skipUnless(Path('/usr/bin/msgfmt').is_file(), 'installed msgfmt unavailable')
+    def test_real_compiler_roundtrip_and_reproducibility(self):
+        import gettext
+        import io
+        self.baseline()
+        expected = m.regenerate(self.repo, self.task)
+        output = self.mo.read_bytes()
+        self.assertEqual(gettext.GNUTranslations(io.BytesIO(output)).gettext('test'), 'resolved')
+        self.assertEqual(output, m.compiled_gettext(self.po.read_bytes()))
+        self.assertEqual(m.validate(self.repo, self.task), expected)
+        proposed = subprocess.check_output(
+            ['git', 'diff', '--cached', '--binary', '--full-index', 'HEAD'], cwd=self.repo)
+        target = Path(self.temp.name) / 'reconstructed'
+        native_git = m.git
+        def local_origin(repo, *args, **kwargs):
+            if args[:3] == ('remote', 'add', 'origin'):
+                args = (*args[:3], str(self.repo))
+            return native_git(repo, *args, **kwargs)
+        with patch.object(m, 'git', side_effect=local_origin):
+            self.assertEqual(m.checkout(target, self.task), [m.GETTEXT_PO])
+            subprocess.run(['git', 'apply', '--index', '--binary'], cwd=target,
+                           input=proposed, check=True)
+            self.assertEqual(m.validate(target, self.task), expected)
