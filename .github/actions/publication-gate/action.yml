@@ -7,6 +7,9 @@ inputs:
   base-sha:
     description: Exact public MrMap base for binary patch reconstruction
     default: ""
+  merge-target-sha:
+    description: Optional pinned native merge target for binary patch reconstruction
+    default: ""
 runs:
   using: composite
   steps:
@@ -14,17 +17,22 @@ runs:
       env:
         PAYLOAD: ${{ inputs.path }}
         BASE_SHA: ${{ inputs.base-sha }}
+        MERGE_TARGET_SHA: ${{ inputs.merge-target-sha }}
         POLICY: ${{ github.action_path }}/../../../docker/runner
       run: |
         set -euo pipefail
+        merge_args=()
+        if [[ -n "$MERGE_TARGET_SHA" ]]; then
+          merge_args+=(--merge-target-sha "$MERGE_TARGET_SHA")
+        fi
         if [[ "$RUNNER_ENVIRONMENT" == self-hosted ]]; then
           # Both files and binary are image-owned, outside generated code.
-          python3 -I /opt/mrmap-security/publication.py scan "$PAYLOAD" --base-sha "$BASE_SHA"
+          python3 -I /opt/mrmap-security/publication.py scan "$PAYLOAD" --base-sha "$BASE_SHA" "${merge_args[@]}"
         else
           scanner=$(mktemp "$RUNNER_TEMP/gitleaks.XXXXXXXX")
           trap 'rm -f -- "$scanner"' EXIT
           python3 -I "$POLICY/publication.py" install --binary "$scanner"
-          python3 -I "$POLICY/publication.py" scan "$PAYLOAD" --binary "$scanner" --base-sha "$BASE_SHA"
+          python3 -I "$POLICY/publication.py" scan "$PAYLOAD" --binary "$scanner" --base-sha "$BASE_SHA" "${merge_args[@]}"
         fi
     - shell: bash
       env:
