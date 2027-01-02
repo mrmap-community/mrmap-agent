@@ -1688,6 +1688,34 @@ class DiagnosisTests(unittest.TestCase):
         self.assertIn("inputs.kind == 'diagnosis' && 'Diagnose' || 'Review'", wrapper['run-name'])
 
 
+class DiagnosisCoverageEvidenceTests(unittest.TestCase):
+    def test_exact_gate_passes_measured_artifact_to_diagnosis(self):
+        head = 'a' * 40
+        task = {'pr': 8, 'sha': head}
+        run = {'id': 42, 'head_sha': head, 'name': 'Quality Assurance',
+               'event': 'pull_request', 'status': 'completed', 'conclusion': 'failure'}
+        gate = json.dumps({'kind': 'gate', 'status': 'ERROR', 'conditions': [
+            {'metricKey': 'new_coverage', 'status': 'ERROR', 'actualValue': '67.9', 'errorThreshold': '80'}]})
+        scope = json.dumps({'kind': 'scope', 'pr': '8', 'expectedHead': head, 'total': 0, 'returned': 0})
+        with patch.object(review.agent, 'sonar_diagnostics', return_value=gate + '\n' + scope), \
+                patch('coverage_evidence.collect', return_value='{"files":[]}') as collect:
+            hint = review.diagnosis_coverage_evidence(task, [run])
+        self.assertIn('NOT Sonar new-code attribution', hint)
+        self.assertIn('{"files":[]}', hint)
+        collect.assert_called_once_with(review.api, 42, 8, head)
+
+    def test_missing_or_unrelated_evidence_does_not_invent_plan_data(self):
+        head = 'a' * 40
+        task = {'pr': 8, 'sha': head}
+        run = {'id': 42, 'head_sha': head, 'name': 'Quality Assurance',
+               'event': 'pull_request', 'status': 'completed', 'conclusion': 'failure'}
+        with patch.object(review.agent, 'sonar_diagnostics', return_value=''), \
+                patch('coverage_evidence.collect') as collect:
+            self.assertEqual(review.diagnosis_coverage_evidence(task, [run]), '')
+            self.assertEqual(review.diagnosis_coverage_evidence(task, [{**run, 'head_sha': 'b' * 40}]), '')
+            collect.assert_not_called()
+
+
 class CorrectionHandoverTests(unittest.TestCase):
     def test_reviewer_changes_requested_creates_a_build_correction_task(self):
         reviews = [bot_review(sha=SHA)]
