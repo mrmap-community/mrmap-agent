@@ -20,6 +20,9 @@ SEPARATORS = re.compile(rb'^={7,}\r?$', re.M)
 GETTEXT_PO = 'backend/locale/de/LC_MESSAGES/django.po'
 GETTEXT_MO = 'backend/locale/de/LC_MESSAGES/django.mo'
 GETTEXT_MAX = 2_000_000
+RELEASE_LEDGER = 'scripts/release_contract_exceptions.json'
+RECOVERY_MANIFEST = 'scripts/system_recovery.json'
+LEDGER_MAX = 128_000
 MO_MAGIC = {b'\xde\x12\x04\x95', b'\x95\x04\x12\xde'}
 
 
@@ -35,6 +38,48 @@ def git(repo, *args, check=True):
 def protected(path):
     return bool(set(path.split('/')) & {'.github', '.gitmodules', '.opencode',
                                        'opencode.json', 'opencode.jsonc', '.serena'})
+
+
+def exact_exception_keys(data):
+    """Parse only explicit, unique exception targets; never invent a waiver."""
+    if not 0 < len(data) <= LEDGER_MAX:
+        raise ValueError('Invalid release ledger size')
+
+    def object_pairs(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError('Duplicate release ledger field')
+        return obj
+
+    try:
+        document = json.loads(data, object_pairs_hook=object_pairs)
+        entries = document['exceptions']
+        if (set(document) != {'note', 'exceptions'} or not isinstance(document['note'], str)
+                or not isinstance(entries, list) or not entries):
+            raise ValueError('Invalid release ledger shape')
+        keys, ids = set(), set()
+        for entry in entries:
+            if (not isinstance(entry, dict)
+                    or not {'id', 'kind', 'target', 'refs'} <= set(entry)
+                    or not set(entry) <= {'id', 'kind', 'target', 'refs', 'note'}
+                    or not all(isinstance(entry[k], str) and entry[k] for k in ('id', 'kind', 'target'))
+                    or '*' in entry['target']
+                    or entry['kind'] != 'property-type-change'
+                    or not isinstance(entry['refs'], list) or not entry['refs']
+                    or not all(isinstance(ref, str) and ref for ref in entry['refs'])):
+                raise ValueError('Invalid or non-exact release exception')
+            key = (entry['kind'], entry['target'])
+            if key in keys or entry['id'] in ids:
+                raise ValueError('Duplicate release exception')
+            keys.add(key)
+            ids.add(entry['id'])
+        return keys
+    except (TypeError, KeyError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError('Invalid release ledger') from exc
+
+
+def keep_target_ledger(task, paths):
+    return task.get('release_ledger_keep_target') is True and RELEASE_LEDGER in paths
 
 
 def merge_tree(repo, task):
@@ -57,6 +102,9 @@ def merge_tree(repo, task):
     if not stages:
         raise ValueError('No supported conflicting paths')
     generated = task.get('gettext_merge') is True and GETTEXT_MO in stages
+    ledger = keep_target_ledger(task, stages)
+    if task.get('release_ledger_keep_target') is True and not (generated and ledger):
+        raise ValueError('Release ledger preservation requires the exact native gettext conflict')
     if generated and GETTEXT_PO not in stages:
         # The canonical source may already have merged cleanly (MrMap #2342).
         # Admit only the exact regular source in the immutable native tree.
@@ -69,11 +117,25 @@ def merge_tree(repo, task):
         if set(stages) == {GETTEXT_MO}:
             raise ValueError('Generated-only conflict requires a deterministic-only task')
     for path, entries in stages.items():
-        if protected(path) or set(entries) != {'1', '2', '3'}:
+        if (protected(path) or path == RECOVERY_MANIFEST
+                or (path == RELEASE_LEDGER and not ledger)
+                or set(entries) != {'1', '2', '3'}):
             raise ValueError(f'Protected or non-text-edit conflict: {path!r}')
         modes = {mode for mode, _ in entries.values()}
         if len(modes) != 1 or not modes <= {'100644', '100755'}:
             raise ValueError(f'Unsupported file-type/mode conflict: {path!r}')
+        if ledger and path == RELEASE_LEDGER:
+            if modes != {'100644'}:
+                raise ValueError('Unsupported release ledger mode')
+            head_blob = git(repo, 'show', f'{head}:{path}').stdout
+            base_blob = git(repo, 'show', f'{base}:{path}').stdout
+            if (head_blob != git(repo, 'cat-file', 'blob', entries['2'][1]).stdout
+                    or base_blob != git(repo, 'cat-file', 'blob', entries['3'][1]).stdout
+                    or exact_exception_keys(head_blob) != exact_exception_keys(base_blob)):
+                raise ValueError('Release exception targets differ; human resolution required')
+            if not MARKERS.search(git(repo, 'show', f'{tree}:{path}').stdout):
+                raise ValueError('Release ledger lacks native conflict markers')
+            continue
         if generated and path == GETTEXT_MO:
             if modes != {'100644'}:
                 raise ValueError('Unsupported gettext artifact mode')
@@ -110,7 +172,8 @@ def checkout(repo, task):
                    '-m', 'Temporary native merge baseline').stdout.decode().strip()
     git(repo, 'checkout', '--quiet', '--detach', baseline)
     # Generated artifacts are never sent to the model as editable conflicts.
-    return sorted(path for path in paths if not generated_path(task, paths, path))
+    return sorted(path for path in paths if not generated_path(task, paths, path)
+                  and not (path == RELEASE_LEDGER and keep_target_ledger(task, paths)))
 
 
 def generated_path(task, paths, path):
@@ -160,13 +223,20 @@ def validate_text_resolution(repo, task, *, check_generated=True):
     changed = set(git(repo, 'diff', '--cached', '--name-only', '--no-renames', '-z',
                       'HEAD').stdout.decode().rstrip('\0').split('\0'))
     generated = generated_path(task, paths, GETTEXT_MO)
-    required = set(paths) - ({GETTEXT_MO} if generated else set())
+    ledger = keep_target_ledger(task, paths)
+    required = set(paths) - ({GETTEXT_MO} if generated else set()) - ({RELEASE_LEDGER} if ledger else set())
     if not required <= changed <= set(paths):
         raise ValueError('Resolution must modify all and only the conflicting files')
     for path, mode in paths.items():
         entry = git(repo, 'ls-files', '--stage', '-z', '--', path).stdout
         if not entry.startswith(mode.encode() + b' ') or not entry.endswith(b'\t' + path.encode() + b'\0'):
             raise ValueError(f'Conflict resolution changed file type or removed {path!r}')
+        if ledger and path == RELEASE_LEDGER:
+            blob = git(repo, 'show', ':' + path).stdout
+            base_blob = git(repo, 'show', f"{task['base_sha']}:{path}").stdout
+            if blob != base_blob and (check_generated or blob != git(repo, 'show', f'{tree}:{path}').stdout):
+                raise ValueError('Release ledger differs from exact reviewed target')
+            continue
         if generated and path == GETTEXT_MO and not check_generated:
             continue
         blob = git(repo, 'show', ':' + path).stdout
@@ -198,6 +268,12 @@ def regenerate(repo, task):
         raise ValueError('Invalid compiled gettext object')
     git(repo, 'update-index', '--cacheinfo', '100644', oid, GETTEXT_MO)
     git(repo, 'checkout-index', '--force', '--', GETTEXT_MO)
+    if task.get('release_ledger_keep_target') is True:
+        target = git(repo, 'rev-parse', f"{task['base_sha']}:{RELEASE_LEDGER}").stdout.decode().strip()
+        if not re.fullmatch(r'[0-9a-f]{40}', target):
+            raise ValueError('Invalid target release ledger object')
+        git(repo, 'update-index', '--cacheinfo', '100644', target, RELEASE_LEDGER)
+        git(repo, 'checkout-index', '--force', '--', RELEASE_LEDGER)
     return validate(repo, task)
 
 
