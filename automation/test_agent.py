@@ -73,6 +73,61 @@ class CoverageStallTests(unittest.TestCase):
             log.assert_not_called()
 
 
+class NativeCoverageCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.sha = 'a' * 40
+        self.run = {'id': 42, 'head_sha': self.sha, 'run_attempt': 1,
+                    'name': 'Quality Assurance', 'event': 'pull_request',
+                    'status': 'completed', 'conclusion': 'failure'}
+        self.job = {'id': 43, 'run_id': 42, 'run_attempt': 1, 'head_sha': self.sha,
+                    'name': 'sonarcloud', 'conclusion': 'failure', 'status': 'completed',
+                    'started_at': '2027-01-02T05:45:35Z', 'completed_at': '2027-01-02T05:47:02Z'}
+        self.dashboard = 'https://sonarcloud.io/dashboard?id=mrmap-community_mrmap&pullRequest=2390'
+        self.summary = ("Failed conditions  \n![](https://sonarsource.github.io/sonarcloud-github-static-resources/v2/common/failed.svg '') "
+                        "[67.9% Coverage on New Code](https://sonarcloud.io/component_measures?id=mrmap-community_mrmap&pullRequest=2390&metric=new_coverage&view=list) (required ≥ 80%)  \n  \n"
+                        f"[See analysis details on SonarQube Cloud]({self.dashboard})\n\n")
+        self.check = {'name': 'SonarCloud Code Analysis', 'head_sha': self.sha,
+                      'app': {'id': 12526, 'slug': 'sonarqubecloud'},
+                      'details_url': self.dashboard, 'status': 'completed', 'conclusion': 'failure',
+                      'started_at': '2027-01-02T05:45:53Z', 'completed_at': '2027-01-02T05:46:52Z',
+                      'output': {'title': 'Quality Gate failed', 'summary': self.summary,
+                                 'annotations_count': 0, 'text': None}}
+        self.jobs = {'total_count': 1, 'jobs': [self.job]}
+        self.checks = {'total_count': 1, 'check_runs': [self.check]}
+
+    def fingerprint(self, diagnostic=''):
+        with patch.object(agent, 'api', side_effect=[self.jobs, self.checks]):
+            return agent.coverage_gate_fingerprint(self.run, 2390, self.sha, diagnostic)
+
+    def test_native_app_check_matches_exact_log_fingerprint(self):
+        expected = agent.coverage_fingerprint(CoverageStallTests.records(2390, self.sha, '67.9'), 2390, self.sha)
+        self.assertEqual(self.fingerprint(), expected)
+        self.assertEqual(self.fingerprint('{"kind":"unavailable"}'), expected)
+
+    def test_spoofed_stale_mixed_or_replayed_checks_fail_closed(self):
+        for obj, key, wrong in [
+                (self.run, 'run_attempt', 2),
+                (self.job, 'head_sha', 'b' * 40),
+                (self.check, 'head_sha', 'b' * 40),
+                (self.check, 'app', {'id': 15368, 'slug': 'github-actions'}),
+                (self.check, 'details_url', self.dashboard.replace('2390', '2388')),
+                (self.check, 'started_at', '2027-01-02T05:44:00Z'),
+                (self.check['output'], 'summary', self.summary.replace('  \n  \n', '  \nother failure\n')),
+                (self.checks, 'total_count', 2)]:
+            old = obj[key]
+            obj[key] = wrong
+            self.assertIsNone(self.fingerprint(), key)
+            obj[key] = old
+
+    def test_mixed_qa_failure_or_noncoverage_log_cannot_be_overridden(self):
+        self.jobs['jobs'].append({'name': 'unit-tests', 'conclusion': 'failure'})
+        self.jobs['total_count'] = 2
+        self.assertIsNone(self.fingerprint())
+        self.jobs['jobs'].pop()
+        self.jobs['total_count'] = 1
+        self.assertIsNone(self.fingerprint('{"kind":"gate","conditions":[{"metricKey":"new_violations"}]}'))
+
+
 class FailedPhaseEvidenceTests(unittest.TestCase):
     def test_extracts_only_the_fixed_record_and_reports_timeout(self):
         log = ('2026-12-31T07:37:10.000Z Phase work-1: exit=124 elapsed=10800s\n'
