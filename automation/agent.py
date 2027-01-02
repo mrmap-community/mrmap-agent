@@ -102,6 +102,18 @@ GETTEXT_RECOVERIES = {
         'pause_comment': 8190949481,
         'verified_at': '2027-01-02T03:42:39Z',
     },
+    # Native job 164903875932: both sides have the same five exact exception
+    # targets. Preserve develop's already reviewed bytes; no new waiver.
+    743: {
+        'pr': 2015,
+        'sha': '1ea039335348937b3a291cae83a7ad6bbb55c63b',
+        'base_sha': '53f0ef2edfc900ed6764b16cbfe3ef042c853510',
+        'issue_updated': '1adb459c45eb2b87e9f2f00a61637a5f0a5c3ade692172b685de6415366dd135',
+        'pause_comment': 8078577260,
+        'pause_author': 'mrmap-agent-bot',
+        'verified_at': '2027-01-02T04:43:09Z',
+        'release_ledger_keep_target': True,
+    },
 }
 
 
@@ -531,7 +543,7 @@ def approved_gettext_recovery(task):
     comments = api(query(f"issues/{task['issue']}/comments"), pages=True)
     evidence = [c for c in comments
                 if c.get('id') == pin['pause_comment']
-                and (c.get('user') or {}).get('login') == BOT
+                and (c.get('user') or {}).get('login') == pin.get('pause_author', BOT)
                 and (c.get('body') or '').startswith('<!-- mrmap-automated-pause -->')
                 and c.get('created_at')]
     if len(evidence) != 1:
@@ -613,6 +625,8 @@ def candidate(n, context=False):
                 # The flag is the stable strategy identity; refreshing evidence
                 # for the same pins never changes candidate_key().
                 task['gettext_merge'] = True
+                if GETTEXT_RECOVERIES[n].get('release_ledger_keep_target') is True:
+                    task['release_ledger_keep_target'] = True
             if not context:
                 return task
             return task, (

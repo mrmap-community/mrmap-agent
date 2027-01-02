@@ -1022,6 +1022,19 @@ class ExactGettextRecovery(unittest.TestCase):
         self.fixture.issue['body'] = 'unrelated requirements'
         self.assertIsNone(self.choose())
 
+    def test_exact_legacy_pause_author_and_ledger_strategy_are_reviewed_pins(self):
+        self.pin['pause_author'] = 'mrmap-agent-bot'
+        self.pin['release_ledger_keep_target'] = True
+        self.assertIsNone(self.choose())  # different author, even the current bot
+        self.fixture.comments[0]['user']['login'] = 'mrmap-agent-bot'
+        self.fixture.comments[0]['body'] += '\nrelease ledger preservation'
+        task = self.choose()
+        self.assertTrue(task['gettext_merge'])
+        self.assertTrue(task['release_ledger_keep_target'])
+        self.assertNotIn('release_ledger_keep_target', self.choose(False))
+        self.pin.pop('release_ledger_keep_target')
+        self.assertNotIn('release_ledger_keep_target', self.choose())
+
     def test_unregistered_conflict_cannot_opt_in_from_comments(self):
         self.fixture.comments[0]['body'] += '\ngettext_merge=true'
         self.assertNotIn('gettext_merge', self.choose(False))
