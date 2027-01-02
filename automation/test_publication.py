@@ -118,6 +118,87 @@ class CredentialExemption(unittest.TestCase):
         self.assertEqual(publication.redact_credentials(b'not a diff'), b'not a diff')
 
 
+class NativeMergeBinaryPatch(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.repo = self.root / 'repo'
+        self.repo.mkdir()
+        self.git('init', '-q')
+        self.git('config', 'user.name', 'test')
+        self.git('config', 'user.email', 'test@example.invalid')
+        (self.repo / 'conflict.txt').write_text('ancestor\n')
+        (self.repo / 'payload.bin').write_bytes(b'\0ancestor\0')
+        ancestor = self.commit('ancestor')
+        (self.repo / 'conflict.txt').write_text('head\n')
+        self.head = self.commit('head')
+        self.git('checkout', '--detach', ancestor)
+        (self.repo / 'conflict.txt').write_text('target\n')
+        (self.repo / 'payload.bin').write_bytes(b'\0target\0')
+        self.target = self.commit('target')
+        # The real merge tree contains the target-side binary and text markers.
+        result = subprocess.run(['git', 'merge-tree', '--write-tree', '-z',
+                                 self.head, self.target], cwd=self.repo,
+                                stdout=subprocess.PIPE)
+        self.assertEqual(result.returncode, 1)
+        tree = result.stdout.split(b'\0', 1)[0].decode()
+        baseline = self.git('commit-tree', tree, '-p', self.head, '-p', self.target,
+                            '-m', 'native merge baseline').decode().strip()
+        self.git('checkout', '--detach', baseline)
+        self.policy = patch.object(publication, 'BASE_REPOSITORY', str(self.repo))
+        self.policy.start()
+        self.addCleanup(self.policy.stop)
+
+    def git(self, *args):
+        return subprocess.check_output(['git', *args], cwd=self.repo,
+                                       stderr=subprocess.DEVNULL)
+
+    def commit(self, message):
+        self.git('add', '.')
+        self.git('commit', '-qm', message)
+        return self.git('rev-parse', 'HEAD').decode().strip()
+
+    def patch_bytes(self, content):
+        (self.repo / 'payload.bin').write_bytes(content)
+        (self.repo / 'conflict.txt').write_text('resolved\n')
+        self.git('add', '.')
+        return self.git('diff', '--cached', '--binary', '--full-index', 'HEAD')
+
+    def test_exact_native_merge_baseline_required(self):
+        content = b'\0resolved binary\0'
+        data = self.patch_bytes(content)
+        with self.assertRaises(subprocess.CalledProcessError):
+            publication.binary_contents(data, self.head)
+        self.assertIn(content, publication.binary_contents(data, self.head, self.target))
+        with self.assertRaises(publication.Rejected):
+            publication.binary_contents(data, self.head, self.head)
+        with self.assertRaises(publication.Rejected):
+            publication.binary_contents(data, self.head, 'invalid')
+
+    def test_cli_passes_pinned_target_to_scanner(self):
+        argv = ['publication', 'scan', 'candidate.patch', '--base-sha', self.head,
+                '--merge-target-sha', self.target]
+        with patch('sys.argv', argv), patch.object(publication, 'scan') as scan, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(publication.main(), 0)
+        scan.assert_called_once_with([Path('candidate.patch')],
+                                     Path('/opt/mrmap-security/gitleaks'),
+                                     self.head, self.target)
+
+    def test_binary_secret_in_native_merge_patch_still_rejected(self):
+        binary = Path(os.environ.get('GITLEAKS_TEST_BINARY', '/opt/mrmap-security/gitleaks'))
+        if not binary.exists():
+            self.skipTest('Pinned scanner unavailable')
+        candidate = self.root / 'candidate.patch'
+        candidate.write_bytes(self.patch_bytes(b'\0clean bytes\0'))
+        publication.scan([candidate], binary, self.head, self.target)
+        synthetic = b'gh' + b'p_' + b'Ab9kLm2Np3Qr4St5Uv6Wx7Yz8Cd9Ef0Gh1Ij'
+        candidate.write_bytes(self.patch_bytes(b'\0' + synthetic + b'\0'))
+        with self.assertRaises(publication.Finding):
+            publication.scan([candidate], binary, self.head, self.target)
+
+
 class ActualScanner(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

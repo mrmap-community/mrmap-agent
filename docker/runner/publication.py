@@ -109,13 +109,15 @@ def scanner(binary):
     require(hashlib.sha256(binary.read_bytes()).hexdigest() == BINARY_SHA256)
 
 
-def binary_contents(data, base_sha):
+def binary_contents(data, base_sha, merge_target_sha=None):
     """Use Git to decode literal/delta patches against the pinned public base.
 
     Never execute product code or consult credential helpers, hooks, local Git
     configuration, generated scanners or attributes with configured filters.
     """
     require(isinstance(base_sha, str) and re.fullmatch(r"[0-9a-f]{40}", base_sha))
+    require(merge_target_sha is None or (isinstance(merge_target_sha, str)
+            and re.fullmatch(r"[0-9a-f]{40}", merge_target_sha)))
     env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1",
            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1"}
     with tempfile.TemporaryDirectory(prefix="binary-scan-") as temporary:
@@ -125,14 +127,34 @@ def binary_contents(data, base_sha):
         patch = root / "input.patch"
         patch.write_bytes(data)
 
+        def run_git(*args, check=True):
+            return subprocess.run(["/usr/bin/git", "-c", "core.hooksPath=/dev/null",
+                                   "-c", "merge.conflictStyle=merge", *args],
+                                  cwd=repo, env=env, check=check, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, timeout=120)
+
         def git(*args):
-            return subprocess.run(["/usr/bin/git", "-c", "core.hooksPath=/dev/null", *args],
-                                  cwd=repo, env=env, check=True, stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL, timeout=120).stdout
+            return run_git(*args).stdout
 
         git("init", "-q")
-        git("fetch", "--no-tags", "--depth=1", BASE_REPOSITORY, base_sha)
-        git("checkout", "--detach", "FETCH_HEAD")
+        if merge_target_sha is None:
+            git("fetch", "--no-tags", "--depth=1", BASE_REPOSITORY, base_sha)
+            baseline = base_sha
+        else:
+            # Conflict candidates are staged against the native merge tree,
+            # not against the original PR head. Fetch full ancestry, exactly
+            # as merge_conflict.checkout does. Never trust a supplied tree ID.
+            git("fetch", "--no-tags", BASE_REPOSITORY, base_sha, merge_target_sha)
+            result = run_git("merge-tree", "--write-tree", "-z", base_sha,
+                             merge_target_sha, check=False)
+            require(result.returncode == 1)  # Only native conflict candidates.
+            tree = result.stdout.split(b"\0", 1)[0].decode("ascii")
+            require(re.fullmatch(r"[0-9a-f]{40}", tree))
+            baseline = git("-c", "user.name=MrMap merge baseline",
+                           "-c", "user.email=mrmap-opencode@users.noreply.github.com",
+                           "commit-tree", tree, "-p", base_sha, "-p", merge_target_sha,
+                           "-m", "Temporary native merge baseline").decode("ascii").strip()
+        git("checkout", "--detach", baseline)
         git("apply", "--index", "--binary", str(patch))
         paths = git("diff", "--cached", "--name-only", "--no-renames", "-z").decode().split("\0")
         contents = []
@@ -252,7 +274,9 @@ class Finding(Rejected):
         super().__init__("Publication policy finding")
 
 
-def scan(paths, binary, base_sha=None):
+def scan(paths, binary, base_sha=None, merge_target_sha=None):
+    require(merge_target_sha is None or (re.fullmatch(r"[0-9a-f]{40}", base_sha or "")
+            and re.fullmatch(r"[0-9a-f]{40}", merge_target_sha)))
     try:
         scanner(binary)
     except (Rejected, OSError) as exc:
@@ -279,13 +303,15 @@ def scan(paths, binary, base_sha=None):
             if re.search(rb"^GIT binary patch$", data, re.M):
                 require(depth == 0)
                 try:
-                    decoded = binary_contents(data, base_sha)
+                    decoded = binary_contents(data, base_sha, merge_target_sha)
                 except (Rejected, OSError, subprocess.SubprocessError, UnicodeError) as exc:
                     raise BinaryError from exc
                 for content in decoded:
                     add(content, depth + 1)
             target = root / str(index)
-            target.write_bytes(data)
+            # Decode against the exact original patch before creating its
+            # disposable, text-only credential-assignment scanner view.
+            target.write_bytes(redact_credentials(data) if patch else data)
             if patch:
                 patch_copies.append(target)
             # Gitleaks skips binary files. Invalid UTF-8 also requires a
@@ -342,7 +368,7 @@ def scan(paths, binary, base_sha=None):
                         r"mrmap-\d+-\d+-\d+\.patch|repair-\d+-\d+-\d+-0\.patch", file.name))))
                 with file.open("rb") as stream:
                     data = stream.read(MAX_FILE + 1)
-                    add(redact_credentials(data) if patch else data, patch=patch)
+                    add(data, patch=patch)
         require(count > 0)
         findings = run_scanner(binary, root, env)
         if findings == {b"internal-endpoint"}:
@@ -365,6 +391,7 @@ def main():
     parser.add_argument("command", choices=("install", "scan"))
     parser.add_argument("paths", nargs="*")
     parser.add_argument("--base-sha")
+    parser.add_argument("--merge-target-sha")
     parser.add_argument("--binary", type=Path, default=Path("/opt/mrmap-security/gitleaks"))
     args = parser.parse_args()
     try:
@@ -372,7 +399,10 @@ def main():
             install(args.binary)
         else:
             require(bool(args.paths))
-            scan([Path(p) for p in args.paths], args.binary, args.base_sha)
+            if args.merge_target_sha:
+                scan([Path(p) for p in args.paths], args.binary, args.base_sha, args.merge_target_sha)
+            else:
+                scan([Path(p) for p in args.paths], args.binary, args.base_sha)
     except Exception as exc:
         reason = "scanner installation failed" if args.command == "install" else failure_reason(exc)
         print("Publication blocked: " + reason + ".", flush=True)
