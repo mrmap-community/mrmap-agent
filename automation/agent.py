@@ -741,6 +741,10 @@ def eligible_tasks(requested, excluded=(), attempted=(), *, history=()):
                 if not authorized_approval(n, after=started):
                     if not transient_retry_available(history, identity):
                         escalate_transient(n, identity, history)
+                        if failure_class(previous) == 'publication':
+                            print(f'Skipping #{n}: publication gate failed in run {previous["id"]}; '
+                                  'inspect the fixed scanner status before authorizing a retry', flush=True)
+                            continue
                         print(f'Skipping #{n}: unchanged candidate already attempted; '
                               'no fresh authorized retry or remaining transient recovery', flush=True)
                         continue
@@ -879,6 +883,14 @@ PREWORK_STAGES = frozenset({'prepare', 'refresh'})
 MODEL_STAGES = {'work', 'repair'}
 DETERMINISTIC_STAGES = {'recheck'}
 SUCCESSFUL = ('success', 'skipped', 'neutral')
+# Exact controller-owned step names, not model output or arbitrary log text.
+PUBLICATION_SCAN_STEPS = {
+    'work': 'Scan publication payload',
+    'preflight': 'Scan publication payload',
+    'repair': 'Scan publication payload',
+    'recheck': 'Scan publication payload',
+    'publish': 'Rescan candidate before acquiring publishing credentials',
+}
 
 
 def job_stage(job):
@@ -893,7 +905,7 @@ def failure_class(run, jobs=None):
     job/step timed out, e.g. the exit-124 repair timeout of run
     50670276738), 'runner' (the run died before any job produced evidence,
     or was cancelled/required action), 'model' (a model stage died mid
-    attempt), 'api' (an infrastructure/API stage failed) or 'deterministic'
+    attempt), 'api' (an infrastructure/API stage failed), 'publication'\n    (the publication scanner step explicitly failed, reason not inferred), or 'deterministic'
     (the current head itself still fails validation; an unchanged retry
     would only loop). Unknown stages and unavailable job evidence classify
     deterministically (fail closed). Only job/step names and conclusions
@@ -920,6 +932,16 @@ def failure_class(run, jobs=None):
         # The run died before materializing any job (for example a runner
         # loss); there is no candidate-describing evidence.
         return 'runner'
+    # A failed publication gate is not proof of a transient model/API death.
+    # It may be a scanner finding, unavailable scan or malformed payload;
+    # all require evidence before an unchanged candidate may be retried.
+    # Do not infer the finding from untrusted log lines.
+    if any(job_stage(job) in PUBLICATION_SCAN_STEPS
+           and any(step.get('name') == PUBLICATION_SCAN_STEPS[job_stage(job)]
+                   and step.get('conclusion') == 'failure'
+                   for step in job.get('steps') or [])
+           for job in failed):
+        return 'publication'
     if any(job.get('conclusion') == 'timed_out'
            or any(step.get('conclusion') == 'timed_out' for step in job.get('steps') or [])
            for job in failed):
@@ -949,14 +971,14 @@ def classify_failure(run, jobs=None):
 
     Transient covers timeout, runner, API and model attempt failures: the
     same authorized candidate may be re-dispatched after a bounded backoff.
-    Deterministic means the current head still fails validation and an
-    unchanged retry would only loop. The fine-grained class lives in
+    Deterministic means the current head still fails validation, or a
+    publication gate failed and there is no evidence authorizing a retry. The fine-grained class lives in
     failure_class(); unknown stages classify deterministically (fail closed),
     and unavailable job evidence never enables a retry."""
     kind = failure_class(run, jobs)
     if kind is None:
         return None
-    return 'deterministic' if kind == 'deterministic' else 'transient'
+    return 'transient' if kind in TRANSIENT_CLASSES else 'deterministic'
 
 
 def transient_state(history, identity, classify=classify_failure):
