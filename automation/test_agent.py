@@ -937,6 +937,16 @@ class FailureClassEvidence(unittest.TestCase):
                 jobs = [self.job('work', steps=[{'name': name, 'conclusion': conclusion}])]
                 self.assertEqual(agent.failure_class(self.run(), jobs=jobs), 'model')
 
+    def test_native_gettext_runtime_mismatch_is_not_retryable_model_failure(self):
+        for stage in ('work', 'repair'):
+            with self.subTest(stage=stage):
+                jobs = [self.job(stage, steps=[{
+                    'name': 'Check native gettext runtime', 'conclusion': 'failure'}])]
+                self.assertEqual(agent.failure_class(self.run(), jobs=jobs), 'tooling')
+                self.assertEqual(agent.classify_failure(self.run(), jobs=jobs), 'deterministic')
+                jobs[0]['steps'][0]['conclusion'] = 'success'
+                self.assertEqual(agent.failure_class(self.run(), jobs=jobs), 'model')
+
     def test_explicit_scanner_timeout_remains_bounded_attempt_timeout(self):
         jobs = [self.job('work', steps=[{'name': 'Scan publication payload',
                                         'conclusion': 'timed_out'}])]

@@ -209,6 +209,25 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
+      - name: Check native gettext runtime
+        if: fromJSON(needs.prepare.outputs.task).kind == 'conflict' && fromJSON(needs.prepare.outputs.task).gettext_merge == true
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! cmp -s /opt/mrmap-security/publication.py "$GITHUB_WORKSPACE/controller/docker/runner/publication.py" ||
+             ! cmp -s /opt/mrmap-security/publication.toml "$GITHUB_WORKSPACE/controller/docker/runner/publication.toml"; then
+            echo "Native gettext runtime blocked: installed scanner code or rules differ from controller."
+            exit 1
+          fi
+          if ! python3 -I -c 'from pathlib import Path; import runpy; runpy.run_path("/opt/mrmap-security/publication.py")["scanner"](Path("/opt/mrmap-security/gitleaks"))' >/dev/null 2>&1; then
+            echo "Native gettext runtime blocked: pinned scanner executable missing or invalid."
+            exit 1
+          fi
+          if ! test -x /usr/bin/msgfmt || ! env -i PATH=/usr/bin:/bin LC_ALL=C /usr/bin/msgfmt --version >/dev/null 2>&1; then
+            echo "Native gettext runtime blocked: trusted msgfmt unavailable."
+            exit 1
+          fi
+          echo "Native gettext runtime verified: matching scanner policy and pinned executable; trusted msgfmt executable."
       - id: opencode
         name: Run OpenCode against local LLM
         if: inputs.recovery_run == ''
@@ -945,6 +964,25 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
+      - name: Check native gettext runtime
+        if: fromJSON(needs.refresh.outputs.task).kind == 'conflict' && fromJSON(needs.refresh.outputs.task).gettext_merge == true
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! cmp -s /opt/mrmap-security/publication.py "$GITHUB_WORKSPACE/controller/docker/runner/publication.py" ||
+             ! cmp -s /opt/mrmap-security/publication.toml "$GITHUB_WORKSPACE/controller/docker/runner/publication.toml"; then
+            echo "Native gettext runtime blocked: installed scanner code or rules differ from controller."
+            exit 1
+          fi
+          if ! python3 -I -c 'from pathlib import Path; import runpy; runpy.run_path("/opt/mrmap-security/publication.py")["scanner"](Path("/opt/mrmap-security/gitleaks"))' >/dev/null 2>&1; then
+            echo "Native gettext runtime blocked: pinned scanner executable missing or invalid."
+            exit 1
+          fi
+          if ! test -x /usr/bin/msgfmt || ! env -i PATH=/usr/bin:/bin LC_ALL=C /usr/bin/msgfmt --version >/dev/null 2>&1; then
+            echo "Native gettext runtime blocked: trusted msgfmt unavailable."
+            exit 1
+          fi
+          echo "Native gettext runtime verified: matching scanner policy and pinned executable; trusted msgfmt executable."
       - id: repair-phase
         name: Repair reported source failures with OpenCode
         shell: bash

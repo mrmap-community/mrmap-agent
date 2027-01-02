@@ -145,6 +145,73 @@ class WorkflowSecurity(unittest.TestCase):
             self.assertEqual(data['jobs'][name]['runs-on'], 'ubuntu-latest')
             self.assertNotIn('environment', data['jobs'][name])
 
+    def test_native_gettext_runtime_guard_precedes_delegated_execution(self):
+        data = yaml.safe_load((ROOT / '.github/workflows/task.yml').read_text())
+        for job, scope, model in (('work', 'prepare', 'opencode'),
+                                  ('repair', 'refresh', 'repair-phase')):
+            steps = data['jobs'][job]['steps']
+            guard = next(s for s in steps if s.get('name') == 'Check native gettext runtime')
+            self.assertLess(steps.index(guard), next(i for i, s in enumerate(steps)
+                                                    if s.get('id') == model))
+            self.assertEqual(guard['if'], f"fromJSON(needs.{scope}.outputs.task).kind == 'conflict' && "
+                             f"fromJSON(needs.{scope}.outputs.task).gettext_merge == true")
+            script = guard['run']
+            for name in ('publication.py', 'publication.toml'):
+                self.assertIn(f'cmp -s /opt/mrmap-security/{name} '
+                              f'"$GITHUB_WORKSPACE/controller/docker/runner/{name}"', script)
+            self.assertIn('test -x /usr/bin/msgfmt', script)
+            self.assertIn('/usr/bin/msgfmt --version >/dev/null 2>&1', script)
+            self.assertIn('runpy.run_path("/opt/mrmap-security/publication.py")', script)
+            self.assertIn('Path("/opt/mrmap-security/gitleaks")', script)
+            self.assertEqual(script.count('exit 1'), 3)
+            self.assertNotIn('continue-on-error', guard)
+
+    def test_native_gettext_runtime_guard_fails_closed_on_old_runner(self):
+        data = yaml.safe_load((ROOT / '.github/workflows/task.yml').read_text())
+        guard = next(s['run'] for s in data['jobs']['work']['steps']
+                     if s.get('name') == 'Check native gettext runtime')
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            installed = workspace / 'installed'
+            trusted = workspace / 'controller/docker/runner'
+            installed.mkdir()
+            trusted.mkdir(parents=True)
+            policy = {
+                'publication.py': 'def scanner(path):\n    assert path.read_text() == "trusted scanner"\n',
+                'publication.toml': 'trusted policy',
+            }
+            for name, value in policy.items():
+                (installed / name).write_text(value)
+                (trusted / name).write_text(value)
+            scanner = installed / 'gitleaks'
+            scanner.write_text('trusted scanner')
+            compiler = workspace / 'msgfmt'
+            compiler.write_text('#!/bin/sh\nexit 0\n')
+            compiler.chmod(0o755)
+            script = guard.replace('/opt/mrmap-security/', str(installed) + '/')
+            script = script.replace('/usr/bin/msgfmt', str(compiler))
+            def execute():
+                return subprocess.run(['bash', '-c', script],
+                                      env={**os.environ, 'GITHUB_WORKSPACE': tmp},
+                                      capture_output=True, text=True)
+            self.assertEqual(execute().returncode, 0)
+            for name in ('publication.py', 'publication.toml'):
+                with self.subTest(name=name):
+                    (installed / name).write_text('old policy')
+                    result = execute()
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn('installed scanner code or rules differ', result.stdout)
+                    (installed / name).write_text(policy[name])
+            scanner.write_text('tampered scanner')
+            result = execute()
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('pinned scanner executable missing or invalid', result.stdout)
+            scanner.write_text('trusted scanner')
+            compiler.unlink()
+            result = execute()
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('trusted msgfmt unavailable', result.stdout)
+
     def test_hostile_stdout_stderr_and_commands_are_quarantined(self):
         data = yaml.safe_load((ROOT / '.github/workflows/task.yml').read_text())
         script = next(s['run'] for s in data['jobs']['work']['steps'] if 'phase_log=' in s.get('run', ''))
