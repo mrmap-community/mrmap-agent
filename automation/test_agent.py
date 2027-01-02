@@ -295,6 +295,7 @@ class TaskSelection(unittest.TestCase):
         prompt = self._ci_prompt_with_diagnostic(gate)
         self.assertIn('sonarqube', prompt)
         self.assertIn('do not reverse-engineer', prompt)
+        self.assertIn('stop before editing', prompt)
 
     def test_non_coverage_diagnostic_stays_unrouted(self):
         # A rule-violation gate record must not claim the coverage drill-down
@@ -343,9 +344,37 @@ class TaskSelection(unittest.TestCase):
             logs.assert_not_called()
         self.assertEqual(len(self.comments), 1)
         plan = '<!-- mrmap-diagnosis 8 ' + self.sha + ' ' + 'e' * 64 + ' -->\nplan'
-        with patch.object(review, 'diagnosis_plan', return_value=plan):
-            self.assertEqual(self.candidate(ci=True)['diagnosis'],
-                             agent.hashlib.sha256(plan.encode()).hexdigest())
+        self.comments[0].update(id=42, created_at='2027-01-02T05:54:11Z')
+        diagnosis = {'body': plan, 'created_at': '2027-01-02T05:58:11Z'}
+        with patch.object(review, 'diagnosis_plan_comment', return_value=diagnosis), \
+                patch.object(agent, 'authorized_approval', side_effect=lambda n, after=None: after is None):
+            self.assertIsNone(self.candidate(ci=True))
+        with patch.object(review, 'diagnosis_plan_comment', return_value=diagnosis), \
+                patch.object(agent, 'authorized_approval', return_value=True) as approval:
+            task = self.candidate(ci=True)
+            self.assertEqual(task['diagnosis'], agent.hashlib.sha256(plan.encode()).hexdigest())
+            self.assertEqual(task['ci_recovery'], 42)
+            self.assertEqual(self.candidate(ci=True), task)
+            approval.assert_any_call(7, after=diagnosis['created_at'])
+
+    def test_exhausted_unchanged_coverage_does_not_dispatch_on_diagnosis_alone(self):
+        prior, historical, _ = self.coverage_stall()
+        def diagnostic(run, **kwargs):
+            return CoverageStallTests.records(8, self.sha if run == 42 else prior, '67.9')
+        diagnosis = {'body': '<!-- mrmap-diagnosis 8 ' + self.sha + ' ' + 'e' * 64 + ' -->\nplan',
+                     'created_at': '2027-01-02T05:58:11Z'}
+        with patch.object(self, 'api', side_effect=historical), \
+                patch.object(agent, 'CI_BUDGET', 1), \
+                patch.object(agent, 'sonar_diagnostics', side_effect=diagnostic), \
+                patch.object(review, 'diagnosis_plan_comment', return_value=diagnosis), \
+                patch.object(agent, 'authorized_approval', side_effect=lambda n, after=None: after is None):
+            self.assertIsNone(self.candidate(ci=True))
+        # A stale or incomplete native diagnosis is not authorization either.
+        with patch.object(self, 'api', side_effect=historical), \
+                patch.object(agent, 'CI_BUDGET', 1), \
+                patch.object(agent, 'sonar_diagnostics', side_effect=diagnostic), \
+                patch.object(review, 'diagnosis_plan_comment', return_value={'body': diagnosis['body']}):
+            self.assertIsNone(self.candidate(ci=True))
 
     def test_new_or_unverified_coverage_failure_keeps_normal_repair(self):
         prior, historical, previous = self.coverage_stall()
