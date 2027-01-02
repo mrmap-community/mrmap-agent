@@ -70,3 +70,74 @@ jobs:
           tar -xJf "$tools/shellcheck.tar.xz" -C "$tools" shellcheck-v0.11.0/shellcheck
           "$tools/actionlint" -shellcheck="$tools/shellcheck-v0.11.0/shellcheck"
           "$tools/shellcheck-v0.11.0/shellcheck" docker/grounded-docs/*.sh docker/grounded-docs/gate docker/runner/gate
+
+  native-ledger-evidence:
+    if: github.event_name == 'pull_request' && github.head_ref == 'diagnose/native-ledger-evidence-20270102'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Ensure trusted gettext compiler
+        run: |
+          set -euo pipefail
+          if [[ ! -x /usr/bin/msgfmt ]]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends gettext
+          fi
+          test -x /usr/bin/msgfmt
+      - name: Verify native admission and exact target release ledger
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, sys, tempfile
+          from pathlib import Path
+          sys.path.insert(0, str(Path.cwd() / 'automation'))
+          import merge_conflict as m
+          base = '53f0ef2edfc900ed6764b16cbfe3ef042c853510'
+          heads = {2015: '1ea039335348937b3a291cae83a7ad6bbb55c63b',
+                   2342: 'aa66d3c810367a1f7782238a99b56ef65f68f54e',
+                   2278: '4ae83da2166f98438a08d6e2daf68baadc88713e'}
+          os.environ.clear()
+          os.environ.update(PATH='/usr/bin:/bin', HOME='/nonexistent',
+                            GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null',
+                            GIT_TERMINAL_PROMPT='0', GIT_LFS_SKIP_SMUDGE='1')
+          with tempfile.TemporaryDirectory() as repo:
+              m.git(repo, 'init', '-q')
+              m.git(repo, 'remote', 'add', 'origin', 'https://github.com/mrmap-community/mrmap.git')
+              m.git(repo, 'fetch', '--no-tags', '--filter=blob:none', 'origin', base, *heads.values())
+              for pr, head in heads.items():
+                  task = {'sha': head, 'base_sha': base}
+                  if pr != 2278:
+                      task['gettext_merge'] = True
+                  if pr == 2015:
+                      task['release_ledger_keep_target'] = True
+                  evidence = dict(pr=pr, head=head, base=base)
+                  try:
+                      tree, paths = m.merge_tree(repo, task)
+                      evidence['admission'] = 'admitted'
+                      evidence['tree'] = tree
+                      evidence['editable'] = sorted(path for path in paths
+                        if not m.generated_path(task, paths, path)
+                        and not (path == m.RELEASE_LEDGER and m.keep_target_ledger(task, paths)))
+                      if pr == 2015:
+                          target = m.git(repo, 'show', f'{base}:{m.RELEASE_LEDGER}').stdout
+                          source = m.git(repo, 'show', f'{head}:{m.RELEASE_LEDGER}').stdout
+                          evidence['exact_target_count'] = len(m.exact_exception_keys(target))
+                          evidence['same_exact_keys'] = m.exact_exception_keys(source) == m.exact_exception_keys(target)
+                          evidence['target_ledger_sha256'] = hashlib.sha256(target).hexdigest()
+                          try:
+                              m.merge_tree(repo, {k: v for k, v in task.items() if k != 'release_ledger_keep_target'})
+                          except ValueError:
+                              evidence['unflagged_rejected'] = True
+                          else:
+                              evidence['unflagged_rejected'] = False
+                  except ValueError as exc:
+                      evidence['admission'] = 'rejected'
+                      evidence['reason'] = str(exc)
+                  print('LEDGER_EVIDENCE ' + json.dumps(evidence, sort_keys=True, ensure_ascii=True), flush=True)
+          PY
