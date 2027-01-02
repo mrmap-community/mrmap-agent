@@ -195,6 +195,26 @@ def prepare_exclude(repo):
     return exclude, content.encode("utf-8")
 
 
+GATE_STATES = ("enabled", "disabled")
+
+
+def write_state(path, value):
+    """Publish only the two fixed words 'enabled'/'disabled'.
+
+    The phase output of the workflows is quarantined (it may contain local
+    credentials), so the gate's own decision line never reaches the job log.
+    The workflows read this marker afterwards and echo a fixed line of their
+    own; nothing written here is ever echoed verbatim.
+    """
+    if not path or value not in GATE_STATES:
+        return
+    try:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(value)
+    except OSError:
+        pass  # observability only, never fails or changes the decision
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--work", required=True, help="job-local $work directory")
@@ -203,17 +223,20 @@ def main(argv=None):
     parser.add_argument("--token-path", default=TOKEN_PATH)
     parser.add_argument("--system-config", default=SYSTEM_CONFIG_PATH)
     parser.add_argument("--plugin-dir", default=PLUGIN_DIR)
+    parser.add_argument("--state-file", default=os.environ.get("MEMORY_GATE_STATE", ""))
     args = parser.parse_args(argv)
 
     try:
         return run(args)
     except Exception as exc:  # never break the development process
+        write_state(args.state_file, "disabled")
         print(f"memory_gate: disabled unexpectedly ({type(exc).__name__})")
         return 0
 
 
 def run(args):
     def off(reason):
+        write_state(args.state_file, "disabled")
         print(f"memory_gate: disabled ({reason})")
         return 0
 
@@ -324,9 +347,11 @@ def run(args):
                         os.unlink(leftover)
                     except OSError:
                         pass
+        write_state(args.state_file, "disabled")
         print(f"memory_gate: injection aborted, state restored ({type(exc).__name__})")
         return 0
 
+    write_state(args.state_file, "enabled")
     print(f"memory_gate: read-only memory MCP enabled for {runner_name} (identity {identitaet})")
     return 0
 

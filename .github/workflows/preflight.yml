@@ -344,6 +344,9 @@ jobs:
           # preflight repair role (learning pilot phase 1,
           # docs/memory-integration.md): off by default; see the task.yml
           # gate comment for the full condition list. Never fails the job.
+          # MEMORY_GATE_STATE carries only 'enabled'/'disabled' out of the
+          # quarantined phase log (see task.yml).
+          export MEMORY_GATE_STATE="$RUNNER_TEMP/memory-gate.state"
           if [[ -f /opt/mrmap-runner/memory_gate.py ]]; then
             python3 -I /opt/mrmap-runner/memory_gate.py --work "$work" --repo "$work/repo" \
               || echo "memory_gate: skipped (integration stays disabled)"
@@ -377,6 +380,12 @@ jobs:
           phase_status=$?
           rm -f -- "$phase_log"
           printf "Phase repair-4: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          # Fixed observability line for the learning pilot (see task.yml).
+          case "$(cat "$RUNNER_TEMP/memory-gate.state" 2>/dev/null || echo none)" in
+            enabled) echo "memory_gate: read-only memory MCP enabled for this job" ;;
+            disabled) echo "memory_gate: read-only memory MCP disabled for this job" ;;
+            *) : ;;
+          esac
           exit "$phase_status"
       - name: Scan publication payload
         env:

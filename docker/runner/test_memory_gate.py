@@ -235,7 +235,44 @@ class GateTestCase(unittest.TestCase):
         text2 = (exclude_dir / "info" / "exclude").read_text()
         self.assertEqual(text2.count("/.opencode/opencode.json"), 1)
 
-    # --- all-or-nothing injection ------------------------------------------
+    # --- observability marker for the quarantined phase log ------------------
+
+    def test_state_marker_enabled(self):
+        state = self.root / "gate.state"
+        out = self.run_gate(env_extra={"MEMORY_GATE_STATE": str(state)})
+        self.assertIn("read-only memory MCP enabled", out)
+        self.assertEqual(state.read_text(), "enabled")
+
+    def test_state_marker_disabled_and_never_publishes_details(self):
+        state = self.root / "gate.state"
+        out = self.run_gate(env_extra={"MEMORY_GATE_STATE": str(state),
+                                       "MEMORY_RUNNERS": RUNNER_B})
+        self.assertIn("runner not in MEMORY_RUNNERS", out)
+        # Only the fixed word leaves the quarantined phase; no reasons,
+        # no runner names, no token.
+        self.assertEqual(state.read_text(), "disabled")
+        self.assertNotIn(TOKEN_VALUE, state.read_text())
+
+    def test_state_marker_written_on_unexpected_failure(self):
+        state = self.root / "gate.state"
+        # An unreadable token path type (directory) still yields a decision.
+        broken = self.root / "token-dir"
+        broken.mkdir()
+        env = {"MEMORY_GATE_STATE": str(state)}
+        cmd = [sys.executable, "-I", str(GATE), "--work", str(self.work),
+               "--repo", str(self.repo), "--token-path", str(broken),
+               "--system-config", str(self.system_config),
+               "--plugin-dir", str(self.plugin_dir)]
+        full = dict(self.base_env)
+        full.update(env)
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=full, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(state.read_text(), "disabled")
+
+    def test_no_state_file_requested_writes_nothing(self):
+        out = self.run_gate()
+        self.assertIn("read-only memory MCP enabled", out)
+        self.assertEqual(list(self.root.glob("gate.state")), [])
 
     def test_invalid_repo_config_prevents_any_write(self):
         (self.repo / ".opencode").mkdir()

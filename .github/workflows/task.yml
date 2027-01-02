@@ -537,6 +537,10 @@ jobs:
           # token file, the factory identity plugin and the system-level
           # write-tool deny policies are all provisioned. It never fails the
           # job; runners on old images (no gate file) stay untouched.
+          # MEMORY_GATE_STATE carries only the words 'enabled'/'disabled' out
+          # of the quarantined phase log, so the pilot can prove per job
+          # whether the memory was offered to the model at all.
+          export MEMORY_GATE_STATE="$RUNNER_TEMP/memory-gate.state"
           if [[ -f /opt/mrmap-runner/memory_gate.py ]]; then
             python3 -I /opt/mrmap-runner/memory_gate.py --work "$work" --repo "$work/repo" \
               || echo "memory_gate: skipped (integration stays disabled)"
@@ -578,6 +582,13 @@ jobs:
           fi
           rm -f -- "$phase_log"
           printf "Phase work-1: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          # Fixed observability line for the learning pilot: only the two
+          # words below ever cross the log boundary, never gate output.
+          case "$(cat "$RUNNER_TEMP/memory-gate.state" 2>/dev/null || echo none)" in
+            enabled) echo "memory_gate: read-only memory MCP enabled for this job" ;;
+            disabled) echo "memory_gate: read-only memory MCP disabled for this job" ;;
+            *) : ;;
+          esac
           if [[ "$phase_status" -eq 42 ]]; then
             echo 'conflict=1' >> "$GITHUB_OUTPUT"
             echo 'Work: deterministic merge conflict (binary or protected paths); no model session was started.'
@@ -1245,6 +1256,10 @@ jobs:
           # token file, the factory identity plugin and the system-level
           # write-tool deny policies are all provisioned. It never fails the
           # job; runners on old images (no gate file) stay untouched.
+          # MEMORY_GATE_STATE carries only the words 'enabled'/'disabled' out
+          # of the quarantined phase log, so the pilot can prove per job
+          # whether the memory was offered to the model at all.
+          export MEMORY_GATE_STATE="$RUNNER_TEMP/memory-gate.state"
           if [[ -f /opt/mrmap-runner/memory_gate.py ]]; then
             python3 -I /opt/mrmap-runner/memory_gate.py --work "$work" --repo "$work/repo" \
               || echo "memory_gate: skipped (integration stays disabled)"
@@ -1286,6 +1301,12 @@ jobs:
           fi
           rm -f -- "$phase_log"
           printf "Phase repair-5: exit=%s elapsed=%ss\n" "$phase_status" "$((SECONDS-phase_started))"
+          # Fixed observability line for the learning pilot (see work-1).
+          case "$(cat "$RUNNER_TEMP/memory-gate.state" 2>/dev/null || echo none)" in
+            enabled) echo "memory_gate: read-only memory MCP enabled for this job" ;;
+            disabled) echo "memory_gate: read-only memory MCP disabled for this job" ;;
+            *) : ;;
+          esac
           if [[ "$phase_status" -eq 42 ]]; then
             echo 'conflict=1' >> "$GITHUB_OUTPUT"
             echo 'Repair: deterministic merge conflict (binary or protected paths); no model session was started.'
