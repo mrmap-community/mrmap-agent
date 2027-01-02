@@ -482,6 +482,17 @@ def existing_ci_escalation(n, sha):
                for c in api(query(f'issues/{n}/comments'), pages=True))
 
 
+def recorded_coverage_stall(n, sha):
+    """Persist the exact-head no-progress hold if historical logs expire."""
+    marker = f'<!-- mrmap-ci-escalation {sha} -->'
+    return any((c.get('user') or {}).get('login', '').lower() == BOT.lower()
+               and (c.get('body') or '').startswith(marker + '\n')
+               and (c.get('body') or '').splitlines()[1].startswith(
+                   '⛔ The coverage-only Sonar gate fingerprint is unchanged')
+               for c in api(query(f'issues/{n}/comments'), pages=True)
+               if len((c.get('body') or '').splitlines()) > 1)
+
+
 def authorized_approval(n, *, after=None):
     """Only a current write-capable collaborator may approve local inference.
 
@@ -694,15 +705,41 @@ def candidate(n, context=False):
             # A confirmed no-progress repair requests the existing independent diagnosis
             # early. Once recorded, the exact-head hold survives unavailable logs.
             stalled = None
-            held = repairs > 0 and repairs < CI_BUDGET and existing_ci_escalation(n, sha)
-            if repairs > 0 and repairs < CI_BUDGET and not held:
+            held = repairs > 0 and existing_ci_escalation(n, sha)
+            coverage_hold = held and recorded_coverage_stall(n, sha)
+            # Even an already exhausted budget can have a proven unchanged
+            # coverage fingerprint. A diagnosis may require evidence the worker
+            # cannot obtain; do not treat its mere publication as that evidence.
+            if repairs > 0 and not coverage_hold:
                 stalled = unchanged_coverage(pn, sha, branch, commits, latest)
-            if repairs >= CI_BUDGET or held or stalled:
+            coverage_hold = coverage_hold or stalled is not None
+            if repairs >= CI_BUDGET or held or coverage_hold:
                 # A published independent diagnosis for this exact head reopens
                 # exactly one repair (#71); the plan dies with the commit it
                 # produces, so repeated failure falls back to human escalation.
                 import review as review_role
-                plan = review_role.diagnosis_plan(n, pn, sha, api_fn=api)
+                if coverage_hold:
+                    if not held:
+                        escalate_ci(n, pn, sha, failed, stalled=stalled)
+                    evidence = review_role.diagnosis_plan_comment(n, pn, sha, api_fn=api)
+                    if not evidence:
+                        return skip('unchanged coverage held until independent diagnosis')
+                    if (not evidence.get('created_at') or
+                            not authorized_approval(n, after=evidence['created_at'])):
+                        return skip('unchanged coverage held until maintainer verifies relevant line-level evidence and reauthorizes')
+                    recovery = ci_reauthorization(n, sha)
+                    if recovery is None:
+                        return skip('unchanged coverage requires exact-head escalation authorization')
+                    # Stable escalation ID permits one evidence-backed recovery
+                    # even if the old diagnosis-only candidate was consumed.
+                    # Repeated approvals cannot mint further recovery identities.
+                    task['ci_recovery'] = recovery
+                    plan = evidence['body']
+                    detail += ('\nMaintainer reauthorized this exact unchanged coverage diagnosis; '
+                               'verify the relevant line-level evidence before editing. '
+                               'If unavailable, leave the tree unchanged and report the blocker.\n')
+                else:
+                    plan = review_role.diagnosis_plan(n, pn, sha, api_fn=api)
                 if plan:
                     # Include the diagnosis in the reservation identity. An
                     # earlier blind attempt at this head must not consume
@@ -746,7 +783,9 @@ def candidate(n, context=False):
                                 detail = ('The SonarCloud quality gate failed on new_coverage. When sonarqube '
                                           'MCP tools are available in this session, read the quality gate status, '
                                           'then the files with low new-code coverage and their uncovered lines, '
-                                          'and write tests for exactly those lines; do not reverse-engineer the '
+                                          'and write tests for exactly those lines; if neither the MCP nor '
+                                          'trusted exact-head line evidence is available, stop before editing '
+                                          'and report the blocker; do not reverse-engineer the '
                                           'gate from GitHub APIs.\n') + detail
 
     if not context:
