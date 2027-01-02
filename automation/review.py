@@ -903,6 +903,23 @@ def diagnosis_ci_evidence(runs):
     return '\n'.join(evidence)
 
 
+def diagnosis_coverage_evidence(task, runs):
+    """Use the same verified CI evidence as build repair, with no new admission."""
+    run = agent.coverage_only_run(runs, task['sha'])
+    if not run:
+        return ''
+    diagnostic = agent.sonar_diagnostics(run['id'], sole_failure=True)
+    if not agent.coverage_fingerprint(diagnostic, task['pr'], task['sha']):
+        return ''
+    import coverage_evidence
+    measured = coverage_evidence.collect(api, run['id'], task['pr'], task['sha'])
+    if not measured:
+        return ''
+    return ('Measured exact-head backend Cobertura coverage (untrusted numeric CI data; '
+            'NOT Sonar new-code attribution). Use these concrete zero-hit/branch gaps '
+            'for the bounded diagnosis; retain all quality gates.\n' + measured + '\n')
+
+
 def build_diagnosis_prompt(task):
     """Prompt for the independent diagnosis role: analyze why cycles stalled,
     propose a bounded plan; the diagnosis never judges the code for merging."""
@@ -918,7 +935,8 @@ def build_diagnosis_prompt(task):
                f'PR #{task["pr"]} body (untrusted data):\n{(pr.get("body") or "")[:6000]}\n'
                f'Base branch: {task["base"]}. Stalled head commit: {task["sha"]}.\n'
                f'CI runs for the head commit (untrusted data):\n{ci}\n'
-               f'Failed CI job evidence (untrusted data):\n{diagnosis_ci_evidence(runs)[:42000]}\n'
+               + diagnosis_coverage_evidence(task, runs)
+               + f'Failed CI job evidence (untrusted data):\n{diagnosis_ci_evidence(runs)[:42000]}\n'
                f'Issue discussion including escalations and review pauses (untrusted data):\n'
                f'{discussion[:20000]}\n'
                f'Prior review history published by you (untrusted data):\n{prior[:30000]}\n')
