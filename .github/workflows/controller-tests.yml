@@ -70,3 +70,81 @@ jobs:
           tar -xJf "$tools/shellcheck.tar.xz" -C "$tools" shellcheck-v0.11.0/shellcheck
           "$tools/actionlint" -shellcheck="$tools/shellcheck-v0.11.0/shellcheck"
           "$tools/shellcheck-v0.11.0/shellcheck" docker/grounded-docs/*.sh docker/grounded-docs/gate docker/runner/gate
+
+  native-gettext-evidence:
+    if: github.event_name == 'pull_request' && github.head_ref == 'diagnose/native-gettext-evidence-20270102'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install trusted gettext compiler
+        run: |
+          set -euo pipefail
+          if [[ ! -x /usr/bin/msgfmt ]]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends gettext
+          fi
+          test -x /usr/bin/msgfmt
+      - name: Validate pinned native merge inputs (no application checkout or execution)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, sys, tempfile
+          from pathlib import Path
+          sys.path.insert(0, str(Path.cwd() / 'automation'))
+          import merge_conflict as m
+          base = '53f0ef2edfc900ed6764b16cbfe3ef042c853510'
+          heads = {2015: '1ea039335348937b3a291cae83a7ad6bbb55c63b',
+                   2342: 'aa66d3c810367a1f7782238a99b56ef65f68f54e'}
+          # Isolate all Git activity from hosted runner and authentication config.
+          os.environ.clear()
+          os.environ.update(PATH='/usr/bin:/bin', HOME='/nonexistent',
+                            GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null',
+                            GIT_TERMINAL_PROMPT='0', GIT_LFS_SKIP_SMUDGE='1')
+          with tempfile.TemporaryDirectory() as repo:
+              m.git(repo, 'init', '-q')
+              m.git(repo, 'remote', 'add', 'origin', 'https://github.com/mrmap-community/mrmap.git')
+              m.git(repo, 'fetch', '--no-tags', '--filter=blob:none', 'origin', base, *heads.values())
+              for pr, head in heads.items():
+                  task = {'sha': head, 'base_sha': base, 'gettext_merge': True}
+                  result = m.git(repo, 'merge-tree', '--write-tree', '-z', head, base, check=False)
+                  if result.returncode != 1:
+                      raise RuntimeError('Expected native conflict')
+                  parts = result.stdout.split(b'\0')
+                  tree = parts[0].decode('ascii')
+                  mode = m.git(repo, 'ls-tree', tree, '--', m.GETTEXT_PO).stdout.split(b' ', 1)[0].decode('ascii')
+                  evidence = dict(pr=pr, head=head, base=base, tree=tree, source_mode=mode)
+                  try:
+                      _, paths = m.merge_tree(repo, task)
+                      evidence['paired_strategy'] = 'admitted'
+                      evidence['validated_paths'] = sorted(paths)
+                  except ValueError as exc:
+                      evidence['paired_strategy'] = 'rejected'
+                      evidence['reason'] = str(exc)
+                  source = m.git(repo, 'show', f'{tree}:{m.GETTEXT_PO}').stdout
+                  evidence['source_has_conflict_markers'] = bool(m.MARKERS.search(source))
+                  if mode == '100644' and not evidence['source_has_conflict_markers']:
+                      try:
+                          first = m.compiled_gettext(source)
+                          second = m.compiled_gettext(source)
+                          evidence['clean_source_reproducible'] = first == second
+                      except ValueError:
+                          evidence['clean_source_reproducible'] = False
+                  # Inspect exact MO stage structure, not data bytes.
+                  stages = {}
+                  for entry in parts[1:]:
+                      if not entry:
+                          break
+                      info, raw = entry.split(b'\t', 1)
+                      mode, oid, stage = info.decode('ascii').split()
+                      if raw.decode('utf-8') == m.GETTEXT_MO:
+                          blob = m.git(repo, 'cat-file', 'blob', oid).stdout
+                          stages[stage] = {'mode': mode, 'valid_mo': m.valid_catalogue(blob)}
+                  evidence['mo_stages'] = stages
+                  print('GETTEXT_EVIDENCE ' + json.dumps(evidence, sort_keys=True, ensure_ascii=True), flush=True)
+          PY
