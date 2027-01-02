@@ -321,10 +321,14 @@ def issue_revision(issue):
     return hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
 
 
-def sonar_diagnostics(run_id):
+def sonar_diagnostics(run_id, *, sole_failure=False):
     """Read the failed Sonar job including its diagnostic step."""
     try:
         jobs = api(query(f'actions/runs/{run_id}/jobs', filter='latest'))['jobs']
+        if sole_failure and ([j.get('name') for j in jobs
+                              if j.get('conclusion') not in {'success', 'skipped', 'neutral'}]
+                             != ['sonarcloud']):
+            return ''
         for job in jobs:
             if job['name'] != 'sonarcloud' or job['conclusion'] != 'failure':
                 continue
@@ -356,6 +360,96 @@ def sonar_diagnostics(run_id):
     except (subprocess.TimeoutExpired, OSError, ValueError, KeyError, RuntimeError):
         pass
     return ''
+
+
+def coverage_fingerprint(diagnostic, pn, sha):
+    """Only proven, complete coverage-only gate records, scoped to this PR head.
+
+    Identical percentages are evidence of no measurable improvement, not proof
+    that the same lines are uncovered. Request diagnosis, never suppress CI.
+    Other failures, ambiguous scope and unavailable logs use the normal path.
+    """
+    try:
+        records = [json.loads(line) for line in diagnostic.splitlines()]
+        if len(records) != 2 or not all(isinstance(r, dict) for r in records):
+            return None
+        gate, scope = records
+        if (gate.get('kind') != 'gate' or gate.get('status') != 'ERROR'
+                or scope.get('kind') != 'scope' or scope.get('pr') != str(pn)
+                or scope.get('expectedHead') != sha
+                or scope.get('total') != 0 or scope.get('returned') != 0):
+            return None
+        failures = gate['conditions']
+        if not isinstance(failures, list) or len(failures) != 1:
+            return None
+        condition = failures[0]
+        if (condition.get('metricKey') != 'new_coverage' or condition.get('status') != 'ERROR'
+                or not all(isinstance(condition.get(key), str)
+                           and re.fullmatch(r'[0-9]{1,3}(?:\.[0-9]{1,6})?', condition[key])
+                           and 0 <= float(condition[key]) <= 100
+                           for key in ('actualValue', 'errorThreshold'))
+                or float(condition['actualValue']) >= float(condition['errorThreshold'])):
+            return None
+        normalized = ('new_coverage', float(condition['actualValue']), float(condition['errorThreshold']))
+        return hashlib.sha256(json.dumps(normalized).encode()).hexdigest()
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def latest_ci_runs(sha, branch):
+    runs = [r for r in api(query('actions/runs', head_sha=sha), pages=True)
+            if r.get('head_branch') == branch and r.get('event') in {'push', 'pull_request'}]
+    latest = {}
+    for run in sorted(runs, key=lambda x: x['id'], reverse=True):
+        latest.setdefault((run['workflow_id'], run['event']), run)
+    return list(latest.values())
+
+
+def coverage_only_run(runs, sha):
+    if not runs or any(r.get('head_sha') != sha or r.get('status') != 'completed'
+                       or r.get('conclusion') not in {'success', 'skipped', 'neutral', 'failure'}
+                       for r in runs):
+        return None
+    failed = [r for r in runs if r['conclusion'] == 'failure']
+    if (len(failed) == 1 and failed[0].get('name') == 'Quality Assurance'
+            and failed[0].get('event') == 'pull_request'):
+        return failed[0]
+    return None
+
+
+def unchanged_coverage(pn, sha, branch, commits, runs):
+    """Compare only the immediate parent a real CI repair explicitly addressed."""
+    if not commits:
+        return None
+    last = commits[-1]
+    markers = REPAIR_COMMIT.findall(last['commit']['message'])
+    if len(markers) != 1 or last.get('sha') != sha:
+        return None
+    previous = markers[0].split()[-1]
+    if previous == sha or [p.get('sha') for p in last.get('parents', [])] != [previous]:
+        return None
+    current_run = coverage_only_run(runs, sha)
+    if not current_run:
+        return None
+    fingerprint = coverage_fingerprint(
+        sonar_diagnostics(current_run['id'], sole_failure=True), pn, sha)
+    if not fingerprint:
+        return None
+    prior_run = coverage_only_run(latest_ci_runs(previous, branch), previous)
+    if not prior_run or prior_run['id'] == current_run['id']:
+        return None
+    prior_fp = coverage_fingerprint(
+        sonar_diagnostics(prior_run['id'], sole_failure=True), pn, previous)
+    if prior_fp == fingerprint:
+        return previous, fingerprint, prior_run['id'], prior_run.get('run_attempt', 1)
+    return None
+
+
+def existing_ci_escalation(n, sha):
+    marker = f'<!-- mrmap-ci-escalation {sha} -->'
+    return any((c.get('user') or {}).get('login', '').lower() == BOT.lower()
+               and (c.get('body') or '').startswith(marker)
+               for c in api(query(f'issues/{n}/comments'), pages=True))
 
 
 def authorized_approval(n, *, after=None):
@@ -508,21 +602,17 @@ def candidate(n, context=False):
         else:
             if not CI:
                 return skip('CI repair disabled')
-            runs = [r for r in api(query('actions/runs', head_sha=sha), pages=True)
-                    if r.get('head_branch') == branch and r.get('event') in {'push', 'pull_request'}]
-            # Keep latest run for each workflow/event; do not repair while checks still running.
-            latest = {}
-            for run in sorted(runs, key=lambda x: x['id'], reverse=True):
-                latest.setdefault((run['workflow_id'], run['event']), run)
+            # Keep latest run per workflow/event; wait for all checks to finish.
+            latest = latest_ci_runs(sha, branch)
             # #85: pending CI and missing CI are different states. Waiting for
             # a running check is normal (silent None); a head with no observed
             # runs at all is a concrete blocker worth a visible reason, and
             # it must never be confused with a confirmed merge conflict.
             if not latest:
                 return skip('no CI runs observed for the current head')
-            if any(r['status'] != 'completed' for r in latest.values()):
+            if any(r['status'] != 'completed' for r in latest):
                 return None
-            failed = [r for r in latest.values() if r['conclusion'] == 'failure']
+            failed = [r for r in latest if r['conclusion'] == 'failure']
             if not failed or f'MrMap-CI: {sha}' in messages:
                 return None
             # The budget counts repair commits of the current episode only: any
@@ -534,7 +624,13 @@ def candidate(n, context=False):
                     repairs += 1
                 else:
                     break
-            if repairs >= CI_BUDGET:
+            # A confirmed no-progress repair requests the existing independent diagnosis
+            # early. Once recorded, the exact-head hold survives unavailable logs.
+            stalled = None
+            held = repairs > 0 and repairs < CI_BUDGET and existing_ci_escalation(n, sha)
+            if repairs > 0 and repairs < CI_BUDGET and not held:
+                stalled = unchanged_coverage(pn, sha, branch, commits, latest)
+            if repairs >= CI_BUDGET or held or stalled:
                 # A published independent diagnosis for this exact head reopens
                 # exactly one repair (#71); the plan dies with the commit it
                 # produces, so repeated failure falls back to human escalation.
@@ -552,8 +648,13 @@ def candidate(n, context=False):
                 else:
                     recovery = ci_reauthorization(n, sha)
                     if recovery is None:
-                        escalate_ci(n, pn, sha, failed)
-                        return skip(f'CI repair budget of {CI_BUDGET} consecutive repairs exhausted; escalated to humans')
+                        if stalled:
+                            escalate_ci(n, pn, sha, failed, stalled=stalled)
+                        else:
+                            escalate_ci(n, pn, sha, failed)
+                        return skip('CI repair held for exact-head independent diagnosis or authorized recovery'
+                                    if repairs < CI_BUDGET else
+                                    f'CI repair budget of {CI_BUDGET} consecutive repairs exhausted; escalated to humans')
                     task['ci_recovery'] = recovery
                     detail += ('\nMaintainer explicitly re-authorized this escalated CI head after '
                                'reviewing the failure. Repair only the measured blocker; the '
@@ -1361,8 +1462,8 @@ def pause(n, reason):
     print(f'Paused #{n}: {reason}. Review the safe Actions status; remove {PAUSED!r} and reapply {APPROVED!r} to retry an unchanged candidate.')
 
 
-def escalate_ci(n, pn, sha, failed):
-    """Budget exhaustion must never end quietly: one visible comment keeps the human in the loop."""
+def escalate_ci(n, pn, sha, failed, *, stalled=None):
+    """One visible exact-head comment for exhausted or demonstrably stalled repairs."""
     marker = f'<!-- mrmap-ci-escalation {sha} -->'
     if any((c.get('user') or {}).get('login', '').lower() == BOT.lower()
            and marker in (c.get('body') or '').splitlines()
@@ -1373,8 +1474,13 @@ def escalate_ci(n, pn, sha, failed):
                       f'{"timeout" if r.get("conclusion") == "timed_out" else "exit"} '
                       f'attempt {r.get("run_attempt", 1)})'
                       for r in failed[:5])
-    body = (f'{marker}\n\u26d4 The CI repair budget of {CI_BUDGET} consecutive repair commits '
-            f'is exhausted on PR #{pn}.\n\nFailing workflows at head `{sha[:10]}`:\n{links}\n\n'
+    reason = (f'The coverage-only Sonar gate fingerprint is unchanged after a CI repair '
+              f'on PR #{pn} (previous head `{stalled[0][:10]}`, fingerprint `{stalled[1]}`, '
+              f'prior workflow run {stalled[2]} attempt {stalled[3]}). '
+              'No measurable improvement; independent line-level diagnosis required.'
+              if stalled else f'The CI repair budget of {CI_BUDGET} consecutive repair commits '
+              f'is exhausted on PR #{pn}.')
+    body = (f'{marker}\n\u26d4 {reason}\n\nFailing workflows at head `{sha[:10]}`:\n{links}\n\n'
             'After addressing the blocker or improving the repair tools, a write-capable '
             'collaborator may remove and reapply agent: approved to authorize a bounded '
             'retry of this exact escalated head. A real non-repair commit starts a new '
