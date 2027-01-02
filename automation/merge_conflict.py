@@ -56,8 +56,18 @@ def merge_tree(repo, task):
         stages.setdefault(path, {})[stage] = (mode, blob)
     if not stages:
         raise ValueError('No supported conflicting paths')
-    generated = (task.get('gettext_merge') is True
-                 and GETTEXT_MO in stages and GETTEXT_PO in stages)
+    generated = task.get('gettext_merge') is True and GETTEXT_MO in stages
+    if generated and GETTEXT_PO not in stages:
+        # The canonical source may already have merged cleanly (MrMap #2342).
+        # Admit only the exact regular source in the immutable native tree.
+        # It is not a model-editable path and must compile before admission.
+        entry = git(repo, 'ls-tree', '-z', tree, '--', GETTEXT_PO).stdout
+        if not re.fullmatch(rb'100644 blob [0-9a-f]{40}\t' +
+                            re.escape(GETTEXT_PO.encode()) + rb'\0', entry):
+            raise ValueError('Missing or non-regular native gettext source')
+        compiled_gettext(git(repo, 'show', f'{tree}:{GETTEXT_PO}').stdout)
+        if set(stages) == {GETTEXT_MO}:
+            raise ValueError('Generated-only conflict requires a deterministic-only task')
     for path, entries in stages.items():
         if protected(path) or set(entries) != {'1', '2', '3'}:
             raise ValueError(f'Protected or non-text-edit conflict: {path!r}')
@@ -105,7 +115,7 @@ def checkout(repo, task):
 
 def generated_path(task, paths, path):
     return (task.get('gettext_merge') is True and path == GETTEXT_MO
-            and GETTEXT_PO in paths and GETTEXT_MO in paths)
+            and GETTEXT_MO in paths)
 
 
 def valid_catalogue(content):
