@@ -247,6 +247,26 @@ class WorkflowSecurity(unittest.TestCase):
                 self.assertEqual(result.stderr, '')
                 self.assertEqual(list(Path(tmp).iterdir()), [])
 
+    def test_memory_gate_reports_only_a_fixed_marker(self):
+        # The gate runs inside the quarantined phase log, so its own decision
+        # line can never be published. The workflows must therefore echo only
+        # one of the two fixed sentences derived from the state marker file;
+        # echoing the file content (or any gate output) verbatim is forbidden.
+        fixed = ('echo "memory_gate: read-only memory MCP enabled for this job"',
+                 'echo "memory_gate: read-only memory MCP disabled for this job"')
+        for filename, markers in (('task.yml', ('Phase work-1', 'Phase repair-5')),
+                                  ('review.yml', ('Phase review-1',)),
+                                  ('preflight.yml', ('Phase repair-4',))):
+            text = (ROOT / '.github/workflows' / filename).read_text()
+            for marker in markers:
+                with self.subTest(workflow=filename, phase=marker):
+                    block = text.split(marker)[1][:1500]
+                    self.assertIn(fixed[0], block)
+                    self.assertIn(fixed[1], block)
+                    self.assertIn('"$RUNNER_TEMP/memory-gate.state"', block)
+            self.assertNotIn('echo "$(cat "$RUNNER_TEMP/memory-gate.state"', text)
+            self.assertNotIn("echo $(cat \"$RUNNER_TEMP/memory-gate.state\"", text)
+
     def test_self_hosted_artifact_uploads_retry_the_transient_failure(self):
         # The self-hosted work/repair jobs run untrusted model code (permissions: {},
         # no actions/checkout), so they cannot use a repo-local composite action.
