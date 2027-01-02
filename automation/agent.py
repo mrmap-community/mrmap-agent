@@ -741,7 +741,12 @@ def eligible_tasks(requested, excluded=(), attempted=(), *, history=()):
                 if not authorized_approval(n, after=started):
                     if not transient_retry_available(history, identity):
                         escalate_transient(n, identity, history)
-                        if failure_class(previous) == 'publication':
+                        kind = failure_class(previous)
+                        if kind == 'tooling':
+                            print(f'Skipping #{n}: native gettext runtime check failed in run {previous["id"]}; '
+                                  'verify runner deployment before authorizing a retry', flush=True)
+                            continue
+                        if kind == 'publication':
                             print(f'Skipping #{n}: publication gate failed in run {previous["id"]}; '
                                   'inspect the fixed scanner status before authorizing a retry', flush=True)
                             continue
@@ -905,7 +910,9 @@ def failure_class(run, jobs=None):
     job/step timed out, e.g. the exit-124 repair timeout of run
     50670276738), 'runner' (the run died before any job produced evidence,
     or was cancelled/required action), 'model' (a model stage died mid
-    attempt), 'api' (an infrastructure/API stage failed), 'publication'\n    (the publication scanner step explicitly failed, reason not inferred), or 'deterministic'
+    attempt), 'api' (an infrastructure/API stage failed), 'publication'
+    (the publication scanner step explicitly failed, reason not inferred),
+    'tooling' (the exact native gettext runtime check failed), or 'deterministic'
     (the current head itself still fails validation; an unchanged retry
     would only loop). Unknown stages and unavailable job evidence classify
     deterministically (fail closed). Only job/step names and conclusions
@@ -942,6 +949,12 @@ def failure_class(run, jobs=None):
                    for step in job.get('steps') or [])
            for job in failed):
         return 'publication'
+    if any(job_stage(job) in MODEL_STAGES
+           and any(step.get('name') == 'Check native gettext runtime'
+                   and step.get('conclusion') == 'failure'
+                   for step in job.get('steps') or [])
+           for job in failed):
+        return 'tooling'
     if any(job.get('conclusion') == 'timed_out'
            or any(step.get('conclusion') == 'timed_out' for step in job.get('steps') or [])
            for job in failed):
@@ -972,7 +985,8 @@ def classify_failure(run, jobs=None):
     Transient covers timeout, runner, API and model attempt failures: the
     same authorized candidate may be re-dispatched after a bounded backoff.
     Deterministic means the current head still fails validation, or a
-    publication gate failed and there is no evidence authorizing a retry. The fine-grained class lives in
+    publication gate or required runtime check failed and there is no evidence
+    authorizing a retry. The fine-grained class lives in
     failure_class(); unknown stages classify deterministically (fail closed),
     and unavailable job evidence never enables a retry."""
     kind = failure_class(run, jobs)
