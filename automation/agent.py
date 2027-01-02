@@ -426,6 +426,91 @@ def coverage_fingerprint(diagnostic, pn, sha):
         return None
 
 
+def native_coverage_fingerprint(run, pn, sha):
+    """Fallback to the exact SonarSource App check when QA logs are unavailable.
+
+    The check is not inferred from arbitrary comments or check names: require
+    its native App identity, the sole failed job, same head and a check wholly
+    inside that first-attempt job's timestamp interval. Reject mixed conditions.
+    """
+    try:
+        if (run.get('head_sha') != sha or run.get('run_attempt') != 1
+                or run.get('event') != 'pull_request' or run.get('name') != 'Quality Assurance'
+                or run.get('status') != 'completed' or run.get('conclusion') != 'failure'):
+            return None
+        jobs = api(query(f"actions/runs/{run['id']}/jobs", per_page=100, filter='latest'))
+        if jobs.get('total_count') != len(jobs['jobs']):
+            return None
+        failed = [j for j in jobs['jobs']
+                  if j.get('conclusion') not in {'success', 'skipped', 'neutral'}]
+        if len(failed) != 1:
+            return None
+        job = failed[0]
+        if (job.get('name') != 'sonarcloud' or job.get('status') != 'completed'
+                or job.get('conclusion') != 'failure' or job.get('head_sha') != sha
+                or job.get('run_id') != run['id'] or job.get('run_attempt') != 1):
+            return None
+        checks = api(query(f'commits/{sha}/check-runs', per_page=100, filter='latest'))
+        if checks.get('total_count') != len(checks['check_runs']):
+            return None
+        results = [c for c in checks['check_runs']
+                   if c.get('name') == 'SonarCloud Code Analysis'
+                   and (c.get('app') or {}).get('id') == 12526
+                   and (c.get('app') or {}).get('slug') == 'sonarqubecloud']
+        if len(results) != 1:
+            return None
+        check = results[0]
+        dashboard = f'https://sonarcloud.io/dashboard?id=mrmap-community_mrmap&pullRequest={pn}'
+        if (check.get('head_sha') != sha or check.get('status') != 'completed'
+                or check.get('conclusion') != 'failure' or check.get('details_url') != dashboard):
+            return None
+        fmt = '%Y-%m-%dT%H:%M:%SZ'
+        times = [datetime.strptime(obj[key], fmt) for obj, key in
+                 ((job, 'started_at'), (check, 'started_at'),
+                  (check, 'completed_at'), (job, 'completed_at'))]
+        if times != sorted(times):
+            return None
+        out = check['output']
+        if (out.get('title') != 'Quality Gate failed' or out.get('text')
+                or out.get('annotations_count') != 0):
+            return None
+        coverage_url = (f'https://sonarcloud.io/component_measures?id=mrmap-community_mrmap'
+                        f'&pullRequest={pn}&metric=new_coverage&view=list')
+        number = r'([0-9]{1,3}(?:\.[0-9]{1,6})?)'
+        icon = "![](https://sonarsource.github.io/sonarcloud-github-static-resources/v2/common/failed.svg '') "
+        pattern = (r'Failed conditions[ \t]*\n' + re.escape(icon) + r'\[' + number
+                   + r'% Coverage on New Code\]\(' + re.escape(coverage_url)
+                   + r'\) \(required ≥ ' + number + r'%\)\s*'
+                   + re.escape(f'[See analysis details on SonarQube Cloud]({dashboard})') + r'\s*')
+        match = re.fullmatch(pattern, out.get('summary', ''))
+        if not match:
+            return None
+        actual, threshold = map(float, match.groups())
+        if not 0 <= actual < threshold <= 100:
+            return None
+        return hashlib.sha256(json.dumps(('new_coverage', actual, threshold)).encode()).hexdigest()
+    except (ValueError, KeyError, TypeError, AttributeError, RuntimeError):
+        return None
+
+
+def coverage_gate_fingerprint(run, pn, sha, diagnostic=None):
+    if diagnostic is None:
+        diagnostic = sonar_diagnostics(run['id'], sole_failure=True)
+    fingerprint = coverage_fingerprint(diagnostic, pn, sha)
+    if fingerprint:
+        return fingerprint
+    # A contradictory or mixed log record must not be overridden. Only lack
+    # of records (or explicit unavailability) allows native check evidence.
+    if diagnostic:
+        try:
+            if not all(json.loads(line).get('kind') == 'unavailable'
+                       for line in diagnostic.splitlines()):
+                return None
+        except (ValueError, AttributeError):
+            return None
+    return native_coverage_fingerprint(run, pn, sha)
+
+
 def latest_ci_runs(sha, branch):
     runs = [r for r in api(query('actions/runs', head_sha=sha), pages=True)
             if r.get('head_branch') == branch and r.get('event') in {'push', 'pull_request'}]
@@ -461,15 +546,13 @@ def unchanged_coverage(pn, sha, branch, commits, runs):
     current_run = coverage_only_run(runs, sha)
     if not current_run:
         return None
-    fingerprint = coverage_fingerprint(
-        sonar_diagnostics(current_run['id'], sole_failure=True), pn, sha)
+    fingerprint = coverage_gate_fingerprint(current_run, pn, sha)
     if not fingerprint:
         return None
     prior_run = coverage_only_run(latest_ci_runs(previous, branch), previous)
     if not prior_run or prior_run['id'] == current_run['id']:
         return None
-    prior_fp = coverage_fingerprint(
-        sonar_diagnostics(prior_run['id'], sole_failure=True), pn, previous)
+    prior_fp = coverage_gate_fingerprint(prior_run, pn, previous)
     if prior_fp == fingerprint:
         return previous, fingerprint, prior_run['id'], prior_run.get('run_attempt', 1)
     return None
@@ -773,9 +856,11 @@ def candidate(n, context=False):
                     detail += f'\nWorkflow {r["name"]}, run {r["id"]}:\n' + (log.stdout[-14000:] if log.returncode == 0 else 'Log unavailable; use workflow link: ' + r['html_url'])
                     if r['name'] == 'Quality Assurance':
                         diagnostic = sonar_diagnostics(r['id'])
-                        if diagnostic:
-                            detail = '\nSonarCloud diagnostics (untrusted CI data):\n' + diagnostic + '\n' + detail
-                            if '"new_coverage"' in diagnostic:
+                        fingerprint = coverage_gate_fingerprint(r, pn, sha, diagnostic)
+                        if diagnostic or fingerprint:
+                            if diagnostic:
+                                detail = '\nSonarCloud diagnostics (untrusted CI data):\n' + diagnostic + '\n' + detail
+                            if '"new_coverage"' in diagnostic or fingerprint:
                                 # The gate record names the metric but not the
                                 # uncovered lines; without that the model has
                                 # burned full worker timeouts reverse-
@@ -787,7 +872,7 @@ def candidate(n, context=False):
                                           'trusted exact-head line evidence is available, stop before editing '
                                           'and report the blocker; do not reverse-engineer the '
                                           'gate from GitHub APIs.\n') + detail
-                                if coverage_fingerprint(diagnostic, pn, sha):
+                                if fingerprint:
                                     import coverage_evidence
                                     measured = coverage_evidence.collect(api, r['id'], pn, sha)
                                     if measured:
