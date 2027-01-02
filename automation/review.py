@@ -908,8 +908,7 @@ def diagnosis_coverage_evidence(task, runs):
     run = agent.coverage_only_run(runs, task['sha'])
     if not run:
         return ''
-    diagnostic = agent.sonar_diagnostics(run['id'], sole_failure=True)
-    if not agent.coverage_fingerprint(diagnostic, task['pr'], task['sha']):
+    if not agent.coverage_gate_fingerprint(run, task['pr'], task['sha']):
         return ''
     import coverage_evidence
     measured = coverage_evidence.collect(api, run['id'], task['pr'], task['sha'])
