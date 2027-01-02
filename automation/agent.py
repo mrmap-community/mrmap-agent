@@ -87,6 +87,24 @@ RESTART_APPROVALS = {
 }
 
 
+# Reviewed, immutable one-generation opt-ins for a proven relevant conflict
+# strategy. This is not authorization: the existing issue pause/approval gates
+# still apply and a new write-authorized approval must postdate the evidence.
+# Pin issue revision after removing only PAUSED, so unrelated issue edits and
+# labels cannot mint another generation. No automatic fallback on changed refs.
+# Evidence: #154, #164, #165, native job 164884254523 (both pins re-read after).
+GETTEXT_RECOVERIES = {
+    2311: {
+        'pr': 2342,
+        'sha': 'aa66d3c810367a1f7782238a99b56ef65f68f54e',
+        'base_sha': '53f0ef2edfc900ed6764b16cbfe3ef042c853510',
+        'issue_updated': 'ed990a57697ec782137f8fd6ad478659d1ffb12dc649707cad5f0d37df4c7746',
+        'pause_comment': 8190949481,
+        'verified_at': '2027-01-02T03:42:39Z',
+    },
+}
+
+
 def task_branch(n):
     adopted = ADOPTED_PRS.get(n)
     if adopted:
@@ -498,6 +516,35 @@ def ci_reauthorization(n, sha):
     return None
 
 
+def approved_gettext_recovery(task):
+    """Match only a reviewed strategy pin and a fresh native approval.
+
+    A comment is evidence of the original automatic pause, never execution
+    authorization. No job ID, label or comment from the issue chooses a new
+    strategy; only the reviewed controller mapping can select one.
+    """
+    pin = GETTEXT_RECOVERIES.get(task['issue'])
+    if (not pin or task['kind'] != 'conflict' or task['base'] != 'develop'
+            or any(task.get(key) != pin[key]
+                   for key in ('pr', 'sha', 'base_sha', 'issue_updated'))):
+        return False
+    comments = api(query(f"issues/{task['issue']}/comments"), pages=True)
+    evidence = [c for c in comments
+                if c.get('id') == pin['pause_comment']
+                and (c.get('user') or {}).get('login') == BOT
+                and (c.get('body') or '').startswith('<!-- mrmap-automated-pause -->')
+                and c.get('created_at')]
+    if len(evidence) != 1:
+        return False
+    try:
+        fmt = '%Y-%m-%dT%H:%M:%SZ'
+        if datetime.strptime(evidence[0]['created_at'], fmt) >= datetime.strptime(pin['verified_at'], fmt):
+            return False
+    except (TypeError, ValueError):
+        return False
+    return authorized_approval(task['issue'], after=pin['verified_at'])
+
+
 def candidate(n, context=False):
     def skip(reason):
         print(f'Skipping #{n}: {reason}', flush=True)
@@ -560,6 +607,12 @@ def candidate(n, context=False):
             task = {'issue': n, 'kind': 'conflict', 'branch': branch, 'base': base,
                     'sha': sha, 'base_sha': base_sha, 'issue_updated': issue_revision(issue),
                     'reviews': [], 'pr': pn}
+            if n in GETTEXT_RECOVERIES:
+                if not approved_gettext_recovery(task):
+                    return skip('native gettext recovery held for exact reviewed pins and fresh authorization')
+                # The flag is the stable strategy identity; refreshing evidence
+                # for the same pins never changes candidate_key().
+                task['gettext_merge'] = True
             if not context:
                 return task
             return task, (
