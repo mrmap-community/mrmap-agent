@@ -1492,7 +1492,7 @@ def escalate_ci(n, pn, sha, failed, *, stalled=None):
     api(f'issues/{n}/comments', {'body': body}, retries=2)
 
 
-def scan_for_publication(patch, base_sha):
+def scan_for_publication(patch, base_sha, merge_target_sha=None):
     from importlib.util import module_from_spec, spec_from_file_location
     policy = Path(__file__).resolve().parents[1] / 'docker/runner/publication.py'
     spec = spec_from_file_location('publication', policy)
@@ -1502,7 +1502,10 @@ def scan_for_publication(patch, base_sha):
         binary = Path(scanner_dir) / 'gitleaks'
         gate.install(binary)
         try:
-            gate.scan([patch], binary, base_sha)
+            if merge_target_sha is None:
+                gate.scan([patch], binary, base_sha)
+            else:
+                gate.scan([patch], binary, base_sha, merge_target_sha)
         except Exception as exc:
             print("Publication blocked: " + gate.failure_reason(exc) + ".", flush=True)
             raise
@@ -1585,7 +1588,12 @@ def publish():
         pause(n, 'Missing, empty or oversized patch')
         return
     try:
-        scan_for_publication(patch, task['sha'])
+        if task.get('gettext_merge') is True:
+            if task['kind'] != 'conflict':
+                raise ValueError('Gettext regeneration requires a native conflict task')
+            scan_for_publication(patch, task['sha'], task['base_sha'])
+        else:
+            scan_for_publication(patch, task['sha'])
     except Exception:
         pause(n, 'Publication secret scan failed')
         return
