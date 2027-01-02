@@ -70,3 +70,52 @@ jobs:
           tar -xJf "$tools/shellcheck.tar.xz" -C "$tools" shellcheck-v0.11.0/shellcheck
           "$tools/actionlint" -shellcheck="$tools/shellcheck-v0.11.0/shellcheck"
           "$tools/shellcheck-v0.11.0/shellcheck" docker/grounded-docs/*.sh docker/grounded-docs/gate docker/runner/gate
+
+  native-conflict-evidence:
+    if: github.event_name == 'pull_request' && github.head_ref == 'diagnose/native-conflicts-20270102'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Inspect immutable public MrMap merge inputs (read only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, tempfile
+          from pathlib import Path
+          base = '53f0ef2edfc900ed6764b16cbfe3ef042c853510'
+          heads = [[2015,"1ea039335348937b3a291cae83a7ad6bbb55c63b"],[2342,"aa66d3c810367a1f7782238a99b56ef65f68f54e"],[2367,"407f5e402f78d40c01fde5bd522815be48ccb4ca"],[2278,"4ae83da2166f98438a08d6e2daf68baadc88713e"]]
+          env = {'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent',
+                 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null',
+                 'GIT_TERMINAL_PROMPT': '0', 'GIT_LFS_SKIP_SMUDGE': '1'}
+          with tempfile.TemporaryDirectory() as work:
+              def git(*args, check=True):
+                  return subprocess.run(['git', '-c', 'core.hooksPath=/dev/null',
+                                         '-c', 'merge.conflictStyle=merge', *args],
+                                        cwd=work, env=env, check=check,
+                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                        timeout=480)
+              git('init', '-q')
+              git('remote', 'add', 'origin', 'https://github.com/mrmap-community/mrmap.git')
+              git('fetch', '--no-tags', '--filter=blob:none', 'origin', base,
+                  *(head for _, head in heads))
+              for number, head in heads:
+                  result = git('merge-tree', '--write-tree', '-z', head, base, check=False)
+                  if result.returncode not in (0, 1):
+                      raise RuntimeError(f'Native merge failed for PR {number}')
+                  entries = result.stdout.split(b'\0')
+                  stages = {}
+                  for entry in entries[1:]:
+                      if not entry:
+                          break
+                      info, raw = entry.split(b'\t', 1)
+                      mode, oid, stage = info.decode('ascii').split()
+                      path = raw.decode('utf-8')
+                      stages.setdefault(path, {})[stage] = mode
+                  print('NATIVE_CONFLICT ' + json.dumps({'pr': number, 'head': head,
+                        'base': base, 'exit': result.returncode,
+                        'tree': entries[0].decode('ascii'), 'stages': stages},
+                        sort_keys=True, ensure_ascii=True), flush=True)
+          PY
