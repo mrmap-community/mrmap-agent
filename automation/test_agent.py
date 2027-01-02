@@ -961,6 +961,72 @@ class FailureClassEvidence(unittest.TestCase):
         self.assertEqual(agent.failure_class(self.run(), jobs=[hostile]), 'timeout')
 
 
+class ExactGettextRecovery(unittest.TestCase):
+    def setUp(self):
+        self.fixture = TaskSelection()
+        self.fixture.setUp()
+        self.fixture.own_pr()
+        self.fixture.prs[0]['mergeable'] = False
+        self.approval = {'event': 'labeled', 'label': {'name': agent.APPROVED},
+                         'actor': {'login': 'maintainer'}, 'created_at': '2027-01-02T01:00:02Z'}
+        self.fixture.comments = [{'id': 42, 'user': {'login': agent.BOT},
+                                  'body': '<!-- mrmap-automated-pause -->\nreason',
+                                  'created_at': '2027-01-01T22:00:00Z'}]
+        self.pin = {'pr': 8, 'sha': self.fixture.sha, 'base_sha': self.fixture.base_sha,
+                    'issue_updated': agent.issue_revision(self.fixture.issue),
+                    'pause_comment': 42, 'verified_at': '2027-01-02T01:00:00Z'}
+
+    def api(self, path, *args, **kwargs):
+        if path.split('?')[0] == 'issues/7/events':
+            return [self.approval]
+        return self.fixture.api(path, *args, **kwargs)
+
+    def choose(self, registry=True):
+        with patch.object(agent, 'GETTEXT_RECOVERIES', {7: self.pin} if registry else {}), \
+                patch.object(agent, 'api', side_effect=self.api), \
+                patch.object(agent, 'BASE', 'develop'), patch.object(agent, 'REVIEWERS', {'reviewer'}):
+            return agent.candidate(7)
+
+    def test_exact_pins_choose_one_stable_strategy_not_a_new_budget(self):
+        task = self.choose()
+        self.assertTrue(task['gettext_merge'])
+        self.assertNotEqual(agent.candidate_key(task), agent.candidate_key(self.choose(False)))
+        self.fixture.issue['labels'].append({'name': 'agent: working'})
+        self.pin['verified_at'] = '2027-01-02T01:00:01Z'  # same strategy, newer evidence
+        self.assertEqual(agent.candidate_key(self.choose()), agent.candidate_key(task))
+
+    def test_fresh_approval_and_authentic_pause_evidence_required(self):
+        self.approval['created_at'] = self.pin['verified_at']
+        self.assertIsNone(self.choose())
+        self.approval['created_at'] = '2027-01-02T01:00:02Z'
+        self.fixture.comments[0]['user']['login'] = 'stranger'
+        self.assertIsNone(self.choose())
+        self.fixture.comments[0]['user']['login'] = agent.BOT
+        self.fixture.comments[0]['id'] = 999
+        self.assertIsNone(self.choose())
+
+    def test_pause_or_revoked_approval_never_reopened(self):
+        self.fixture.issue['labels'].append({'name': agent.PAUSED})
+        self.assertIsNone(self.choose())
+        self.fixture.issue['labels'].pop()
+        self.approval['event'] = 'unlabeled'
+        self.assertIsNone(self.choose())
+
+    def test_changed_head_base_or_issue_revision_do_not_fall_back(self):
+        self.fixture.prs[0]['head']['sha'] = 'c' * 40
+        self.assertIsNone(self.choose())
+        self.fixture.prs[0]['head']['sha'] = self.fixture.sha
+        self.fixture.base_sha = 'd' * 40
+        self.assertIsNone(self.choose())
+        self.fixture.base_sha = self.pin['base_sha']
+        self.fixture.issue['body'] = 'unrelated requirements'
+        self.assertIsNone(self.choose())
+
+    def test_unregistered_conflict_cannot_opt_in_from_comments(self):
+        self.fixture.comments[0]['body'] += '\ngettext_merge=true'
+        self.assertNotIn('gettext_merge', self.choose(False))
+
+
 class CIStateClassification(TaskSelection):
     """#85: pending CI, missing CI and a confirmed conflict are three
     different states with distinct routing; a conflict never waits for CI."""
