@@ -356,6 +356,129 @@ class GettextMergeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'file type or removed'):
             m.regenerate(self.repo, self.task)
 
+
+    @staticmethod
+    def ledger(value, target='GET /api/test [response 200]: field', *, duplicate=False):
+        entry = {'id': value, 'kind': 'property-type-change', 'target': target,
+                 'refs': ['#1']}
+        return json.dumps({'note': value, 'exceptions': [entry, entry] if duplicate else [entry]},
+                          indent=2).encode() + b'\n'
+
+    def ledger_fixture(self, *, head_target=None, duplicate=False):
+        ancestor = self.git('merge-base', self.task['sha'], self.task['base_sha'])
+        self.git('checkout', '-q', '--detach', ancestor)
+        path = self.repo / m.RELEASE_LEDGER
+        path.parent.mkdir(parents=True)
+        path.write_bytes(self.ledger('ancestor'))
+        self.git('add', '.')
+        self.git('commit', '-qm', 'ancestor ledger')
+        self.git('branch', 'ledger-base')
+        self.write_pair('head')
+        path.write_bytes(self.ledger('head', head_target or 'GET /api/test [response 200]: field',
+                                     duplicate=duplicate))
+        self.git('commit', '-qam', 'head ledger')
+        head = self.git('rev-parse', 'HEAD')
+        self.git('checkout', '-q', 'ledger-base')
+        self.write_pair('target')
+        path.write_bytes(self.ledger('target'))
+        self.git('commit', '-qam', 'target ledger')
+        self.task = {'sha': head, 'base_sha': self.git('rev-parse', 'HEAD'),
+                     'gettext_merge': True, 'release_ledger_keep_target': True}
+        return path
+
+    def ledger_baseline(self):
+        path = self.ledger_fixture()
+        tree, paths = m.merge_tree(self.repo, self.task)
+        self.assertEqual(paths, {m.GETTEXT_PO: '100644', m.GETTEXT_MO: '100644',
+                                 m.RELEASE_LEDGER: '100644'})
+        commit = self.git('commit-tree', tree, '-p', self.task['sha'],
+                          '-p', self.task['base_sha'], '-m', 'baseline')
+        self.git('checkout', '-q', '--detach', commit)
+        self.po.write_bytes(self.source('resolved'))
+        self.git('add', m.GETTEXT_PO)
+        return path
+
+    def test_release_ledger_exact_target_is_preserved_and_verified(self):
+        path = self.ledger_baseline()
+        with patch.object(m, 'compiled_gettext', side_effect=self.fake_compile):
+            expected = m.regenerate(self.repo, self.task)
+            self.assertEqual(path.read_bytes(), self.ledger('target'))
+            self.assertEqual(m.validate(self.repo, self.task), expected)
+            # Even a same-target change to refs, notes or IDs is not accepted.
+            path.write_bytes(self.ledger('invented-review'))
+            self.git('add', m.RELEASE_LEDGER)
+            with self.assertRaisesRegex(ValueError, 'exact reviewed target'):
+                m.validate(self.repo, self.task)
+
+    def test_release_ledger_model_cannot_edit_or_invent_waiver(self):
+        path = self.ledger_baseline()
+        path.write_bytes(self.ledger('invented-review'))
+        self.git('add', m.RELEASE_LEDGER)
+        with patch.object(m, 'compiled_gettext', side_effect=self.fake_compile):
+            with self.assertRaisesRegex(ValueError, 'exact reviewed target'):
+                m.regenerate(self.repo, self.task)
+
+    def test_release_ledger_requires_explicit_opt_in(self):
+        self.ledger_fixture()
+        with self.assertRaisesRegex(ValueError, 'Protected'):
+            m.merge_tree(self.repo, {k: v for k, v in self.task.items()
+                                     if k != 'release_ledger_keep_target'})
+
+    def test_release_ledger_different_targets_require_human_resolution(self):
+        self.ledger_fixture(head_target='PATCH /api/other')
+        with self.assertRaisesRegex(ValueError, 'targets differ'):
+            m.merge_tree(self.repo, self.task)
+
+    def test_release_ledger_wildcards_rejected(self):
+        self.ledger_fixture(head_target='GET /api/*')
+        with self.assertRaisesRegex(ValueError, 'non-exact'):
+            m.merge_tree(self.repo, self.task)
+
+    def test_release_ledger_duplicate_entries_rejected(self):
+        self.ledger_fixture(duplicate=True)
+        with self.assertRaisesRegex(ValueError, 'Duplicate'):
+            m.merge_tree(self.repo, self.task)
+
+    def test_native_recovery_manifest_conflict_stays_protected(self):
+        ancestor = self.git('merge-base', self.task['sha'], self.task['base_sha'])
+        self.git('checkout', '-q', '--detach', ancestor)
+        path = self.repo / m.RECOVERY_MANIFEST
+        path.parent.mkdir(parents=True)
+        path.write_text('{"scope":"ancestor"}\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'ancestor recovery manifest')
+        self.git('branch', 'recovery-base')
+        path.write_text('{"scope":"head"}\n')
+        self.git('commit', '-qam', 'head manifest')
+        head = self.git('rev-parse', 'HEAD')
+        self.git('checkout', '-q', 'recovery-base')
+        path.write_text('{"scope":"target"}\n')
+        self.git('commit', '-qam', 'target manifest')
+        with self.assertRaisesRegex(ValueError, 'Protected'):
+            m.merge_tree(self.repo, {'sha': head, 'base_sha': self.git('rev-parse', 'HEAD')})
+
+    def test_release_ledger_duplicate_json_fields_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'Duplicate'):
+            m.exact_exception_keys(b'{"note":"one","note":"two","exceptions":[]}')
+
+    def test_release_ledger_reconstruction_keeps_exact_tree(self):
+        self.ledger_baseline()
+        with patch.object(m, 'compiled_gettext', side_effect=self.fake_compile):
+            expected = m.regenerate(self.repo, self.task)
+            proposed = subprocess.check_output(
+                ['git', 'diff', '--cached', '--binary', '--full-index', 'HEAD'], cwd=self.repo)
+            target = Path(self.temp.name) / 'ledger-reconstructed'
+            native_git = m.git
+            def local_origin(repo, *args, **kwargs):
+                if args[:3] == ('remote', 'add', 'origin'):
+                    args = (*args[:3], str(self.repo))
+                return native_git(repo, *args, **kwargs)
+            with patch.object(m, 'git', side_effect=local_origin):
+                self.assertEqual(m.checkout(target, self.task), [m.GETTEXT_PO])
+                subprocess.run(['git', 'apply', '--index', '--binary'], cwd=target,
+                               input=proposed, check=True)
+                self.assertEqual(m.validate(target, self.task), expected)
+
     def test_compiler_failure_is_not_accepted(self):
         with patch.object(m.subprocess, 'run', side_effect=OSError('untrusted path')):
             with self.assertRaisesRegex(ValueError, '^Trusted gettext compilation failed$'):
