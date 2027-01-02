@@ -55,18 +55,40 @@ class PublicationPolicy(unittest.TestCase):
                 if not match:
                     continue
                 count += 1
-                argv = ['publication', 'scan', *[values.get(arg, arg)
-                                                for arg in shlex.split(match[1])]]
-                with self.subTest(path=path, line=line), \
-                        patch('sys.argv', argv), \
-                        patch.object(publication, 'scan') as scan, \
-                        contextlib.redirect_stdout(io.StringIO()):
-                    self.assertEqual(publication.main(), 0)
-                    binary = (Path(values['$scanner']) if '--binary' in argv
-                              else Path('/opt/mrmap-security/gitleaks'))
-                    scan.assert_called_once_with([Path(values['$PAYLOAD'])], binary,
-                                                 values['$BASE_SHA'])
+                args = shlex.split(match[1])
+                for enabled in (False, True) if '${merge_args[@]}' in args else (False,):
+                    argv = ['publication', 'scan']
+                    target = 'b' * 40
+                    for arg in args:
+                        if arg == '${merge_args[@]}':
+                            if enabled:
+                                argv.extend(['--merge-target-sha', target])
+                        else:
+                            argv.append(values.get(arg, arg))
+                    with self.subTest(path=path, line=line, enabled=enabled), \
+                            patch('sys.argv', argv), \
+                            patch.object(publication, 'scan') as scan, \
+                            contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(publication.main(), 0)
+                        binary = (Path(values['$scanner']) if '--binary' in argv
+                                  else Path('/opt/mrmap-security/gitleaks'))
+                        expected = ([Path(values['$PAYLOAD'])], binary, values['$BASE_SHA'])
+                        scan.assert_called_once_with(*expected, *([target] if enabled else []))
         self.assertEqual(count, 5)
+
+    def test_native_merge_target_is_wired_to_every_task_scan(self):
+        root = Path(__file__).resolve().parents[1]
+        task = (root / '.github/workflows/task.yml').read_text()
+        action = (root / '.github/actions/publication-gate/action.yml').read_text()
+        legacy = (root / '.github/workflows/preflight.yml').read_text()
+        self.assertEqual(task.count('MERGE_TARGET_SHA: ${{ fromJSON('), 2)
+        self.assertEqual(task.count('merge-target-sha: ${{ fromJSON('), 3)
+        self.assertEqual(task.count('merge_args+=(--merge-target-sha "$MERGE_TARGET_SHA")'), 2)
+        self.assertEqual(task.count('python3 "$MERGE_HELPER" regenerate .'), 2)
+        self.assertEqual(task.count('# Freeze only a verified native generated merge candidate.'), 2)
+        self.assertEqual(action.count('"${merge_args[@]}"'), 2)
+        self.assertIn('MERGE_TARGET_SHA: ${{ inputs.merge-target-sha }}', action)
+        self.assertEqual(legacy.count('Gettext conflict requires the native task workflow.'), 2)
 
     def test_cli_never_discloses_error_or_secret(self):
         output = io.StringIO()
@@ -444,6 +466,23 @@ class ApprovalAuthorization(unittest.TestCase):
                     patch.object(agent, 'scan_for_publication', side_effect=ValueError('scanner failure')), \
                     patch.object(agent, 'pause') as pause, patch.object(agent, 'git') as git:
                 agent.publish()
+                git.assert_not_called()
+                pause.assert_called_once_with(7, 'Publication secret scan failed')
+
+    def test_native_publisher_passes_both_pins_and_fails_closed(self):
+        import agent
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            patch_file = Path(tmp) / 'candidate.patch'
+            patch_file.write_text('candidate')
+            task = {'issue': 7, 'kind': 'conflict', 'gettext_merge': True,
+                    'sha': 'a' * 40, 'base_sha': 'b' * 40}
+            with patch.dict(os.environ, {'TASK': json.dumps(task), 'WORK_RESULT': 'success', 'PATCH': str(patch_file)}), \
+                    patch.object(agent, 'candidate', return_value=task), \
+                    patch.object(agent, 'scan_for_publication', side_effect=ValueError('scanner failure')) as scan, \
+                    patch.object(agent, 'pause') as pause, patch.object(agent, 'git') as git:
+                agent.publish()
+                scan.assert_called_once_with(patch_file, task['sha'], task['base_sha'])
                 git.assert_not_called()
                 pause.assert_called_once_with(7, 'Publication secret scan failed')
 
