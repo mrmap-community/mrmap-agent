@@ -1,9 +1,13 @@
 """Native Git merge baseline shared by the unprivileged and trusted jobs."""
+import gettext
+import io
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -11,6 +15,12 @@ MARKERS = re.compile(rb'^(?:<{7,}|>{7,}|\|{7,})(?:[ \t]|$)', re.M)
 
 
 SEPARATORS = re.compile(rb'^={7,}\r?$', re.M)
+
+# Exact maintained Django catalogue, not a suffix/path-wide binary exception.
+GETTEXT_PO = 'backend/locale/de/LC_MESSAGES/django.po'
+GETTEXT_MO = 'backend/locale/de/LC_MESSAGES/django.mo'
+GETTEXT_MAX = 2_000_000
+MO_MAGIC = {b'\xde\x12\x04\x95', b'\x95\x04\x12\xde'}
 
 
 def git(repo, *args, check=True):
@@ -46,12 +56,24 @@ def merge_tree(repo, task):
         stages.setdefault(path, {})[stage] = (mode, blob)
     if not stages:
         raise ValueError('No supported conflicting paths')
+    generated = (task.get('gettext_merge') is True
+                 and GETTEXT_MO in stages and GETTEXT_PO in stages)
     for path, entries in stages.items():
         if protected(path) or set(entries) != {'1', '2', '3'}:
             raise ValueError(f'Protected or non-text-edit conflict: {path!r}')
         modes = {mode for mode, _ in entries.values()}
         if len(modes) != 1 or not modes <= {'100644', '100755'}:
             raise ValueError(f'Unsupported file-type/mode conflict: {path!r}')
+        if generated and path == GETTEXT_MO:
+            if modes != {'100644'}:
+                raise ValueError('Unsupported gettext artifact mode')
+            for _, blob in entries.values():
+                content = git(repo, 'cat-file', 'blob', blob).stdout
+                if not valid_catalogue(content):
+                    raise ValueError('Invalid native gettext binary stage')
+            continue
+        if generated and path == GETTEXT_PO and modes != {'100644'}:
+            raise ValueError('Unsupported gettext source mode')
         for _, blob in entries.values():
             if b'\0' in git(repo, 'cat-file', 'blob', blob).stdout:
                 raise ValueError(f'Binary conflict: {path!r}')
@@ -77,22 +99,71 @@ def checkout(repo, task):
                    'commit-tree', tree, '-p', task['sha'], '-p', task['base_sha'],
                    '-m', 'Temporary native merge baseline').stdout.decode().strip()
     git(repo, 'checkout', '--quiet', '--detach', baseline)
-    return sorted(paths)
+    # Generated artifacts are never sent to the model as editable conflicts.
+    return sorted(path for path in paths if not generated_path(task, paths, path))
 
 
-def validate(repo, task):
+def generated_path(task, paths, path):
+    return (task.get('gettext_merge') is True and path == GETTEXT_MO
+            and GETTEXT_PO in paths and GETTEXT_MO in paths)
+
+
+def valid_catalogue(content):
+    if not 28 <= len(content) <= GETTEXT_MAX or content[:4] not in MO_MAGIC:
+        return False
+    try:
+        gettext.GNUTranslations(io.BytesIO(content))
+    except (OSError, ValueError, UnicodeError, LookupError, OverflowError, struct.error):
+        return False
+    return True
+
+
+def compiled_gettext(source):
+    """Compile staged canonical source using only the installed trusted tool.
+
+    No repository code, locale configuration, environment or generated binary
+    is used as input. Diagnostics never relay catalogue contents.
+    """
+    if not 0 < len(source) <= GETTEXT_MAX or b'\0' in source or MARKERS.search(source):
+        raise ValueError('Invalid gettext source')
+    env = {'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'LC_ALL': 'C', 'TZ': 'UTC'}
+    with tempfile.TemporaryDirectory(prefix='mrmap-gettext-') as name:
+        folder = Path(name)
+        po, mo = folder / 'django.po', folder / 'django.mo'
+        po.write_bytes(source)
+        try:
+            subprocess.run(['/usr/bin/msgfmt', '--check-format', '-o', str(mo), str(po)],
+                           cwd=folder, env=env, check=True, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=30)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError('Trusted gettext compilation failed') from exc
+        result = mo.read_bytes()
+    if not valid_catalogue(result):
+        raise ValueError('Invalid compiled gettext artifact')
+    return result
+
+
+def validate_text_resolution(repo, task, *, check_generated=True):
     tree, paths = merge_tree(repo, task)
     if git(repo, 'rev-parse', 'HEAD^{tree}').stdout.decode().strip() != tree:
         raise ValueError('Native merge baseline changed')
     changed = set(git(repo, 'diff', '--cached', '--name-only', '--no-renames', '-z',
                       'HEAD').stdout.decode().rstrip('\0').split('\0'))
-    if changed != set(paths):
+    generated = generated_path(task, paths, GETTEXT_MO)
+    required = set(paths) - ({GETTEXT_MO} if generated else set())
+    if not required <= changed <= set(paths):
         raise ValueError('Resolution must modify all and only the conflicting files')
     for path, mode in paths.items():
         entry = git(repo, 'ls-files', '--stage', '-z', '--', path).stdout
         if not entry.startswith(mode.encode() + b' ') or not entry.endswith(b'\t' + path.encode() + b'\0'):
             raise ValueError(f'Conflict resolution changed file type or removed {path!r}')
+        if generated and path == GETTEXT_MO and not check_generated:
+            continue
         blob = git(repo, 'show', ':' + path).stdout
+        if generated and path == GETTEXT_MO:
+            if blob != compiled_gettext(git(repo, 'show', ':' + GETTEXT_PO).stdout):
+                raise ValueError('Gettext artifact differs from deterministic compilation')
+            continue
         if b'\0' in blob or MARKERS.search(blob):
             raise ValueError(f'Unresolved or binary conflict in {path!r}')
         # A lone leftover separator is also a conflict marker unless it was
@@ -101,6 +172,27 @@ def validate(repo, task):
                 len(SEPARATORS.findall(git(repo, 'show', f'{side}:{path}').stdout))
                 for side in (task['sha'], task['base_sha'])):
             raise ValueError(f'Unresolved merge separator in {path!r}')
+    return generated
+
+
+def regenerate(repo, task):
+    """Regenerate the one admitted artifact after staging model text edits."""
+    if not validate_text_resolution(repo, task, check_generated=False):
+        raise ValueError('No admitted gettext conflict to regenerate')
+    content = compiled_gettext(git(repo, 'show', ':' + GETTEXT_PO).stdout)
+    with tempfile.TemporaryDirectory(prefix='mrmap-gettext-blob-') as name:
+        blob = Path(name) / 'candidate.mo'
+        blob.write_bytes(content)
+        oid = git(repo, 'hash-object', '-w', '--no-filters', str(blob)).stdout.decode().strip()
+    if not re.fullmatch(r'[0-9a-f]{40}', oid):
+        raise ValueError('Invalid compiled gettext object')
+    git(repo, 'update-index', '--cacheinfo', '100644', oid, GETTEXT_MO)
+    git(repo, 'checkout-index', '--force', '--', GETTEXT_MO)
+    return validate(repo, task)
+
+
+def validate(repo, task):
+    validate_text_resolution(repo, task)
     return git(repo, 'write-tree').stdout.decode().strip()
 
 
@@ -109,12 +201,14 @@ DETERMINISTIC_CONFLICT = 42
 
 def _main():
     operation = sys.argv[1]
-    if operation not in {'checkout', 'validate'}:
+    if operation not in {'checkout', 'validate', 'regenerate'}:
         raise ValueError('Unknown conflict operation')
     task = json.loads(os.environ['TASK'])
     try:
         if operation == 'checkout':
             print(json.dumps(checkout(sys.argv[2], task)))
+        elif operation == 'regenerate':
+            print(regenerate(sys.argv[2], task))
         else:
             print(validate(sys.argv[2], task))
     except ValueError as exc:
