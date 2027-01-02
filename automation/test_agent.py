@@ -913,6 +913,35 @@ class FailureClassEvidence(unittest.TestCase):
         infra = [self.job('preflight_failed')]
         self.assertEqual(agent.failure_class(self.run(), jobs=infra), 'api')
 
+    def test_failed_publication_gate_does_not_retry_unchanged_candidate(self):
+        for stage, name in (
+            ('work', 'Scan publication payload'),
+            ('preflight', 'Scan publication payload'),
+            ('repair', 'Scan publication payload'),
+            ('recheck', 'Scan publication payload'),
+            ('publish', 'Rescan candidate before acquiring publishing credentials'),
+        ):
+            with self.subTest(stage=stage):
+                jobs = [self.job(stage, steps=[{'name': name, 'conclusion': 'failure'}])]
+                self.assertEqual(agent.failure_class(self.run(), jobs=jobs), 'publication')
+                self.assertEqual(agent.classify_failure(self.run(), jobs=jobs), 'deterministic')
+
+    def test_missing_or_unrelated_scan_evidence_is_not_a_publication_finding(self):
+        for name, conclusion in (
+            ('Scan publication payload', 'success'),
+            ('Scan publication payload', 'skipped'),
+            ('Scan publication payload (untrusted suffix)', 'failure'),
+            ('Upload candidate', 'failure'),
+        ):
+            with self.subTest(name=name, conclusion=conclusion):
+                jobs = [self.job('work', steps=[{'name': name, 'conclusion': conclusion}])]
+                self.assertEqual(agent.failure_class(self.run(), jobs=jobs), 'model')
+
+    def test_explicit_scanner_timeout_remains_bounded_attempt_timeout(self):
+        jobs = [self.job('work', steps=[{'name': 'Scan publication payload',
+                                        'conclusion': 'timed_out'}])]
+        self.assertEqual(agent.failure_class(self.run(), jobs=jobs), 'timeout')
+
     def test_classification_is_sanitized(self):
         # Only names and conclusions are inspected: a hostile step name or
         # log content smuggled into the job record never reaches evidence.
@@ -1029,6 +1058,15 @@ class TransientRecovery(TaskSelection):
     def test_deterministic_failure_is_not_retried_or_escalated_here(self):
         history = [self.worker_run(1)]
         self.assertEqual(self.select(history, failed_stage='recheck'), [])
+        self.assertEqual(self.comments, [])
+
+    def test_publication_gate_stops_automatic_dispatch_after_one_failure(self):
+        runs = [self.worker_run(1)]
+        self.job_map[runs[0]['id']] = [{
+            'name': 'task / work', 'status': 'completed', 'conclusion': 'failure',
+            'steps': [{'name': 'Scan publication payload', 'conclusion': 'failure'}],
+        }]
+        self.assertEqual(self.select(runs), [])
         self.assertEqual(self.comments, [])
 
     def test_escalation_names_the_failure_class(self):
