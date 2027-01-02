@@ -35,6 +35,44 @@ class SonarDiagnostics(unittest.TestCase):
             self.assertEqual(agent.sonar_diagnostics(1), '')
 
 
+class CoverageStallTests(unittest.TestCase):
+    @staticmethod
+    def records(pn, sha, value):
+        import json
+        return '\n'.join(map(json.dumps, [
+            {'kind': 'gate', 'status': 'ERROR', 'conditions': [
+                {'metricKey': 'new_coverage', 'status': 'ERROR',
+                 'actualValue': value, 'errorThreshold': '80'}]},
+            {'kind': 'scope', 'pr': str(pn), 'expectedHead': sha,
+             'note': 'Latest PR findings; verify against current head',
+             'total': 0, 'returned': 0}]))
+
+    def test_exact_gate_scope_and_values(self):
+        for pn, sha, value in [(2390, '42b70bc0962c63fe67b444922776ef7a6cb2fbc2', '67.9'),
+                               (2388, '2b161edb20a91ad27e9e97d91c15d19a1d44ffe3', '75.9')]:
+            data = self.records(pn, sha, value)
+            fp = agent.coverage_fingerprint(data, pn, sha)
+            self.assertIsNotNone(fp)
+            self.assertEqual(fp, agent.coverage_fingerprint(
+                self.records(pn, 'b' * 40, value), pn, 'b' * 40))
+            self.assertNotEqual(fp, agent.coverage_fingerprint(
+                self.records(pn, sha, '79.8'), pn, sha))
+            for bad in (data.splitlines()[0], data.replace('new_coverage', 'new_violations'),
+                        data.replace(sha, 'b' * 40), data.replace('"total": 0', '"total": 1'),
+                        data+'\n{"kind":"unavailable"}'):
+                self.assertIsNone(agent.coverage_fingerprint(bad, pn, sha))
+
+    def test_previous_run_must_be_only_sonar_failure(self):
+        from types import SimpleNamespace
+        jobs = [{'name': 'sonarcloud', 'conclusion': 'failure', 'id': 42},
+                {'name': 'backend', 'conclusion': 'failure', 'id': 43}]
+        with patch.object(agent, 'api', return_value={'jobs': jobs}), \
+                patch.object(agent.subprocess, 'run', return_value=SimpleNamespace(
+                    returncode=0, stdout='')) as log:
+            self.assertEqual(agent.sonar_diagnostics(1, sole_failure=True), '')
+            log.assert_not_called()
+
+
 class FailedPhaseEvidenceTests(unittest.TestCase):
     def test_extracts_only_the_fixed_record_and_reports_timeout(self):
         log = ('2026-12-31T07:37:10.000Z Phase work-1: exit=124 elapsed=10800s\n'
@@ -276,6 +314,61 @@ class TaskSelection(unittest.TestCase):
     def repair_commits(self, count):
         # Distinct non-head shas keep the repairs out of the head-marker check.
         self.commits = [{'commit': {'message': 'fix: repair\n\nMrMap-CI: ' + x * 40}} for x in 'bcdef'[:count]]
+
+    def coverage_stall(self):
+        self.ci_failure()
+        prior = 'b' * 40
+        self.commits = [{'sha': self.sha, 'parents': [{'sha': prior}],
+                         'commit': {'message': 'fix: repair\n\nMrMap-CI: ' + prior}}]
+        self.runs[0]['head_sha'] = self.sha
+        previous = [{**self.runs[0], 'id': 41, 'head_sha': prior}]
+        normal = self.api
+        def historical(path, *args, **kwargs):
+            if path.startswith('actions/runs?') and 'head_sha=' + prior in path:
+                return previous
+            return normal(path, *args, **kwargs)
+        return prior, historical, previous
+
+    def test_unchanged_coverage_requests_diagnosis_before_cap_and_holds(self):
+        prior, historical, _ = self.coverage_stall()
+        def diagnostic(run, **kwargs):
+            return CoverageStallTests.records(8, self.sha if run == 42 else prior, '67.9')
+        with patch.object(self, 'api', side_effect=historical), \
+                patch.object(agent, 'sonar_diagnostics', side_effect=diagnostic):
+            self.assertIsNone(self.candidate(ci=True))
+        self.assertIn('coverage-only Sonar gate fingerprint is unchanged', self.comments[0]['body'])
+        self.assertIn('mrmap-diagnosis-request', self.comments[0]['body'])
+        with patch.object(agent, 'sonar_diagnostics', return_value='') as logs:
+            self.assertIsNone(self.candidate(ci=True))
+            logs.assert_not_called()
+        self.assertEqual(len(self.comments), 1)
+        plan = '<!-- mrmap-diagnosis 8 ' + self.sha + ' ' + 'e' * 64 + ' -->\nplan'
+        with patch.object(review, 'diagnosis_plan', return_value=plan):
+            self.assertEqual(self.candidate(ci=True)['diagnosis'],
+                             agent.hashlib.sha256(plan.encode()).hexdigest())
+
+    def test_new_or_unverified_coverage_failure_keeps_normal_repair(self):
+        prior, historical, previous = self.coverage_stall()
+        def diagnostic(run, **kwargs):
+            return CoverageStallTests.records(8, self.sha if run == 42 else prior,
+                                              '75.9' if run == 42 else '67.9')
+        with patch.object(self, 'api', side_effect=historical), \
+                patch.object(agent, 'sonar_diagnostics', side_effect=diagnostic):
+            self.assertEqual(self.candidate(ci=True)['kind'], 'ci')
+        previous[0]['status'] = 'in_progress'
+        with patch.object(self, 'api', side_effect=historical), \
+                patch.object(agent, 'sonar_diagnostics', side_effect=diagnostic):
+            self.assertEqual(self.candidate(ci=True)['kind'], 'ci')
+        self.assertEqual(self.comments, [])
+
+    def test_old_hold_does_not_suspend_new_head_or_human_pause(self):
+        prior, historical, _ = self.coverage_stall()
+        self.comments = [{'user': {'login': agent.BOT},
+                          'body': '<!-- mrmap-ci-escalation ' + prior + ' -->'}]
+        with patch.object(agent, 'sonar_diagnostics', return_value=''):
+            self.assertEqual(self.candidate(ci=True)['kind'], 'ci')
+        self.issue['labels'].append({'name': agent.PAUSED})
+        self.assertIsNone(self.candidate(ci=True))
 
     def test_ci_cap(self):
         self.ci_failure()
